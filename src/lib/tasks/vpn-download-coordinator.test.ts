@@ -14,6 +14,7 @@ import type {
   VpnDownloadRangeState, VpnDownloadWorkerRef,
 } from "./vpn-download-types";
 import { VpnDownloadCoordinator, type VpnDownloadChapterFailure, type VpnDownloadRuntime } from "./vpn-download-coordinator";
+import { hasActiveVpnDownloads } from "./vpn-download-notifications";
 
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -331,7 +332,11 @@ describe("VPN download coordinator", () => {
     runtime.switchAllowed = false; publication.resolve(undefined);
     await until(() => expect(runtime.events.some(event => event.startsWith("disconnect:a:"))).toBe(true));
     const abandonedGeneration = current(coordinator, "a").generation;
-    expect(runtime.stored.get("plan")!.ranges[0]!.generation).toBe(abandonedGeneration);
+    expect(current(coordinator, "a")).toMatchObject({ phase: "paused", pauseReason: null, attemptProfileId: null });
+    expect(runtime.stored.get("plan")!.ranges[0]).toMatchObject({
+      generation: abandonedGeneration, phase: "paused", pauseReason: null, attemptProfileId: null,
+    });
+    expect(hasActiveVpnDownloads(coordinator.getPlans())).toBe(false);
     expect(runtime.events.filter(event => event.startsWith("connect:"))).toEqual([]);
     expect(runtime.tasks.size).toBe(0); expect(runtime.native.size).toBe(0);
     runtime.switchAllowed = true; coordinator.browserActivityChanged();
@@ -2852,6 +2857,176 @@ describe("VPN download coordinator", () => {
     } finally {
       release.resolve(undefined); publication.resolve(undefined);
       await coordinator.cancelPlan("first"); await coordinator.cancelPlan("second");
+    }
+  });
+
+  it.each(["nextProfile", "reconnect"] as const)(
+    "resets a range to paused when an earlier plan preempts the single worker slot during %s connection recovery",
+    async mode => {
+      const runtime = new Runtime();
+      const coordinator = new VpnDownloadCoordinator(runtime);
+      const firstRange = range("a", "a", [1]);
+      firstRange.userPaused = true;
+      firstRange.pauseReason = "user-paused";
+      const first = { ...plan([firstRange], "first"), createdAt: 1, mode: "single" as const };
+      const second = { ...plan([range("b", "a", [2])], "second"), createdAt: 2, mode: "single" as const };
+
+      const bConnecting = deferred();
+      const triggerFailure = deferred();
+      const allowRetryLookup = deferred();
+      const retryLookupEntered = deferred();
+      let bConnectAttempts = 0;
+      let bDisconnected = false;
+      let phaseAtDisconnect: string | undefined;
+      let retryLookupHeld = false;
+
+      runtime.connect = async (worker, value) => {
+        if (worker.rangeId === "b" && ++bConnectAttempts === 1) {
+          bConnecting.resolve(undefined);
+          await triggerFailure.promise;
+          if (mode === "nextProfile") {
+            throw new DownloadRecoveryNextProfileError("recovery", [value.id]);
+          }
+          runtime.recoveryProfile = () => ({ id: value.id, hash: value.hash });
+          throw new DownloadRecoveryReconnectError();
+        }
+        return "connected";
+      };
+
+      const disconnect = runtime.disconnectWorker.bind(runtime);
+      runtime.disconnectWorker = async worker => {
+        if (worker.rangeId === "b" && !bDisconnected) {
+          bDisconnected = true;
+          phaseAtDisconnect = current(coordinator, "b").phase;
+        }
+        await disconnect(worker);
+      };
+
+      const listProfiles = runtime.listProfiles.bind(runtime);
+      runtime.listProfiles = async () => {
+        if (bDisconnected && !retryLookupHeld) {
+          retryLookupHeld = true;
+          retryLookupEntered.resolve(undefined);
+          await allowRetryLookup.promise;
+        }
+        return listProfiles();
+      };
+
+      try {
+        await coordinator.start(first, jobsFor(first));
+        await coordinator.start(second, jobsFor(second));
+        await bConnecting.promise;
+
+        expect(current(coordinator, "b")).toMatchObject({ phase: "connecting", attemptProfileId: "a", pauseReason: null });
+        await coordinator.resumeRange("first", "a");
+        expect(current(coordinator, "a")).toMatchObject({ phase: "paused", userPaused: false, pauseReason: null });
+
+        triggerFailure.resolve(undefined);
+        await retryLookupEntered.promise;
+        await until(() => expect(runtime.task("a")?.[1].job.id).toBe(1));
+
+        allowRetryLookup.resolve(undefined);
+        await new Promise(resolve => setTimeout(resolve, 10));
+
+        expect(phaseAtDisconnect).toBe("paused");
+        expect(current(coordinator, "a")).toMatchObject({ phase: "running", pauseReason: null });
+        expect(current(coordinator, "b")).toMatchObject({
+          phase: "paused",
+          pauseReason: null,
+          attemptProfileId: null,
+          attemptedProfileIds: mode === "nextProfile" ? ["a"] : [],
+        });
+        expect(runtime.stored.get("second")!.ranges[0]).toMatchObject({
+          phase: "paused",
+          pauseReason: null,
+          attemptProfileId: null,
+        });
+        const activeRanges = coordinator.getPlans().flatMap(item => item.ranges)
+          .filter(item => item.phase === "connecting" || item.phase === "running");
+        expect(activeRanges.map(item => item.id)).toEqual(["a"]);
+
+        runtime.succeed("a");
+        await until(() => expect(runtime.task("b")?.[1].job.id).toBe(2));
+        expect(current(coordinator, "a").phase).toBe("completed");
+        expect(current(coordinator, "b")).toMatchObject({
+          phase: "running",
+          profileId: mode === "nextProfile" ? "b" : "a",
+          pauseReason: null,
+          attemptProfileId: null,
+        });
+        runtime.succeed("b");
+        await until(() => expect(current(coordinator, "b").phase).toBe("completed"));
+        expect(hasActiveVpnDownloads(coordinator.getPlans())).toBe(false);
+      } finally {
+        triggerFailure.resolve(undefined);
+        allowRetryLookup.resolve(undefined);
+        await coordinator.cancelPlan("first").catch(() => undefined);
+        await coordinator.cancelPlan("second").catch(() => undefined);
+      }
+    },
+  );
+
+  it("resets a running range to paused when its profile disappears and an earlier plan preempts the single worker slot", async () => {
+    const runtime = new Runtime();
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    const firstRange = range("a", "b", [1]);
+    firstRange.userPaused = true;
+    firstRange.pauseReason = "user-paused";
+    const first = { ...plan([firstRange], "first"), createdAt: 1, mode: "single" as const };
+    const second = { ...plan([range("b", "a", [2, 3])], "second"), createdAt: 2, mode: "single" as const };
+
+    const allowRetryLookup = deferred();
+    const retryLookupEntered = deferred();
+    let bDisconnected = false;
+    let retryLookupHeld = false;
+
+    const disconnect = runtime.disconnectWorker.bind(runtime);
+    runtime.disconnectWorker = async worker => {
+      if (worker.rangeId === "b" && !bDisconnected) bDisconnected = true;
+      await disconnect(worker);
+    };
+
+    const listProfiles = runtime.listProfiles.bind(runtime);
+    runtime.listProfiles = async () => {
+      if (bDisconnected && !retryLookupHeld) {
+        retryLookupHeld = true;
+        retryLookupEntered.resolve(undefined);
+        await allowRetryLookup.promise;
+      }
+      return listProfiles();
+    };
+
+    try {
+      await coordinator.start(first, jobsFor(first));
+      await coordinator.start(second, jobsFor(second));
+      await until(() => expect(runtime.task("b")?.[1].job.id).toBe(2));
+
+      await coordinator.resumeRange("first", "a");
+      runtime.profiles = runtime.profiles.filter(item => item.id !== "a");
+      runtime.succeed("b");
+
+      await retryLookupEntered.promise;
+      await until(() => expect(runtime.task("a")?.[1].job.id).toBe(1));
+
+      allowRetryLookup.resolve(undefined);
+      await new Promise(resolve => setTimeout(resolve, 10));
+
+      expect(current(coordinator, "a")).toMatchObject({ phase: "running", pauseReason: null });
+      expect(current(coordinator, "b")).toMatchObject({ phase: "paused", pauseReason: null, attemptProfileId: null, checkpoint: 1 });
+      expect(runtime.stored.get("second")!.ranges[0]).toMatchObject({ phase: "paused", pauseReason: null, attemptProfileId: null });
+      const activeRanges = coordinator.getPlans().flatMap(item => item.ranges)
+        .filter(item => item.phase === "connecting" || item.phase === "running");
+      expect(activeRanges.map(item => item.id)).toEqual(["a"]);
+
+      runtime.succeed("a");
+      await until(() => expect(runtime.task("b", 1)?.[1].job.id).toBe(3));
+      runtime.succeed("b", 1);
+      await until(() => expect(current(coordinator, "b").phase).toBe("completed"));
+      expect(hasActiveVpnDownloads(coordinator.getPlans())).toBe(false);
+    } finally {
+      allowRetryLookup.resolve(undefined);
+      await coordinator.cancelPlan("first").catch(() => undefined);
+      await coordinator.cancelPlan("second").catch(() => undefined);
     }
   });
 

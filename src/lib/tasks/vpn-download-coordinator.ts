@@ -747,8 +747,12 @@ export class VpnDownloadCoordinator {
     return this.slots.slice(0, lease.ref.slot + 1).filter(Boolean).length > this.workerLimit;
   }
 
-  private async releaseWorkerForCapacity(range: RangeRuntime, epoch: number, lease: WorkerLease): Promise<void> {
-    await this.updateRange(range, next => { next.phase = "paused"; next.pauseReason = null; }, epoch);
+  private async releaseWorkerToPaused(range: RangeRuntime, epoch: number, lease: WorkerLease): Promise<void> {
+    await this.updateRange(range, next => {
+      next.phase = "paused";
+      next.pauseReason = null;
+      next.attemptProfileId = null;
+    }, epoch);
     if (this.owns(range, epoch, lease)) await this.closeLease(lease);
   }
 
@@ -988,11 +992,13 @@ export class VpnDownloadCoordinator {
       const profiles = await this.runtime.listProfiles();
       if (!this.owns(range, epoch, lease)) return;
       if (!profiles.some(profile => profile.id === lease.profile.id && profile.hash === lease.profile.hash)) {
+        await this.updateRange(range, next => { next.phase = "paused"; next.pauseReason = null; next.attemptProfileId = null; }, epoch);
+        if (!this.owns(range, epoch, lease)) return;
         await this.closeLease(lease);
         continue;
       }
       if (!this.runtime.isOnline()) { await this.networkChanged(false); return; }
-      if (this.workerAboveLimit(lease)) { await this.releaseWorkerForCapacity(range, epoch, lease); return; }
+      if (this.workerAboveLimit(lease)) { await this.releaseWorkerToPaused(range, epoch, lease); return; }
       const state = this.state(range);
       const chapterId = state.selectedChapterIds[state.checkpoint];
       if (chapterId === undefined) {
@@ -1158,8 +1164,10 @@ export class VpnDownloadCoordinator {
         consumeReallow(next, candidate.id, this.profileIssues.get(plan.batchId)?.get(candidate.ip));
       }, epoch);
       if (!this.owns(range, epoch, lease)) { await this.closeLease(lease); return; }
-      if (this.workerAboveLimit(lease)) { await this.releaseWorkerForCapacity(range, epoch, lease); return; }
-      if (this.runtime.canSwitchProfile?.() === false) { await this.closeLease(lease); return; }
+      if (this.workerAboveLimit(lease) || this.runtime.canSwitchProfile?.() === false) {
+        await this.releaseWorkerToPaused(range, epoch, lease);
+        return;
+      }
       let outcome: "connected" | "authentication-required";
       try {
         outcome = await this.runtime.connectWorker(ref, clone(candidate), lease.abort.signal, pendingJob && clone(pendingJob));
@@ -1170,6 +1178,8 @@ export class VpnDownloadCoordinator {
           await this.updateRange(range, next => {
             for (const id of used) addAttempt(next, id);
             next.attemptProfileId = null;
+            next.phase = "paused";
+            next.pauseReason = null;
           }, epoch);
           if (!this.owns(range, epoch, lease)) return;
           await this.closeLease(lease);
