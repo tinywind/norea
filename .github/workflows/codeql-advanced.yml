@@ -74,7 +74,7 @@ jobs:
 
       - name: Initialize CodeQL
         if: matrix.language != 'java-kotlin'
-        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: ${{ matrix.language }}
           tools: ${{ steps.prepare-codeql.outputs.tools }}
@@ -84,7 +84,7 @@ jobs:
       - name: Analyze the extracted source
         if: matrix.language != 'java-kotlin'
         id: analyze
-        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           category: /language:${{ matrix.language }}
           output: .tmp/codeql-results/${{ matrix.language }}
@@ -281,7 +281,7 @@ jobs:
 
       - name: Upload Java/Kotlin SARIF results
         if: matrix.language == 'java-kotlin'
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           sarif_file: .tmp/codeql-results/java-kotlin/java.sarif
           category: /language:java-kotlin
