@@ -46,6 +46,11 @@ export interface VpnDownloadProfileCandidate {
   score: number;
 }
 
+export interface VpnDownloadRangeTarget {
+  planId: string;
+  rangeId: string;
+}
+
 export interface VpnDownloadWorkerRef {
   rangeId: string;
   slot: VpnDownloadWorkerSlot;

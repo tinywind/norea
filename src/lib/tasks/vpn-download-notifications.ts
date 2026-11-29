@@ -1,7 +1,7 @@
 import type { TranslationKey } from "../../i18n";
 import { parseTaskNotificationAction, type TaskNotificationAction } from "./native-notification-actions";
 import type { TaskNotificationTranslate } from "./task-notification-model";
-import type { VpnDownloadPlan, VpnDownloadRangeState, VpnDownloadRunSnapshot } from "./vpn-download-types";
+import type { VpnDownloadPlan, VpnDownloadRangeState, VpnDownloadRangeTarget, VpnDownloadRunSnapshot } from "./vpn-download-types";
 
 export interface VpnDownloadNotification {
   id: string;
@@ -56,7 +56,7 @@ export type VpnDownloadAttention =
   | { kind: "interrupted" }
   | { kind: "verification"; planId: string; rangeId: string; title: string }
   | { kind: "exhausted"; ranges: number }
-  | { kind: "failed"; ranges: { planId: string; rangeId: string }[] };
+  | { kind: "failed"; ranges: VpnDownloadRangeTarget[] };
 
 const FAILED_PAUSES: ReadonlySet<string> = new Set([
   "authentication-required", "download-failed", "runtime-error", "verification-unavailable", "profile-unavailable", "site-forbidden", "chapter-failed",

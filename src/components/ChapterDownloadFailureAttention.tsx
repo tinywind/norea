@@ -15,7 +15,7 @@ import { forgetChapterDownloadFailures } from "../lib/tasks/chapter-download-fai
 import type { DownloadFailureClass } from "../lib/tasks/download-failure";
 import { useChapterDownloadFailureSnapshot } from "../lib/tasks/hooks";
 import { enqueueOpenSiteTask } from "../lib/tasks/source-tasks";
-import { resumeVpnDownloadRange } from "../lib/tasks/vpn-download-runtime";
+import { resumeVpnDownloadRanges } from "../lib/tasks/vpn-download-runtime";
 
 const MESSAGE_KEYS: Readonly<Record<DownloadFailureClass, TranslationKey>> = {
   transient: "downloads.failures.transient",
@@ -36,7 +36,7 @@ async function retryGroup(group: ChapterDownloadFailureGroup): Promise<void> {
   if (group.vpnRanges.length === 0) return;
   // A fresh pass of the range retries its paused chapter with a new budget.
   await forgetChapterDownloadFailures(group.chapterIds);
-  for (const { planId, rangeId } of group.vpnRanges) await resumeVpnDownloadRange(planId, rangeId);
+  await resumeVpnDownloadRanges(group.vpnRanges);
 }
 
 async function verifyGroup(group: ChapterDownloadFailureGroup, title: string): Promise<void> {

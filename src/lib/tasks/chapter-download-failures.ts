@@ -65,6 +65,10 @@ export async function recordFailedChapterDownloadAttempt(
 
 /** Clears failures after a success, an explicit cancel or a manual retry. */
 export async function forgetChapterDownloadFailures(chapterIds: readonly number[]): Promise<void> {
-  if (loaded && !snapshot.some((row) => chapterIds.includes(row.chapterId))) return;
+  if (chapterIds.length === 0) return;
+  if (loaded) {
+    const targetIds = new Set(chapterIds);
+    if (!snapshot.some((row) => targetIds.has(row.chapterId))) return;
+  }
   if (await clearChapterDownloadFailures(chapterIds) > 0 || !loaded) await refreshChapterDownloadFailures();
 }
