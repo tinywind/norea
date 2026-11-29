@@ -4,6 +4,7 @@ import { ContentServerTransportError } from "../content-sync/client";
 import { ChapterStorageError } from "../chapter-storage-error";
 import { ChapterMediaIncompleteError } from "../chapter-media/errors";
 import { HttpStatusError } from "../http/status-error";
+import { PluginVpnUnavailableError } from "../plugin-vpn-traffic";
 import { SourceAccessRequiredError } from "../plugins/source-access";
 import type { TaskRunContext } from "./task-types";
 import {
@@ -858,5 +859,98 @@ describe("bounded persistence, legacy v1 migration, rollback, and pruning", () =
     const persisted = JSON.parse(storage.getItem(DOWNLOAD_RECOVERY_STORAGE_KEY)!);
     expect(persisted.policies[persisted.sourcePolicies["source-a"]]).toEqual(newestPolicy);
     expect(persisted.policyOverrides).toEqual([]);
+  });
+});
+
+describe("VPN connection establishment recovery", () => {
+  it("bypasses chapter recovery budgets for PluginVpnUnavailableError during connect without burning retries or profile changes", async () => {
+    const controller = new DownloadRecoveryController(memoryStorage());
+    const nextProfilePolicy = policy({ transientAction: "nextProfile", maxRetries: 3, maxProfileChanges: 3 });
+    controller.register([job], nextProfilePolicy);
+    expect(controller.allowsConnectionProfileFailover(job)).toBe(true);
+
+    const timeoutError = new PluginVpnUnavailableError(true, "OpenVPN connection failed (CONNECTION_TIMEOUT)");
+    for (const profileId of ["vpn-dead-1", "vpn-dead-2", "vpn-dead-3"]) {
+      await expect(
+        controller.connect(job, { id: profileId, hash: `hash-${profileId}` }, new AbortController().signal, async () => {
+          throw timeoutError;
+        }),
+      ).rejects.toBe(timeoutError);
+    }
+
+    expect(controller.getSnapshot()).toEqual([]);
+    expect(controller.usedProfiles(downloadRecoveryKey(job))).toEqual([]);
+    expect(controller.retryProfile(downloadRecoveryKey(job))).toBeNull();
+  });
+
+  it("preserves an active nextProfile episode across dead tunnel failures until a healthy profile connects", async () => {
+    const controller = new DownloadRecoveryController(memoryStorage());
+    const nextProfilePolicy = policy({ transientAction: "nextProfile", maxRetries: 3, maxProfileChanges: 3 });
+    controller.register([job], nextProfilePolicy);
+
+    const chapterRun = controller.run(
+      { job, url, vpn: true, profileId: () => "vpn-a", profileHash: () => "hash-a" },
+      context(),
+      async () => { throw failure(); },
+    );
+    const rejected = expect(chapterRun).rejects.toBeInstanceOf(DownloadRecoveryNextProfileError);
+    await tick();
+    await rejected;
+
+    expect(controller.getSnapshot()).toMatchObject([{ action: "nextProfile", retries: 1, profileChanges: 1 }]);
+
+    const timeoutError = new PluginVpnUnavailableError(true, "OpenVPN connection failed (CONNECTION_TIMEOUT)");
+    await expect(
+      controller.connect(job, { id: "vpn-dead-timeout", hash: "hash-dead-timeout" }, new AbortController().signal, async () => {
+        throw timeoutError;
+      }),
+    ).rejects.toBe(timeoutError);
+
+    expect(
+      await controller.connect(
+        job,
+        { id: "vpn-dead-auth", hash: "hash-dead-auth" },
+        new AbortController().signal,
+        async (): Promise<"connected" | "authentication-required"> => "authentication-required",
+        { isProfileRejected: value => value === "authentication-required" },
+      ),
+    ).toBe("authentication-required");
+
+    // Neither dead profile pinned retryProfile or burned additional chapter recovery budget.
+    expect(controller.retryProfile(downloadRecoveryKey(job))).toBeNull();
+    expect(controller.usedProfiles(downloadRecoveryKey(job))).toEqual(["vpn-a"]);
+    expect(controller.getSnapshot()).toMatchObject([{ action: "nextProfile", retries: 1, profileChanges: 1 }]);
+
+    expect(
+      await controller.connect(
+        job,
+        { id: "vpn-healthy", hash: "hash-healthy" },
+        new AbortController().signal,
+        async (): Promise<"connected" | "authentication-required"> => "connected",
+        { isProfileRejected: value => value === "authentication-required" },
+      ),
+    ).toBe("connected");
+
+    expect(controller.retryProfile(downloadRecoveryKey(job))).toEqual({ id: "vpn-healthy", hash: "hash-healthy" });
+    expect(controller.usedProfiles(downloadRecoveryKey(job))).toEqual(["vpn-a", "vpn-healthy"]);
+    expect(controller.getSnapshot()).toMatchObject([{ action: "retry", retries: 1, profileChanges: 1 }]);
+  });
+
+  it("checks the snapshotted job policy for allowsConnectionProfileFailover", () => {
+    const controller = new DownloadRecoveryController(memoryStorage());
+    const pauseJob = { id: 21, pluginId: "source-a", title: "Paused policy" };
+    const retryJob = { id: 22, pluginId: "source-b", title: "Retry policy" };
+    const zeroChangesJob = { id: 23, pluginId: "source-c", title: "Zero profile changes" };
+    const failoverJob = { id: 24, pluginId: "source-d", title: "Failover policy" };
+
+    controller.register([pauseJob], policy({ transientAction: "pause", maxRetries: 3, maxProfileChanges: 3 }));
+    controller.register([retryJob], policy({ transientAction: "retry", maxRetries: 3, maxProfileChanges: 3 }));
+    controller.register([zeroChangesJob], policy({ transientAction: "nextProfile", maxRetries: 3, maxProfileChanges: 0 }));
+    controller.register([failoverJob], policy({ transientAction: "nextProfile", maxRetries: 3, maxProfileChanges: 2 }));
+
+    expect(controller.allowsConnectionProfileFailover(pauseJob)).toBe(false);
+    expect(controller.allowsConnectionProfileFailover(retryJob)).toBe(false);
+    expect(controller.allowsConnectionProfileFailover(zeroChangesJob)).toBe(false);
+    expect(controller.allowsConnectionProfileFailover(failoverJob)).toBe(true);
   });
 });

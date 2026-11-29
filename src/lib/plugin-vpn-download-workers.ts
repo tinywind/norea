@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { recordPluginVpnProfileSuccess, type PluginVpnPhase } from "./plugin-vpn";
+import { isRetryablePluginVpnError, recordPluginVpnProfileSuccess, type PluginVpnPhase } from "./plugin-vpn";
 import type { SavedVpnProfile } from "./plugin-vpn-profiles";
 import type { VpnDownloadWorkerRef } from "./tasks/vpn-download-types";
 import { PluginVpnUnavailableError } from "./plugin-vpn-traffic";
@@ -35,7 +35,7 @@ export async function connectPluginVpnDownloadWorker(
 
 function classifiedWorkerError(error: unknown, code: string): unknown {
   return error !== null && typeof error === "object" && "code" in error && error.code === code && "message" in error && typeof error.message === "string"
-    ? new PluginVpnUnavailableError(true, error.message) : error;
+    ? new PluginVpnUnavailableError(isRetryablePluginVpnError(error.message), error.message) : error;
 }
 
 export function getPluginVpnDownloadGenerationFloor(): Promise<number> {

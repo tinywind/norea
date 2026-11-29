@@ -2319,6 +2319,183 @@ describe("selected VPN connection recovery", () => {
       vi.useRealTimers();
     }
   });
+
+  it("excludes AUTH_FAILED thrown by connectPluginVpnDownloadWorker as authentication-required and records failure", async () => {
+    const { PluginVpnUnavailableError } = await import("../plugin-vpn-traffic");
+    const { getDownloadRecoverySnapshot } = await import("./download-recovery");
+    const automaticProfile = { id: "auto-auth", ip: "203.0.113.10", protocol: "tcp" as const, hash: "hash-auto-auth", score: 10, testedAt: 1, failures: 0 };
+    boundary.profiles.mockResolvedValue({ limit: 20, profiles: [], cleanupError: null });
+    boundary.automatic.mockResolvedValue([automaticProfile]);
+    boundary.connect.mockRejectedValueOnce(new PluginVpnUnavailableError(false, "OpenVPN connection failed (AUTH_FAILED)"));
+
+    const runtime = await import("./vpn-download-runtime");
+    try {
+      await runtime.startVpnDownloadRun({ workerCount: 1, captchaPolicy: "pause", cloudflarePolicy: "pause" });
+      await interceptChapterDownloadBatch({ jobs: [jobs[0]!], title: "Auth failure" })!.materialized;
+
+      await vi.waitFor(() => expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]?.ranges[0]?.pauseReason).toBe("authentication-required"));
+      expect(boundary.issues).toMatchObject([{
+        profileId: "auto-auth",
+        ip: "203.0.113.10",
+        cause: "authentication-required",
+        excluded: true,
+      }]);
+      expect(boundary.recordResult).toHaveBeenCalledWith(expect.objectContaining({ id: "auto-auth", automatic: true }), false);
+      expect(getDownloadRecoverySnapshot()).toEqual([]);
+      expect(boundary.enqueue).not.toHaveBeenCalled();
+    } finally {
+      await runtime.cancelVpnDownloadRun();
+    }
+  });
+
+  it("excludes CONNECTION_TIMEOUT during connectWorker as connection-failed under nextProfile without skipping exclusion", async () => {
+    const { useDownloadRecoveryStore } = await import("../../store/download-recovery");
+    const { PluginVpnUnavailableError } = await import("../plugin-vpn-traffic");
+    const { getDownloadRecoverySnapshot } = await import("./download-recovery");
+    useDownloadRecoveryStore.getState().setPolicy({ transientAction: "nextProfile", retryDelaySeconds: 5, maxRetries: 3, maxProfileChanges: 3 });
+    const original = boundary.connect.getMockImplementation()!;
+    boundary.connect.mockImplementation(async (worker, profile) => {
+      if (profile.id === "profile-a") {
+        throw new PluginVpnUnavailableError(true, "OpenVPN connection failed (CONNECTION_TIMEOUT)");
+      }
+      return original(worker, profile);
+    });
+
+    const runtime = await import("./vpn-download-runtime");
+    try {
+      await runtime.startVpnDownloadRun({ workerCount: 1, captchaPolicy: "pause", cloudflarePolicy: "pause" });
+      await interceptChapterDownloadBatch({ jobs: [jobs[0]!], title: "Timeout exclusion" })!.materialized;
+
+      await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledOnce());
+      expect(boundary.issues).toMatchObject([{
+        profileId: "profile-a",
+        ip: "192.0.2.1",
+        cause: "connection-failed",
+        excluded: true,
+      }]);
+      expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]?.ranges[0]).toMatchObject({
+        phase: "running",
+        profileId: "profile-b",
+      });
+      expect(getDownloadRecoverySnapshot()).toEqual([]);
+    } finally {
+      await runtime.cancelVpnDownloadRun();
+    }
+  });
+
+  it("fails over past multiple dead VPN profiles without exhausting chapter recovery budget or halting the source", async () => {
+    vi.useFakeTimers();
+    const { useDownloadRecoveryStore } = await import("../../store/download-recovery");
+    const { PluginVpnUnavailableError } = await import("../plugin-vpn-traffic");
+    const { downloadRecovery, getDownloadRecoverySnapshot } = await import("./download-recovery");
+    useDownloadRecoveryStore.getState().setPolicy({
+      transientAction: "nextProfile",
+      forbiddenAction: "resetSite",
+      retryDelaySeconds: 5,
+      maxRetries: 3,
+      maxProfileChanges: 3,
+    });
+    const pool = [
+      { id: "dead-auth-1", hash: "hash-dead-1", ip: "192.0.2.11", protocol: "tcp" as const, approvedAt: 1, approvalSequence: 1 },
+      { id: "dead-auth-2", hash: "hash-dead-2", ip: "192.0.2.12", protocol: "tcp" as const, approvedAt: 2, approvalSequence: 2 },
+      { id: "dead-timeout-3", hash: "hash-dead-3", ip: "192.0.2.13", protocol: "udp" as const, approvedAt: 3, approvalSequence: 3 },
+      { id: "healthy-4", hash: "hash-healthy-4", ip: "192.0.2.14", protocol: "tcp" as const, approvedAt: 4, approvalSequence: 4 },
+      { id: "healthy-5", hash: "hash-healthy-5", ip: "192.0.2.15", protocol: "tcp" as const, approvedAt: 5, approvalSequence: 5 },
+    ];
+    boundary.profiles.mockResolvedValue({ limit: 20, profiles: pool, cleanupError: null });
+    boundary.connect.mockImplementation(async (worker, profile) => {
+      if (profile.id === "dead-auth-1") {
+        throw new PluginVpnUnavailableError(false, "OpenVPN connection failed (AUTH_FAILED)");
+      }
+      if (profile.id === "dead-auth-2") {
+        throw new PluginVpnUnavailableError(false, "OpenVPN authentication failed");
+      }
+      if (profile.id === "dead-timeout-3") {
+        throw new PluginVpnUnavailableError(true, "OpenVPN connection failed (CONNECTION_TIMEOUT)");
+      }
+      return {
+        supported: true,
+        worker,
+        phase: "connected",
+        profile: pool.find(item => item.id === profile.id),
+        proxyPort: 12000 + worker.slot,
+        error: null,
+      };
+    });
+
+    // Exercise real downloadRecovery.run for chapter execution so a single content-rejected failure
+    // verifies that the chapter still has its full retry/profileChange budget after 3 dead VPN profiles.
+    const chapterAttempts: { chapterId: number; profileId: string }[] = [];
+    boundary.enqueue.mockImplementation((job: ChapterDownloadJob, _worker: VpnDownloadWorkerRef, _complete: unknown, recoveryProfile?: { id: string; hash: string }) => {
+      const profileId = recoveryProfile?.id ?? "";
+      chapterAttempts.push({ chapterId: job.id, profileId });
+      const controller = new AbortController();
+      const promise = downloadRecovery.run(
+        {
+          job,
+          url: `https://example.test/chapter/${job.id}`,
+          vpn: true,
+          profileId: () => profileId,
+          profileHash: () => recoveryProfile?.hash ?? null,
+        },
+        { signal: controller.signal, taskId: `task:${job.id}`, setDetail: () => undefined, setProgress: () => undefined },
+        async () => {
+          if (job.id === 8 && profileId === "healthy-4") {
+            throw new Error("content-rejected: Captured chapter content contains text the plugin rejects.");
+          }
+        },
+      );
+      return { id: `task:${job.id}:${chapterAttempts.length}`, promise };
+    });
+
+    const runtime = await import("./vpn-download-runtime");
+    try {
+      await runtime.startVpnDownloadRun({ workerCount: 1, captchaPolicy: "pause", cloudflarePolicy: "pause" });
+      const batch = interceptChapterDownloadBatch({ jobs, title: "Multi-dead failover" })!;
+      await batch.materialized;
+      await vi.advanceTimersByTimeAsync(0);
+
+      // All 3 dead profiles were excluded before healthy-4 ran chapter 8, and chapter 8 used only 1/3 recovery budget on content-rejected.
+      expect(boundary.issues.map(issue => [issue.profileId, issue.cause, issue.excluded])).toEqual([
+        ["dead-auth-1", "authentication-required", true],
+        ["dead-auth-2", "authentication-required", true],
+        ["dead-timeout-3", "connection-failed", true],
+      ]);
+      expect(chapterAttempts).toEqual([{ chapterId: 8, profileId: "healthy-4" }]);
+      expect(getDownloadRecoverySnapshot()).toMatchObject([{
+        key: "chapter:8",
+        action: "nextProfile",
+        status: "waiting",
+        retries: 1,
+        maxRetries: 3,
+        profileChanges: 1,
+        maxProfileChanges: 3,
+      }]);
+
+      // After the recovery delay, chapter 8 rotates to healthy-5 and completes both ranges without retrying any dead profile.
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(batch.promise).resolves.toMatchObject({ total: 4, succeeded: 4, failed: 0, cancelled: 0 });
+      expect(chapterAttempts).toEqual([
+        { chapterId: 8, profileId: "healthy-4" },
+        { chapterId: 8, profileId: "healthy-5" },
+        { chapterId: 2, profileId: "healthy-5" },
+        { chapterId: 9, profileId: "healthy-5" },
+        { chapterId: 3, profileId: "healthy-5" },
+      ]);
+      expect(boundary.connect.mock.calls.map(([, profile]) => profile.id)).toEqual([
+        "dead-auth-1",
+        "dead-auth-2",
+        "dead-timeout-3",
+        "healthy-4",
+        "healthy-5",
+        "healthy-5",
+      ]);
+      expect(getDownloadRecoverySnapshot()).toEqual([]);
+    } finally {
+      await runtime.cancelVpnDownloadRun();
+      vi.useRealTimers();
+    }
+  });
 });
 
 
