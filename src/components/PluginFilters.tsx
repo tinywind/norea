@@ -1,6 +1,4 @@
 import {
-  Checkbox,
-  Select,
   Stack,
   Switch,
   Text,
@@ -116,47 +114,31 @@ export function PluginFilters({
               />
             );
           }
-          case FilterTypes.Picker: {
-            const v = (current?.value ?? emptyFilterValue(def)) as string;
-            return (
-              <Select
-                key={key}
-                label={def.label}
-                value={v}
-                data={def.options.map((o) => ({
-                  value: o.value,
-                  label: o.label,
-                }))}
-                onChange={(next) =>
-                  onChange(setEntry(values, key, def.type, next ?? ""))
-                }
-                clearable
-              />
-            );
-          }
+          case FilterTypes.Picker:
           case FilterTypes.CheckboxGroup: {
-            const v = (current?.value ?? emptyFilterValue(def)) as string[];
+            const currentValue = current?.value ?? emptyFilterValue(def);
+            const selectedValues = Array.isArray(currentValue) ? currentValue : [currentValue];
+            const options = def.type === FilterTypes.Picker && !def.options.some(option => option.value === "")
+              ? [{ label: t("common.all"), value: "" }, ...def.options]
+              : def.options;
             return (
-              <Stack gap={4} key={key}>
-                <Text size="sm" fw="var(--norea-weight-medium)">
-                  {def.label}
-                </Text>
-                <Checkbox.Group
-                  value={v}
-                  onChange={(next) =>
-                    onChange(setEntry(values, key, def.type, next))
-                  }
-                >
-                  <Stack gap={4}>
-                    {def.options.map((o) => (
-                      <Checkbox
-                        key={o.value}
-                        value={o.value}
-                        label={o.label}
-                      />
-                    ))}
-                  </Stack>
-                </Checkbox.Group>
+              <Stack gap="xs" key={key}>
+                <Text className="norea-library-option-group-label">{def.label}</Text>
+                <div aria-label={def.label} className="norea-filter-chips" role="group">
+                  {options.map(option => {
+                    const selected = selectedValues.includes(option.value);
+                    return (
+                      <ChipButton key={option.value} selected={selected} onClick={() => {
+                        const next = def.type === FilterTypes.Picker ? option.value
+                          : selected ? selectedValues.filter(value => value !== option.value)
+                          : [...selectedValues, option.value];
+                        onChange(setEntry(values, key, def.type, next));
+                      }}>
+                        {option.label}
+                      </ChipButton>
+                    );
+                  })}
+                </div>
               </Stack>
             );
           }

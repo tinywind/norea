@@ -15,6 +15,9 @@ import {
   Button,
   Group,
   Indicator,
+  Radio,
+  Stack,
+  Tabs,
   TextInput,
 } from "@mantine/core";
 import {
@@ -27,7 +30,7 @@ import { ChipButton } from "../components/ChipButton";
 import { CoverGridSkeleton } from "../components/browse/CoverGridSkeleton";
 import { PluginSettingsDialog } from "../components/browse/PluginSettingsDialog";
 import { QuickAddCard } from "../components/browse/QuickAddCard";
-import { SourceDisplaySheet } from "../components/browse/SourceDisplaySheet";
+import { SourceDisplayOptions } from "../components/browse/SourceDisplayOptions";
 import { useQuickAddToLibrary } from "../components/browse/use-quick-add";
 import {
   hasPluginInputs,
@@ -47,7 +50,6 @@ import {
   FilterIcon,
   InLibraryIcon,
   SearchIcon,
-  ViewOptionsIcon,
 } from "../components/ui/icons";
 import { OverflowMenu, type OverflowMenuItem } from "../components/ui/OverflowMenu";
 import { ResponsiveSheet } from "../components/ui/ResponsiveSheet";
@@ -435,7 +437,7 @@ interface SourcePageProps {
 }
 
 export function SourcePage({ pluginId, query }: SourcePageProps) {
-  const { t } = useTranslation();
+  const { locale, t } = useTranslation();
   const currentHref = useRouterState({
     select: (state) => state.location.href,
   });
@@ -495,7 +497,8 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
   const [submittedSearch, setSubmittedSearch] = useState(query);
 
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
-  const [displaySheetOpen, setDisplaySheetOpen] = useState(false);
+  const [optionsTab, setOptionsTab] = useState("filter");
+  const [sortOrder, setSortOrder] = useState("source");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [readerSettingsOpen, setReaderSettingsOpen] = useState(false);
   const openTaskRef = useRef<TaskHandle<number> | null>(null);
@@ -663,14 +666,16 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
   }, [listing.data, listingScopeKey, loadedPages]);
 
   const accumulatedNovels = useMemo<AccumulatedNovel[]>(
-    () =>
-      visiblePages.flatMap((entry) =>
-        entry.items.map((item, index) => ({
-          item,
-          key: `${entry.scopeKey}:${entry.page}:${index}:${item.path}`,
-        })),
-      ),
-    [visiblePages],
+    () => {
+      const novels = visiblePages.flatMap(entry => entry.items.map((item, index) => ({
+        item,
+        key: `${entry.scopeKey}:${entry.page}:${index}:${item.path}`,
+      })));
+      if (sortOrder === "source") return novels;
+      const collator = new Intl.Collator(locale, { numeric: true });
+      return novels.sort((a, b) => collator.compare(a.item.name, b.item.name) * (sortOrder === "asc" ? 1 : -1));
+    },
+    [locale, sortOrder, visiblePages],
   );
   const workCategoryTargets = useMemo(
     () =>
@@ -879,48 +884,30 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
         actions={
           <>
             {searchOpen ? null : (
-              <>
-                <IconButton
-                  label={t("source.searchPlaceholder", { name: plugin.name })}
-                  onClick={() => setSearchOpen(true)}
-                  size="lg"
-                >
-                  <SearchIcon />
-                </IconButton>
-                {hasFilters ? (
-                  <Indicator
-                    disabled={activeFilterCount === 0}
-                    label={activeFilterCount}
-                    offset={6}
-                    size={16}
-                  >
-                    <IconButton
-                      label={
-                        activeFilterCount > 0
-                          ? t("source.filtersActive", { count: activeFilterCount })
-                          : t("source.filters")
-                      }
-                      onClick={() => {
-                        setPendingFilters(activeFilters);
-                        setFilterSheetOpen(true);
-                      }}
-                      size="lg"
-                    >
-                      <FilterIcon />
-                    </IconButton>
-                  </Indicator>
-                ) : null}
-              </>
+              <IconButton
+                label={t("source.searchPlaceholder", { name: plugin.name })}
+                onClick={() => setSearchOpen(true)}
+                size="lg"
+              >
+                <SearchIcon />
+              </IconButton>
             )}
-            <IconButton
-              aria-expanded={displaySheetOpen}
-              aria-haspopup="dialog"
-              label={t("library.viewOptions.display")}
-              onClick={() => setDisplaySheetOpen(true)}
-              size="lg"
-            >
-              <ViewOptionsIcon />
-            </IconButton>
+            <Indicator disabled={!activeFilterCount || isKeywordMode} label={activeFilterCount} offset={6} size={16}>
+              <IconButton
+                aria-expanded={filterSheetOpen}
+                aria-haspopup="dialog"
+                label={activeFilterCount && !isKeywordMode
+                  ? t("source.filtersActive", { count: activeFilterCount }) : t("source.filters")}
+                onClick={() => {
+                  setPendingFilters(activeFilters);
+                  setOptionsTab(hasFilters && !isKeywordMode ? "filter" : "sort");
+                  setFilterSheetOpen(true);
+                }}
+                size="lg"
+              >
+                <FilterIcon />
+              </IconButton>
+            </Indicator>
             <OverflowMenu items={overflowItems} label={t("common.more")} />
           </>
         }
@@ -1102,48 +1089,57 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
         ) : null}
       </PageFrame>
 
-      {sourceFilters && hasFilters ? (
-        <ResponsiveSheet
-          desktopVariant="side"
-          fullScreenOnPhone={countTextFilters(sourceFilters) > MAX_SHEET_TEXT_FILTERS}
-          opened={filterSheetOpen}
-          onClose={() => setFilterSheetOpen(false)}
-          title={t("source.drawerTitle", { name: plugin.name })}
-          footer={
-            <Group justify="space-between">
-              <Button
-                variant="subtle"
-                onClick={() => setPendingFilters(emptySourceFilterValues(sourceFilters))}
-              >
-                {t("common.reset")}
+      <ResponsiveSheet
+        className="norea-library-view-options norea-sheet--tabbed"
+        fullScreenOnPhone={!!sourceFilters && countTextFilters(sourceFilters) > MAX_SHEET_TEXT_FILTERS}
+        opened={filterSheetOpen}
+        onClose={() => setFilterSheetOpen(false)}
+        title={t("library.viewOptions.title")}
+        footer={sourceFilters && optionsTab === "filter" && !isKeywordMode &&
+          <Group justify="space-between">
+            <Button
+              variant="subtle"
+              onClick={() => setPendingFilters(emptySourceFilterValues(sourceFilters))}
+            >
+              {t("common.reset")}
+            </Button>
+            <Group gap="xs">
+              <Button variant="default" onClick={() => setFilterSheetOpen(false)}>
+                {t("common.cancel")}
               </Button>
-              <Group gap="xs">
-                <Button variant="default" onClick={() => setFilterSheetOpen(false)}>
-                  {t("common.cancel")}
-                </Button>
-                <Button
-                  onClick={() => {
-                    applyFilters(pendingFilters);
-                    setFilterSheetOpen(false);
-                  }}
-                >
-                  {t("common.apply")}
-                </Button>
-              </Group>
+              <Button
+                onClick={() => {
+                  applyFilters(pendingFilters);
+                  setFilterSheetOpen(false);
+                }}
+              >
+                {t("common.apply")}
+              </Button>
             </Group>
-          }
-        >
-          <PluginFilters
-            schema={sourceFilters}
-            values={pendingFilters}
-            onChange={setPendingFilters}
-          />
-        </ResponsiveSheet>
-      ) : null}
-      <SourceDisplaySheet
-        onClose={() => setDisplaySheetOpen(false)}
-        opened={displaySheetOpen}
-      />
+          </Group>
+        }
+      >
+        <Tabs value={optionsTab} onChange={value => value && setOptionsTab(value)} keepMounted={false}>
+          <Tabs.List>
+            {hasFilters && !isKeywordMode && <Tabs.Tab value="filter">{t("library.viewOptions.filter")}</Tabs.Tab>}
+            <Tabs.Tab value="sort">{t("library.viewOptions.sort")}</Tabs.Tab>
+            <Tabs.Tab value="display">{t("library.viewOptions.display")}</Tabs.Tab>
+          </Tabs.List>
+          {sourceFilters && !isKeywordMode && <Tabs.Panel value="filter" pt="md">
+            <PluginFilters schema={sourceFilters} values={pendingFilters} onChange={setPendingFilters} />
+          </Tabs.Panel>}
+          <Tabs.Panel value="sort" pt="md">
+            <Radio.Group label={t("source.sortLoaded")} value={sortOrder} onChange={setSortOrder}>
+              <Stack className="norea-source-option-list" gap={0}>
+                <Radio value="source" label={t("source.sortOriginal")} />
+                <Radio value="asc" label={t("source.sortTitleAsc")} />
+                <Radio value="desc" label={t("source.sortTitleDesc")} />
+              </Stack>
+            </Radio.Group>
+          </Tabs.Panel>
+          <Tabs.Panel value="display" pt="md"><SourceDisplayOptions /></Tabs.Panel>
+        </Tabs>
+      </ResponsiveSheet>
       <PluginSettingsDialog
         onClose={() => setSettingsOpen(false)}
         onSaved={() => void listing.refetch()}

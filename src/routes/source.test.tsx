@@ -62,7 +62,7 @@ vi.mock("../lib/tasks/scheduler", async (original) => ({
 const { canLoadSourceListing, resolveSourcePluginVpnNotice, SourcePage } = await import("./source");
 const { BlockingLoadingOverlay, PageHeader, StateView } = await import("../components/AppFrame");
 const { CoverGridSkeleton } = await import("../components/browse/CoverGridSkeleton");
-const { SourceDisplaySheet } = await import("../components/browse/SourceDisplaySheet");
+const { SourceDisplayOptions } = await import("../components/browse/SourceDisplayOptions");
 const { PluginFilters } = await import("../components/PluginFilters");
 const { ResponsiveSheet } = await import("../components/ui/ResponsiveSheet");
 const { useNetworkStore } = await import("../lib/network");
@@ -145,23 +145,23 @@ describe("SourcePage", () => {
     expect(panel!.props.target).toEqual({ kind: "source", sourceId: "demo", label: "Demo Source" });
   });
 
-  it("keeps display in the header and both source settings choices in the menu", async () => {
+  it("keeps view options in the header and both source settings choices in the menu", async () => {
     mocks.plugins = [{ ...plugin(), pluginSettings: { token: { type: "Text", label: "Token", value: "" } } } as unknown as Plugin];
     const elements = await mountPage();
     expect(menuItems(elements).some(item => item.label === "common.openSite")).toBe(true);
     const items = menuItems(elements);
-    expect(labelled(elements, "library.viewOptions.display")).toBeDefined();
+    expect(labelled(elements, "source.filters")).toBeDefined();
     expect(items.map((item) => item.label)).toEqual(["common.openSite", "source.sourceSettings", "source.readerSettings"]);
     await harness!.run(() => items.find((item) => item.label === "source.sourceSettings")!.onClick());
     const settings = collectElements(tree).find((element) => "plugin" in element.props && "onClose" in element.props);
     expect((settings!.props.plugin as Plugin).id).toBe("demo");
   });
 
-  it("offers the filter button only when the plugin has filters", async () => {
+  it("offers the same options entry point with or without plugin filters", async () => {
     expect(labelled(await mountPage(), "source.filters")).toBeDefined();
     await harness!.unmount();
     mocks.plugins = [plugin()];
-    expect(labelled(await mountPage(), "source.filters")).toBeUndefined();
+    expect(labelled(await mountPage(), "source.filters")).toBeDefined();
   });
 
   it("shows grid skeletons, not a blocking overlay, while the first page loads", async () => {
@@ -425,7 +425,7 @@ describe("SourcePage", () => {
     });
   });
 
-  it("opens the source display sheet and renders catalog works with the persisted display mode, columns, and user categories", async () => {
+  it("opens unified options and renders catalog works with the persisted display mode, columns, and user categories", async () => {
     mocks.plugins = [plugin()];
     mocks.listing = {
       data: {
@@ -447,13 +447,13 @@ describe("SourcePage", () => {
     useBrowseStore.setState({ sourceDisplayMode: "comfortable", sourceNovelsPerRow: 4 });
     let elements = await mountPage();
 
-    const displayButton = labelled(elements, "library.viewOptions.display");
+    const displayButton = labelled(elements, "source.filters");
     expect(displayButton).toBeDefined();
-    expect(byType(elements, SourceDisplaySheet)[0]!.props.opened).toBe(false);
+    expect(byType(elements, ResponsiveSheet)[0]!.props.opened).toBe(false);
 
     await harness!.run(() => (displayButton!.props.onClick as () => void)());
     elements = collectElements(tree);
-    expect(byType(elements, SourceDisplaySheet)[0]!.props.opened).toBe(true);
+    expect(byType(elements, ResponsiveSheet)[0]!.props.opened).toBe(true);
 
     const grid = elements.find((element) => element.props.className === "norea-source-catalog-grid")!;
     expect(grid.props["data-mode"]).toBe("comfortable");
@@ -472,11 +472,19 @@ describe("SourcePage", () => {
     const listCards = elements.filter((element) => (element.props.item as { path?: string } | undefined)?.path !== undefined);
     expect(listCards[0]!.props.displayMode).toBe("list");
     expect(listCards[0]!.props.categories).toEqual(["5 Stars", "Reading"]);
+
+    const sort = labelled(elements, "source.sortLoaded")!;
+    await harness!.run(() => (sort.props.onChange as (value: string) => void)("desc"));
+    const sortedNames = collectElements(tree).flatMap(element => {
+      const item = element.props.item as { name: string } | undefined;
+      return item ? [item.name] : [];
+    });
+    expect(sortedNames).toEqual(["Plain Book", "Categorized Book"]);
   });
 
-  it("updates source display mode and column count from SourceDisplaySheet and disables column steppers in list mode", async () => {
+  it("updates source display mode and column count from SourceDisplayOptions and disables column steppers in list mode", async () => {
     function SheetProbe() {
-      tree = SourceDisplaySheet({ onClose: vi.fn(), opened: true });
+      tree = SourceDisplayOptions();
       return null;
     }
     harness = mountBackNavigationHarness();

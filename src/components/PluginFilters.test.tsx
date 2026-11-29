@@ -29,7 +29,7 @@ describe("PluginFilters", () => {
       </MantineProvider>,
     );
 
-    expect(html).toMatch(/role="combobox"[^>]*value="Ongoing"/);
+    expect(load(html)('button[aria-pressed="true"]').text()).toBe("Ongoing");
   });
 });
 
