@@ -54,6 +54,8 @@ export interface VpnDownloadRuntime {
   canSwitchProfile?(): boolean;
   resumeRecovery?(jobs: readonly Pick<ChapterDownloadJob, "id" | "pluginId">[]): void;
   recoveryProfile?(job: ChapterDownloadJob): { id: string; hash: string | null } | null;
+  /** Whether the job's recovery policy permits switching to another VPN profile after a tunnel connection failure. */
+  allowsConnectionProfileFailover?(job: ChapterDownloadJob): boolean;
   networkRecovery?(job: ChapterDownloadJob, profile: VpnDownloadProfile): { action: "pause" | "retry" | "resetSite" | "nextProfile" | null; usedProfileIds: readonly string[] };
   connectWorker(worker: VpnDownloadWorkerRef, profile: VpnDownloadProfile, signal: AbortSignal, job?: ChapterDownloadJob): Promise<"connected" | "authentication-required">;
   /** Untested servers to try; empty when automatic servers are off or the list refresh is throttled. */
@@ -1168,11 +1170,17 @@ export class VpnDownloadCoordinator {
         await this.releaseWorkerToPaused(range, epoch, lease);
         return;
       }
+      const canFailoverProfile = () =>
+        !pinned && !retryProfile && Boolean(pendingJob && this.runtime.allowsConnectionProfileFailover?.(clone(pendingJob)));
       let outcome: "connected" | "authentication-required";
       try {
         outcome = await this.runtime.connectWorker(ref, clone(candidate), lease.abort.signal, pendingJob && clone(pendingJob));
       } catch (error) {
         if (!this.owns(range, epoch, lease)) { await this.runtime.disconnectWorker(ref); return; }
+        if (classifyDownloadFailure(error).failureClass !== "storage" && !this.runtime.isOnline()) {
+          await this.networkChanged(false);
+          return;
+        }
         if (isDownloadRecoveryReconnect(error) || isDownloadRecoveryNextProfile(error)) {
           const used = isDownloadRecoveryNextProfile(error) ? error.usedProfileIds : [];
           await this.updateRange(range, next => {
@@ -1186,9 +1194,9 @@ export class VpnDownloadCoordinator {
           continue;
         }
         if (isPluginVpnUnavailableError(error)) {
-          this.recordProfileResult(candidate, false);
-          await this.excludeProfile(range, lease, "connection-failed");
-          await this.updateRange(range, next => { addAttempt(next, candidate.id); next.attemptProfileId = null; }, epoch);
+          const resolution = await this.handleProfileConnectionFailure(range, epoch, lease, candidate, "connection-failed", canFailoverProfile());
+          if (resolution === "continue") continue;
+          if (resolution === "aborted") return;
         }
         await this.fail(range, epoch, "runtime-error", error);
         return;
@@ -1196,8 +1204,9 @@ export class VpnDownloadCoordinator {
       if (!this.owns(range, epoch, lease)) { await this.runtime.disconnectWorker(ref); return; }
       if (!this.runtime.isOnline()) { await this.networkChanged(false); return; }
       if (outcome === "authentication-required") {
-        await this.excludeProfile(range, lease, "authentication-required");
-        await this.updateRange(range, next => { addAttempt(next, candidate.id); next.attemptProfileId = null; }, epoch);
+        const resolution = await this.handleProfileConnectionFailure(range, epoch, lease, candidate, "authentication-required", canFailoverProfile());
+        if (resolution === "continue") continue;
+        if (resolution === "aborted") return;
         await this.fail(range, epoch, "authentication-required");
         return;
       }
@@ -1211,6 +1220,30 @@ export class VpnDownloadCoordinator {
       }, epoch);
       return lease;
     }
+  }
+
+  private async handleProfileConnectionFailure(
+    range: RangeRuntime,
+    epoch: number,
+    lease: WorkerLease,
+    candidate: VpnDownloadProfile,
+    cause: "connection-failed" | "authentication-required",
+    failover: boolean,
+  ): Promise<"continue" | "fail" | "aborted"> {
+    this.recordProfileResult(candidate, false);
+    await this.excludeProfile(range, lease, cause);
+    await this.updateRange(range, next => {
+      addAttempt(next, candidate.id);
+      next.attemptProfileId = null;
+      if (failover) {
+        next.phase = "paused";
+        next.pauseReason = null;
+      }
+    }, epoch);
+    if (!this.owns(range, epoch, lease)) return "aborted";
+    if (!failover) return "fail";
+    await this.closeLease(lease);
+    return "continue";
   }
 
   private async recordChapterFailure(job: ChapterDownloadJob, error: unknown): Promise<VpnDownloadChapterFailure> {

@@ -3,6 +3,7 @@ import { isAbortError } from "../abort";
 import { isChapterMediaIncompleteError } from "../chapter-media/errors";
 import { ChapterStorageError } from "../chapter-storage-error";
 import { errorHttpStatus, isHttpNotFoundError } from "../http/status-error";
+import { isPluginVpnUnavailableError } from "../plugin-vpn-traffic";
 import { normalizeSourceAccessRequiredError } from "../plugins/source-access";
 import {
   classifyDownloadFailure,
@@ -1395,15 +1396,36 @@ export class DownloadRecoveryController {
       ? { id: episode.currentProfileId, hash: episode.currentProfileHash } : null;
   }
 
-  async connect<T>(job: DownloadRecoveryJob, profile: { id: string; hash: string }, signal: AbortSignal, connect: () => Promise<T>): Promise<T> {
+  allowsConnectionProfileFailover(job: Pick<DownloadRecoveryJob, "id" | "pluginId">): boolean {
+    this.assertLoaded();
+    const policy = this.policyFor(job);
+    return policy.transientAction === "nextProfile" && policy.maxRetries > 0 && policy.maxProfileChanges > 0;
+  }
+
+  async connect<T>(
+    job: DownloadRecoveryJob,
+    profile: { id: string; hash: string },
+    signal: AbortSignal,
+    connect: () => Promise<T>,
+    options: { isProfileRejected?: (value: T) => boolean } = {},
+  ): Promise<T> {
     let attempted = false;
-    return this.run({
-      job, vpn: true, profileId: () => profile.id, profileHash: () => profile.hash, retainOnSuccess: true,
-    }, { signal, taskId: downloadRecoveryKey(job), setDetail: () => undefined, setProgress: () => undefined }, async () => {
-      if (attempted) throw new DownloadRecoveryReconnectError();
-      attempted = true;
-      return connect();
-    });
+    return this.runInternal(
+      {
+        job,
+        vpn: true,
+        profileId: () => profile.id,
+        profileHash: () => profile.hash,
+        retainOnSuccess: true,
+      },
+      { signal, taskId: downloadRecoveryKey(job), setDetail: () => undefined, setProgress: () => undefined },
+      async () => {
+        if (attempted) throw new DownloadRecoveryReconnectError();
+        attempted = true;
+        return connect();
+      },
+      { bypassProfileUnavailable: true, isProfileRejected: options.isProfileRejected },
+    );
   }
 
   private async lock<T>(site: string, signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
@@ -1439,6 +1461,23 @@ export class DownloadRecoveryController {
     /** Runs before source recovery or traffic on every attempt; server/local work may finish without source access. */
     beforeAttempt?: (context: TaskRunContext) => Promise<{ handled: false } | { handled: true; value: T }>;
   }, context: TaskRunContext, operation: (context: TaskRunContext) => Promise<T>): Promise<T> {
+    return this.runInternal(options, context, operation);
+  }
+
+  private async runInternal<T>(options: {
+    job: DownloadRecoveryJob;
+    url?: string;
+    vpn?: boolean;
+    profileId?: () => string | null | Promise<string | null>;
+    profileHash?: () => string | null;
+    retainOnSuccess?: boolean;
+    policy?: DownloadRecoveryPolicy;
+    resetSite?: (sourceId: string, url: string) => Promise<void>;
+    beforeAttempt?: (context: TaskRunContext) => Promise<{ handled: false } | { handled: true; value: T }>;
+  }, context: TaskRunContext, operation: (context: TaskRunContext) => Promise<T>, internal: {
+    bypassProfileUnavailable?: boolean;
+    isProfileRejected?: (value: T) => boolean;
+  } = {}): Promise<T> {
     const key = downloadRecoveryKey(options.job);
     this.assertLoaded();
     this.register([options.job], options.policy ?? this.policyFor(options.job));
@@ -1492,6 +1531,7 @@ export class DownloadRecoveryController {
             return execute();
           });
         }
+        let pendingProfileTransition: RecoveryEpisode | undefined;
         if (episode) {
           context.setDetail(episode.action === "nextProfile" ? "Waiting for the next VPN profile." : "Waiting for download recovery.");
           await waitUntil(episode.nextRetryAt, context.signal);
@@ -1525,13 +1565,23 @@ export class DownloadRecoveryController {
               this.commitEpisode(key, draft);
               throw new DownloadRecoveryNextProfileError(key, draft.usedProfileIds);
             }
-            draft = {
+            const transitioned: RecoveryEpisode = {
               ...draft,
               usedProfileIds: [...draft.usedProfileIds, profile],
               currentProfileId: profile,
               currentProfileHash: options.profileHash?.() ?? null,
               action: "retry",
+              status: "retrying",
+              nextRetryAt: null,
             };
+            if (internal.bypassProfileUnavailable) {
+              // Defer committing the new profile until tunnel establishment succeeds so dead
+              // profiles cannot pin or consume the chapter's recovery episode.
+              pendingProfileTransition = transitioned;
+              draft = { ...draft, status: "switching-profile", nextRetryAt: null };
+            } else {
+              draft = transitioned;
+            }
           }
           if (draft.action === "resetSite" && !draft.resetApplied) {
             draft = { ...draft, status: "resetting" };
@@ -1552,7 +1602,9 @@ export class DownloadRecoveryController {
               throw isAbortError(error) || context.signal.aborted ? error : new DownloadRecoveryHoldError(heldError, error);
             }
           }
-          draft = { ...draft, status: "retrying", nextRetryAt: null };
+          if (!pendingProfileTransition) {
+            draft = { ...draft, status: "retrying", nextRetryAt: null };
+          }
           this.commitEpisode(key, draft);
           episode = draft;
           context.setDetail("Retrying download with the selected recovery policy.");
@@ -1561,6 +1613,9 @@ export class DownloadRecoveryController {
           deferred = false;
           const value = await operation(attemptContext);
           context.signal.throwIfAborted();
+          if (pendingProfileTransition && !internal.isProfileRejected?.(value) && this.episodes.get(key) === episode) {
+            this.commitEpisode(key, pendingProfileTransition);
+          }
           if (!deferred && !options.retainOnSuccess) this.forget([key], true);
           else if (deferred && episode) {
             const latest = this.episodes.get(key);
@@ -1568,7 +1623,13 @@ export class DownloadRecoveryController {
           }
           return value;
         } catch (error) {
-          if (context.signal.aborted || isAbortError(error) || isDownloadRecoveryReconnect(error) || isDownloadRecoveryNextProfile(error)) throw error;
+          if (
+            context.signal.aborted ||
+            isAbortError(error) ||
+            isDownloadRecoveryReconnect(error) ||
+            isDownloadRecoveryNextProfile(error) ||
+            (internal.bypassProfileUnavailable && isPluginVpnUnavailableError(error))
+          ) throw error;
           const failure = classifyDownloadFailure(error);
           if (failure.failureClass === "storage") throw error;
           const registration = currentRegistration();

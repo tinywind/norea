@@ -26,7 +26,8 @@ import { releaseVpnDownloadPlanLocalWorkScans } from "./chapter-download";
 import { isNetworkOnline, useNetworkStore } from "../network";
 import { getPluginVpnStatus, isPluginVpnRecoveryStopped, loadPluginVpnFinderServers, PLUGIN_VPN_PROFILE_RELEASED_EVENT } from "../plugin-vpn";
 import { listAutomaticPluginVpnProfiles, recordAutomaticPluginVpnProfileResult, testAutomaticPluginVpnCandidate } from "../plugin-vpn-automatic";
-import { connectPluginVpnDownloadWorker, disconnectPluginVpnDownloadWorker, getPluginVpnDownloadGenerationFloor, stopPluginVpnDownloadWorkers } from "../plugin-vpn-download-workers";
+import { connectPluginVpnDownloadWorker, disconnectPluginVpnDownloadWorker, getPluginVpnDownloadGenerationFloor, stopPluginVpnDownloadWorkers, type PluginVpnDownloadWorkerStatus } from "../plugin-vpn-download-workers";
+import { isPluginVpnUnavailableError, PluginVpnUnavailableError } from "../plugin-vpn-traffic";
 import { listSavedPluginVpnProfiles, SAVED_PLUGIN_VPN_PROFILES_CHANGED_EVENT } from "../plugin-vpn-profiles";
 import { isAndroidRuntime, isTauriRuntime } from "../tauri-runtime";
 import {
@@ -231,6 +232,14 @@ async function persistVpnDownload<T>(operation: string, run: () => Promise<T>): 
   }
 }
 
+const VPN_AUTHENTICATION_ERROR_PATTERN = /(?:^|[^a-z])auth(?:_failed|entication|\b)|credential|username|password/i;
+
+function isVpnAuthenticationError(error: unknown): boolean {
+  if (error == null) return false;
+  const message = typeof error === "string" ? error : describeError(error);
+  return VPN_AUTHENTICATION_ERROR_PATTERN.test(message);
+}
+
 const adapter: VpnDownloadRuntime = {
   generationFloor: getPluginVpnDownloadGenerationFloor,
   loadPlans: () => persistVpnDownload("loading VPN plans", listVpnDownloadPlans),
@@ -278,6 +287,7 @@ const adapter: VpnDownloadRuntime = {
     }
   },
   recoveryProfile: job => downloadRecovery.retryProfile(downloadRecoveryKey(job)),
+  allowsConnectionProfileFailover: job => downloadRecovery.allowsConnectionProfileFailover(job),
   networkRecovery: (job, profile) => {
     const key = downloadRecoveryKey(job);
     const action = downloadRecovery.networkLost(key, new Error("Network connection was lost."), { profile });
@@ -299,14 +309,21 @@ const adapter: VpnDownloadRuntime = {
     signal.addEventListener("abort", abort, { once: true });
     try {
       if (signal.aborted) throw new DOMException("VPN worker cancelled.", "AbortError");
-      const status = await connectPluginVpnDownloadWorker(worker, profile);
+      let status: PluginVpnDownloadWorkerStatus;
+      try {
+        status = await connectPluginVpnDownloadWorker(worker, profile);
+      } catch (error) {
+        if (signal.aborted) throw new DOMException("VPN worker cancelled.", "AbortError");
+        if (isPluginVpnUnavailableError(error) && isVpnAuthenticationError(error)) return "authentication-required";
+        throw error;
+      }
       if (signal.aborted) throw new DOMException("VPN worker cancelled.", "AbortError");
       if (!status.supported || status.worker.rangeId !== worker.rangeId || status.worker.generation !== worker.generation || status.worker.slot !== worker.slot) {
         throw new Error("Native VPN worker identity changed.");
       }
       if (status.phase !== "connected") {
-        if (/auth|credential|username|password/i.test(status.error ?? "")) return "authentication-required";
-        throw new Error(status.error ?? "The VPN worker did not connect.");
+        if (isVpnAuthenticationError(status.error)) return "authentication-required";
+        throw new PluginVpnUnavailableError(true, status.error ?? "The VPN worker did not connect.");
       }
       if (status.profile?.id !== profile.id || status.profile.hash !== profile.hash) throw new Error("Native VPN profile identity changed.");
       session.browserStarted = true;
@@ -315,7 +332,7 @@ const adapter: VpnDownloadRuntime = {
       session.unregister = registerVpnDownloadWorkerContext(worker);
       return "connected";
     } finally { signal.removeEventListener("abort", abort); }
-    });
+    }, { isProfileRejected: outcome => outcome === "authentication-required" });
   },
   disconnectWorker,
   showWorker: async (worker) => {

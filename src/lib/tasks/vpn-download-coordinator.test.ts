@@ -78,6 +78,7 @@ class Runtime implements VpnDownloadRuntime {
   online = true;
   switchAllowed = true;
   recoveryProfile?: VpnDownloadRuntime["recoveryProfile"];
+  allowsConnectionProfileFailover?: VpnDownloadRuntime["allowsConnectionProfileFailover"];
   resumeRecovery?: VpnDownloadRuntime["resumeRecovery"];
   networkRecovery?: VpnDownloadRuntime["networkRecovery"];
   tryServerChapter?: (job: ChapterDownloadJob, signal: AbortSignal) => Promise<boolean>;
@@ -3410,6 +3411,159 @@ describe("source-wide stops and recovery policy refresh", () => {
       await restored.cancelPlan("plan-a");
     } finally {
       await coordinator.cancelPlan("plan-a").catch(() => undefined);
+    }
+  });
+
+  it("records failure and excludes dead profiles across auth and connection failures while failing over to a healthy profile", async () => {
+    const runtime = new Runtime();
+    runtime.allowsConnectionProfileFailover = () => true;
+    runtime.profiles = [
+      profile("a"),
+      { ...profile("b"), automatic: true, score: 10 } as SavedVpnProfile,
+      { ...profile("c"), automatic: true, score: 8 } as SavedVpnProfile,
+      { ...profile("d"), automatic: true, score: 5 } as SavedVpnProfile,
+    ];
+    runtime.connect = async (_worker, value) => {
+      if (value.id === "a" || value.id === "b") return "authentication-required";
+      if (value.id === "c") throw new PluginVpnUnavailableError(true, "OpenVPN connection failed (CONNECTION_TIMEOUT)");
+      return "connected";
+    };
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    const value = plan([range("r1", "a", [1]), range("r2", "a", [2])]);
+    try {
+      await coordinator.start(value, jobsFor(value));
+      await until(() => expect(runtime.task("r1")?.[1].job.id).toBe(1));
+      expect(current(coordinator, "r1")).toMatchObject({
+        phase: "running",
+        profileId: "d",
+        attemptedProfileIds: ["a", "b", "c", "d"],
+      });
+      expect(runtime.issues.map(issue => [issue.profileId, issue.cause, issue.excluded])).toEqual([
+        ["a", "authentication-required", true],
+        ["b", "authentication-required", true],
+        ["c", "connection-failed", true],
+      ]);
+      expect(runtime.results).toEqual([["b", false], ["c", false], ["d", true]]);
+      expect(runtime.notices).toEqual([]);
+
+      runtime.succeed("r1");
+      await until(() => expect(runtime.task("r2")?.[1].job.id).toBe(2));
+      // Second range skips all excluded dead profiles and connects directly to the healthy profile.
+      expect(runtime.events.filter(event => event.startsWith("connect:r2:")).map(event => event.split(":")[2])).toEqual(["d"]);
+      runtime.succeed("r2");
+      await until(() => expect(current(coordinator, "r2").phase).toBe("completed"));
+    } finally {
+      await coordinator.cancelPlan("plan").catch(() => undefined);
+    }
+  });
+
+  it("excludes every dead profile and pauses as profiles-exhausted when failover runs out of profiles", async () => {
+    const runtime = new Runtime();
+    runtime.allowsConnectionProfileFailover = () => true;
+    runtime.profiles = [profile("a"), profile("b")];
+    runtime.connect = async (_worker, value) => {
+      if (value.id === "a") return "authentication-required";
+      throw new PluginVpnUnavailableError(true, "OpenVPN connection failed (CONNECTION_TIMEOUT)");
+    };
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    const value = plan([range("a", "a", [1])]);
+    try {
+      await coordinator.start(value, jobsFor(value));
+      await until(() => expect(current(coordinator, "a").pauseReason).toBe("profiles-exhausted"));
+      expect(runtime.issues.map(issue => [issue.profileId, issue.cause, issue.excluded])).toEqual([
+        ["a", "authentication-required", true],
+        ["b", "connection-failed", true],
+      ]);
+      expect(runtime.tasks.size).toBe(0);
+    } finally {
+      await coordinator.cancelPlan("plan").catch(() => undefined);
+    }
+  });
+
+  it("records automatic profile failure when authentication-required pauses a range", async () => {
+    const runtime = new Runtime();
+    runtime.profiles = [{ ...profile("a"), automatic: true, score: 5 } as SavedVpnProfile];
+    runtime.connect = async () => "authentication-required";
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    const value = plan([range("a", "a", [1])]);
+    try {
+      await coordinator.start(value, jobsFor(value));
+      await until(() => expect(current(coordinator, "a").pauseReason).toBe("authentication-required"));
+      expect(runtime.issues).toMatchObject([{ profileId: "a", cause: "authentication-required", excluded: true }]);
+      expect(runtime.results).toEqual([["a", false]]);
+    } finally {
+      await coordinator.cancelPlan("plan").catch(() => undefined);
+    }
+  });
+
+  it("resets a range to paused before closing a failed tunnel lease when an earlier plan preempts slot 0", async () => {
+    const runtime = new Runtime();
+    runtime.allowsConnectionProfileFailover = () => true;
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    const firstRange = range("a", "a", [1]);
+    firstRange.userPaused = true;
+    firstRange.pauseReason = "user-paused";
+    const first = { ...plan([firstRange], "first"), createdAt: 1, mode: "single" as const };
+    const second = { ...plan([range("b", "a", [2])], "second"), createdAt: 2, mode: "single" as const };
+
+    const bConnecting = deferred();
+    const triggerFailure = deferred();
+    const allowRetryLookup = deferred();
+    const retryLookupEntered = deferred();
+    let phaseAtDisconnect: string | undefined;
+    let bDisconnected = false;
+    let retryLookupHeld = false;
+
+    runtime.connect = async (worker, value) => {
+      if (worker.rangeId === "b" && value.id === "a") {
+        bConnecting.resolve(undefined);
+        await triggerFailure.promise;
+        throw new PluginVpnUnavailableError(true, "OpenVPN connection failed (CONNECTION_TIMEOUT)");
+      }
+      return "connected";
+    };
+    const disconnect = runtime.disconnectWorker.bind(runtime);
+    runtime.disconnectWorker = async worker => {
+      if (worker.rangeId === "b" && !bDisconnected) {
+        bDisconnected = true;
+        phaseAtDisconnect = current(coordinator, "b").phase;
+      }
+      await disconnect(worker);
+    };
+    const listProfiles = runtime.listProfiles.bind(runtime);
+    runtime.listProfiles = async () => {
+      if (bDisconnected && !retryLookupHeld) {
+        retryLookupHeld = true;
+        retryLookupEntered.resolve(undefined);
+        await allowRetryLookup.promise;
+      }
+      return listProfiles();
+    };
+
+    try {
+      await coordinator.start(first, jobsFor(first));
+      await coordinator.start(second, jobsFor(second));
+      await bConnecting.promise;
+      await coordinator.resumeRange("first", "a");
+      triggerFailure.resolve(undefined);
+
+      await retryLookupEntered.promise;
+      await until(() => expect(runtime.task("a")?.[1].job.id).toBe(1));
+      allowRetryLookup.resolve(undefined);
+      await new Promise(resolve => setTimeout(resolve, 10));
+
+      expect(phaseAtDisconnect).toBe("paused");
+      expect(current(coordinator, "b")).toMatchObject({ phase: "paused", pauseReason: null, attemptProfileId: null });
+      expect(runtime.issues).toMatchObject([{ profileId: "a", cause: "connection-failed", excluded: true }]);
+
+      runtime.succeed("a");
+      await until(() => expect(runtime.task("b")?.[1].job.id).toBe(2));
+      expect(current(coordinator, "b")).toMatchObject({ phase: "running", profileId: "b" });
+      runtime.succeed("b");
+      await until(() => expect(current(coordinator, "b").phase).toBe("completed"));
+    } finally {
+      allowRetryLookup.resolve(undefined);
+      await Promise.allSettled(["first", "second"].map(id => coordinator.cancelPlan(id)));
     }
   });
 });
