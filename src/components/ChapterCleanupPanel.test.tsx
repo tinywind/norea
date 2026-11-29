@@ -10,6 +10,12 @@ vi.mock("@mantine/core", async () => {
     Alert: wrap("aside"), Box: wrap("div"), Group: wrap("div"), Stack: wrap("div"), Text: wrap("span"),
     Select: ({ label, data, value }: { label: string; data: { value: string; label: string }[]; value: string }) =>
       React.createElement("label", null, label, React.createElement("select", { value, readOnly: true }, data.map(item => React.createElement("option", { key: item.value, value: item.value }, item.label)))),
+    SegmentedControl: ({ "aria-label": ariaLabel, data, value }: { "aria-label"?: string; data: { value: string; label: string }[]; value: string }) =>
+      React.createElement(
+        "div",
+        { role: "radiogroup", "aria-label": ariaLabel, "data-value": value },
+        data.map(item => React.createElement("span", { key: item.value, role: "radio", "aria-checked": item.value === value }, item.label)),
+      ),
     MultiSelect: wrap("div"),
     Button: ({ children, disabled }: { children: React.ReactNode; disabled?: boolean }) => React.createElement("button", { disabled }, children),
   };
@@ -29,6 +35,9 @@ describe("ChapterCleanupPanel", () => {
     expect(html).toContain("Server has at least as much as this device");
     expect(html).toContain("Server has everything on this device");
     expect(html).toContain("Don&#x27;t check the server");
+    expect(html.match(/<select\b/g)).toHaveLength(1);
+    expect(html).toContain('role="radiogroup" aria-label="Reading status"');
+    expect(html).toContain('role="radiogroup" aria-label="Categories"');
     expect(html).toContain("Read chapters");
     expect(html).toContain("All chapters");
     expect(html).toContain("Selected categories");

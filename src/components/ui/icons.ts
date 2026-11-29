@@ -76,6 +76,8 @@ import {
   IconSettings,
   IconShieldCheck,
   IconShieldLock,
+  IconSortAscending,
+  IconSortDescending,
   IconStar,
   IconTool,
   IconTrash,
@@ -120,6 +122,8 @@ export const AboutIcon = withAppDefaults(IconInfoSquareRounded);
 export const SearchIcon = withAppDefaults(IconSearch);
 export const FilterIcon = withAppDefaults(IconFilter);
 export const SortIcon = withAppDefaults(IconArrowsSort);
+export const SortAscendingIcon = withAppDefaults(IconSortAscending);
+export const SortDescendingIcon = withAppDefaults(IconSortDescending);
 export const ViewOptionsIcon = withAppDefaults(IconAdjustmentsHorizontal);
 export const SelectIcon = withAppDefaults(IconCheckbox);
 export const RefreshIcon = withAppDefaults(IconRefresh);

@@ -121,15 +121,17 @@ export function LibrarySettingsPanel() {
           label={t("librarySettings.defaultChapterSort")}
           description={t("librarySettings.defaultChapterSort.description")}
         >
-          <Select
+          <SegmentedToggle
+            aria-label={t("librarySettings.defaultChapterSort")}
+            fullWidth
             data={DEFAULT_CHAPTER_SORT_ORDERS.map((value) => ({
               value,
               label: t(DEFAULT_CHAPTER_SORT_LABEL_KEYS[value]),
             }))}
             value={defaultChapterSort}
-            onChange={(value) => {
-              if (value) setDefaultChapterSort(value as DefaultChapterSort);
-            }}
+            onChange={(value) =>
+              setDefaultChapterSort(value as DefaultChapterSort)
+            }
           />
         </SettingsFieldRow>
       </SettingsSection>

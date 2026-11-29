@@ -12,6 +12,7 @@ import { listGoalProtectedChapterIds } from "../lib/download-goals/goal-protecti
 import { enqueueChapterCleanup, type ChapterCleanupResult } from "../lib/tasks/chapter-cleanup";
 import { taskScheduler } from "../lib/tasks/scheduler";
 import { useContentSyncStore } from "../store/content-sync";
+import { SegmentedToggle } from "./SegmentedToggle";
 import { TextButton } from "./TextButton";
 import { ResponsiveSheet, SheetActions } from "./ui/ResponsiveSheet";
 import { StatusAlert } from "./ui/StatusAlert";
@@ -153,12 +154,28 @@ export function ChapterCleanupPanel({ opened, onClose }: { opened: boolean; onCl
         value={filters.server} allowDeselect={false} disabled={disabled}
         onChange={value => { if (value) changeFilters({ ...filters, server: value as ChapterCleanupServerMode }); }} />
       <Text size="xs" c="dimmed">{t("chapterCleanup.coverageExplanation")}</Text>
-      <Select label={t("chapterCleanup.reading.label")} data={[{ value: "read", label: t("chapterCleanup.reading.read") }, { value: "all", label: t("chapterCleanup.reading.all") }]}
-        value={filters.reading} allowDeselect={false} disabled={disabled}
-        onChange={value => { if (value === "read" || value === "all") changeFilters({ ...filters, reading: value }); }} />
-      <Select label={t("chapterCleanup.categories.label")} data={[{ value: "all", label: t("categories.all") }, { value: "selected", label: t("chapterCleanup.categories.selected") }]}
-        value={filters.categories.mode} allowDeselect={false} disabled={disabled}
-        onChange={value => { if (value === "all" || value === "selected") changeFilters({ ...filters, categories: value === "all" ? { mode: "all" } : { mode: "selected", ids: [] } }); }} />
+      <Stack gap="xs">
+        <Text fw="var(--norea-weight-medium)" size="sm">{t("chapterCleanup.reading.label")}</Text>
+        <SegmentedToggle
+          aria-label={t("chapterCleanup.reading.label")}
+          data={[{ value: "read", label: t("chapterCleanup.reading.read") }, { value: "all", label: t("chapterCleanup.reading.all") }]}
+          disabled={disabled}
+          fullWidth
+          onChange={value => { if (value === "read" || value === "all") changeFilters({ ...filters, reading: value }); }}
+          value={filters.reading}
+        />
+      </Stack>
+      <Stack gap="xs">
+        <Text fw="var(--norea-weight-medium)" size="sm">{t("chapterCleanup.categories.label")}</Text>
+        <SegmentedToggle
+          aria-label={t("chapterCleanup.categories.label")}
+          data={[{ value: "all", label: t("categories.all") }, { value: "selected", label: t("chapterCleanup.categories.selected") }]}
+          disabled={disabled}
+          fullWidth
+          onChange={value => { if (value === "all" || value === "selected") changeFilters({ ...filters, categories: value === "all" ? { mode: "all" } : { mode: "selected", ids: [] } }); }}
+          value={filters.categories.mode}
+        />
+      </Stack>
       {filters.categories.mode === "selected" ? <MultiSelect label={t("chapterCleanup.categories.choose")} data={categoryOptions}
         value={filters.categories.ids.map(String)} disabled={disabled || categories.isLoading || categories.isError}
         renderOption={({ option, checked }) => <CategorySelectOption label={option.label} checked={checked} userDefined={isUserCategory(option.value)} />}

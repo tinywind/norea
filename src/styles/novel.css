@@ -826,15 +826,6 @@
   touch-action: none;
 }
 
-.norea-novel-chapter-sort-button svg {
-  transform-origin: center;
-  transition: transform var(--norea-duration-fast) var(--norea-ease-standard);
-}
-
-.norea-novel-chapter-sort-button[data-sort-direction="asc"] svg {
-  transform: rotate(180deg);
-}
-
 .norea-difference-sheet {
   display: flex;
   flex-direction: column;

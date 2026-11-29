@@ -292,10 +292,11 @@ describe("D10 same action, same icon", () => {
     expect(Object.keys(ACTION_ICONS).filter((key) => !seen.has(key))).toEqual([]);
   });
 
-  it("uses the sort icon for the default chapter order menu", () => {
+  it("uses directional sort icons for the direct chapter order toggle", () => {
     const sortControl = sources.find(({ name }) => name.endsWith("/NovelActions.tsx"));
     expect(sortControl?.source).toContain('t("librarySettings.defaultChapterSort")');
-    expect(sortControl?.source).toMatch(/data-sort-direction=[^>]+>\s*<SortIcon/);
+    expect(sortControl?.source).toMatch(/data-sort-direction=\{value\}[\s\S]*SortAscendingIcon[\s\S]*SortDescendingIcon/);
+    expect(sortControl?.source).not.toContain("<Menu");
   });
 
   it("keeps named text commands free of redundant icons", () => {

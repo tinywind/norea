@@ -19,7 +19,7 @@ vi.mock("../../lib/plugins/manager", () => ({ pluginManager: { getPlugin: () => 
 
 vi.mock("../../store/content-sync", () => ({ useContentSyncStore: (select: (state: { serverUrl: string }) => unknown) => select({ serverUrl: mocks.serverUrl }) }));
 
-import { NovelDownloadSheet } from "./NovelActions";
+import { ChapterSortPicker, NovelDownloadSheet } from "./NovelActions";
 const chapter = (id: number, extra: Partial<ChapterListRow> = {}) => ({
   id, novelId: 3, name: `Chapter ${id}`, path: `/${id}`, chapterNumber: String(id), position: id, page: "1",
   bookmark: false, unread: true, progress: 0, isDownloaded: false, sourceContentType: "html", contentType: "html",
@@ -74,4 +74,32 @@ it.each(["configured", "remembered"])("keeps immediate downloads available throu
   const action = $("button").filter((_, button) => $(button).text().includes("downloadOnce.all"));
   expect(action.prop("disabled")).not.toBe(true);
   expect($.text()).not.toContain("downloadGoals.status.sourceUnavailable");
+});
+
+it("toggles chapter sort direction directly and swaps the directional icon", () => {
+  const onChange = vi.fn();
+  const ascMarkup = load(renderToStaticMarkup(
+    <MantineProvider><ChapterSortPicker onChange={onChange} value="asc" /></MantineProvider>,
+  ));
+  const descMarkup = load(renderToStaticMarkup(
+    <MantineProvider><ChapterSortPicker onChange={onChange} value="desc" /></MantineProvider>,
+  ));
+  const ascButton = ascMarkup("button.norea-novel-chapter-sort-button");
+  const descButton = descMarkup("button.norea-novel-chapter-sort-button");
+
+  expect(ascButton).toHaveLength(1);
+  expect(ascButton.attr("data-sort-direction")).toBe("asc");
+  expect(ascButton.attr("aria-label")).toBe("librarySettings.defaultChapterSort: librarySettings.oldestFirst");
+  expect(ascButton.attr("aria-haspopup")).toBeUndefined();
+  expect(descButton.attr("data-sort-direction")).toBe("desc");
+  expect(descButton.attr("aria-label")).toBe("librarySettings.defaultChapterSort: librarySettings.newestFirst");
+  expect(ascButton.find("svg").html()).not.toBe(descButton.find("svg").html());
+
+  const ascElement = ChapterSortPicker({ onChange, value: "asc" });
+  ascElement.props.onClick?.({} as never);
+  expect(onChange).toHaveBeenLastCalledWith("desc");
+
+  const descElement = ChapterSortPicker({ onChange, value: "desc" });
+  descElement.props.onClick?.({} as never);
+  expect(onChange).toHaveBeenLastCalledWith("asc");
 });
