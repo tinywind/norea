@@ -7,7 +7,7 @@ import { useTranslation } from "../i18n";
 import { describeError } from "../lib/errors";
 import type { VpnDownloadRuntimeSnapshot } from "../lib/tasks/vpn-download-drafts";
 import { vpnDownloadAttention } from "../lib/tasks/vpn-download-notifications";
-import { openVpnDownloadVerification, resumeVpnDownloadRange, resumeVpnDownloadRun } from "../lib/tasks/vpn-download-runtime";
+import { openVpnDownloadVerification, resumeVpnDownloadRanges, resumeVpnDownloadRun } from "../lib/tasks/vpn-download-runtime";
 
 /** One Needs attention line for the VPN problem the app cannot solve by itself. */
 export function VpnDownloadAttention({ snapshot }: { snapshot: VpnDownloadRuntimeSnapshot }) {
@@ -34,7 +34,7 @@ export function VpnDownloadAttention({ snapshot }: { snapshot: VpnDownloadRuntim
     : item.kind === "exhausted" ? [t("vpnDownload.attention.exhausted", { count: item.ranges }), t("vpnDownload.attention.findServers"),
       () => navigate({ to: "/settings", search: { section: "network" } })] as const
     : [t("vpnDownload.attention.failed", { count: item.ranges.length }), t("common.retry"),
-      () => Promise.all(item.ranges.map(({ planId, rangeId }) => resumeVpnDownloadRange(planId, rangeId)))] as const;
+      () => resumeVpnDownloadRanges(item.ranges)] as const;
 
   return (
     <section

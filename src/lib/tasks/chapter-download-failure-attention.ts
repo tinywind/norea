@@ -6,10 +6,9 @@ import {
   type DownloadFailureClass,
 } from "./download-failure";
 
-export interface VpnFailureRange {
-  planId: string;
-  rangeId: string;
-}
+import type { VpnDownloadRangeTarget } from "./vpn-download-types";
+
+export type VpnFailureRange = VpnDownloadRangeTarget;
 
 export interface ChapterDownloadFailureGroup {
   key: string;
@@ -52,7 +51,7 @@ function challengeHost(url: string | null): string {
 export function chapterDownloadFailureAttention(
   rows: readonly StoredChapterDownloadFailure[],
 ): ChapterDownloadFailureAttention {
-  const groups = new Map<string, ChapterDownloadFailureGroup & { updatedAt: number }>();
+  const groups = new Map<string, ChapterDownloadFailureGroup & { updatedAt: number; seenRanges: Set<string> }>();
   let retrying = 0;
   for (const row of rows) {
     if (row.nextRetryAt !== null) {
@@ -85,14 +84,18 @@ export function chapterDownloadFailureAttention(
               ? "repair"
               : "retry",
         serverMissing,
-        chapterIds: [], vpnRanges: [], challengeUrl: row.challengeUrl, challengeHost: host, latestSummary: row.messageSummary, updatedAt: row.updatedAt,
+        chapterIds: [], vpnRanges: [], challengeUrl: row.challengeUrl, challengeHost: host, latestSummary: row.messageSummary, updatedAt: row.updatedAt, seenRanges: new Set(),
       };
       groups.set(key, group);
     }
     group.chapterIds.push(row.chapterId);
     const range = vpnRange(row.jobJson);
-    if (range && !group.vpnRanges.some((item) => item.planId === range.planId && item.rangeId === range.rangeId)) {
-      group.vpnRanges.push(range);
+    if (range) {
+      const rangeKey = JSON.stringify([range.planId, range.rangeId]);
+      if (!group.seenRanges.has(rangeKey)) {
+        group.seenRanges.add(rangeKey);
+        group.vpnRanges.push(range);
+      }
     }
     if (row.updatedAt >= group.updatedAt) {
       group.updatedAt = row.updatedAt;
@@ -102,6 +105,6 @@ export function chapterDownloadFailureAttention(
   }
   return {
     retrying,
-    groups: [...groups.values()].map(({ updatedAt: _updatedAt, ...group }) => group),
+    groups: [...groups.values()].map(({ updatedAt: _updatedAt, seenRanges: _seenRanges, ...group }) => group),
   };
 }

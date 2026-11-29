@@ -1,4 +1,5 @@
 import { isAbortError } from "../abort";
+import { yieldToEventLoop } from "../event-loop";
 import { isPluginVpnUnavailableError } from "../plugin-vpn-traffic";
 import { PluginVpnTransportError } from "../plugin-vpn-transport";
 import { sourceAccessScopeKey, type SourceAccessChallenge } from "../plugins/source-access";
@@ -18,9 +19,15 @@ import { isTaskUserCancelledError } from "./task-errors";
 import type { TaskHandle } from "./task-types";
 import type {
   VpnDownloadPlan, VpnDownloadProfile, VpnDownloadProfileCandidate, VpnDownloadProfileIssue, VpnDownloadProfileIssueCause,
-  VpnDownloadProfileIssueInput, VpnDownloadRangeState, VpnDownloadWorkerRef,
+  VpnDownloadProfileIssueInput, VpnDownloadRangeState, VpnDownloadRangeTarget, VpnDownloadWorkerRef,
 } from "./vpn-download-types";
 import { isVpnDownloadWorkerSlot, MAX_VPN_DOWNLOAD_WORKERS } from "./vpn-download-types";
+
+export interface ResumeVpnDownloadRangesOptions {
+  resumeRecovery?: boolean;
+  canContinue?: () => boolean;
+  onRangeResumed?: (target: VpnDownloadRangeTarget) => void;
+}
 
 /** A saved chapter failure. Earlier automatic retry deadlines never authorize a new attempt. */
 export interface VpnDownloadChapterFailure {
@@ -74,6 +81,7 @@ export interface VpnDownloadRuntime {
   /** Persists a failed chapter attempt without scheduling another attempt. */
   recordChapterFailure(job: ChapterDownloadJob, error: unknown): Promise<VpnDownloadChapterFailure>;
   clearChapterFailure(chapterId: number): Promise<void>;
+  clearChapterFailures?(chapterIds: readonly number[]): Promise<void>;
   reportFailure(error: unknown, sourceId?: string, worker?: VpnDownloadWorkerRef): void;
   cancelTask(taskId: string): void | Promise<void>;
   waitForTask(taskId: string, worker: VpnDownloadWorkerRef): Promise<void>;
@@ -106,6 +114,7 @@ interface EnrolledChapter {
 interface RangeRuntime {
   planId: string;
   rangeId: string;
+  index: number;
   epoch: number;
   intent: boolean;
   userHeld: boolean;
@@ -128,7 +137,16 @@ interface RangeRuntime {
   discoveredEpoch?: number;
 }
 
+interface HaltRangeTarget {
+  range: RangeRuntime;
+  reason: string;
+  userPaused: boolean;
+  disconnect: boolean;
+  intent: boolean;
+}
+
 const MAX_PROFILE_TESTS = 3;
+const BULK_PLAN_YIELD_INTERVAL = 16;
 
 const clone = <T>(value: T): T => structuredClone(value);
 const terminal = (range: VpnDownloadRangeState): boolean => range.phase === "completed" || range.phase === "cancelled";
@@ -238,6 +256,7 @@ export class VpnDownloadCoordinator {
   async restore(): Promise<void> {
     if (this.restoring || this.ranges.size) throw new Error("Restore VPN plans before starting workers.");
     this.restoring = true;
+    let registered = false;
     try {
       const plans = await this.runtime.loadPlans();
       await this.seedGeneration();
@@ -272,9 +291,13 @@ export class VpnDownloadCoordinator {
           range.phase = "paused";
           range.pauseReason = "interrupted";
         }
-        this.register(changed ? await this.runtime.updatePlan(next, next.revision) : next, false);
+        this.register(changed ? await this.runtime.updatePlan(next, next.revision) : next, false, undefined, false);
+        registered = true;
       })));
-    } finally { this.restoring = false; }
+    } finally {
+      this.restoring = false;
+      if (registered) this.publish();
+    }
   }
 
   async start(input: VpnDownloadPlan, inputJobs: readonly ChapterDownloadJob[]): Promise<void> {
@@ -360,6 +383,172 @@ export class VpnDownloadCoordinator {
     this.schedule();
   }
 
+  async resumeRanges(
+    targets: readonly VpnDownloadRangeTarget[],
+    options: ResumeVpnDownloadRangesOptions = {},
+  ): Promise<void> {
+    if (!targets.length) return;
+    const seen = new Set<string>();
+    const candidates: { range: RangeRuntime; requestedEpoch: number }[] = [];
+    let firstError: unknown;
+    const recordError = (error: unknown): void => {
+      if (firstError === undefined) firstError = error;
+    };
+
+    for (const target of targets) {
+      const targetKey = key(target.planId, target.rangeId);
+      if (seen.has(targetKey)) continue;
+      seen.add(targetKey);
+      if (this.cancellingPlans.has(target.planId)) {
+        recordError(new Error("VPN download plan is being cancelled."));
+        continue;
+      }
+      const range = this.ranges.get(targetKey);
+      if (!range) {
+        recordError(new Error("VPN download range is not enrolled."));
+        continue;
+      }
+      const plan = this.plans.get(target.planId)!;
+      if (this.pausedWorks.has(JSON.stringify([plan.pluginId, plan.novelId]))) {
+        recordError(new Error("Resume the paused work before resuming its ranges."));
+        continue;
+      }
+      const state = this.state(range);
+      if (terminal(state)) continue;
+      if (range.manual) {
+        recordError(new Error("Finish manual VPN verification before resuming."));
+        continue;
+      }
+      if (range.intent && range.run?.epoch === range.epoch && !range.networkHeld) continue;
+      candidates.push({ range, requestedEpoch: range.epoch });
+    }
+
+    if (!candidates.length || options.canContinue?.() === false) {
+      if (firstError !== undefined) throw firstError;
+      return;
+    }
+
+    const settled: { range: RangeRuntime; requestedEpoch: number }[] = [];
+    await Promise.all(candidates.map(async candidate => {
+      try {
+        await this.settleTransition(candidate.range);
+      } catch (error) {
+        recordError(error);
+        return;
+      }
+      const { range, requestedEpoch } = candidate;
+      if (!this.isEpoch(range, requestedEpoch) || this.cancellingPlans.has(range.planId)) return;
+      const plan = this.plans.get(range.planId);
+      if (!plan || this.pausedWorks.has(JSON.stringify([plan.pluginId, plan.novelId]))) return;
+      const state = this.state(range);
+      if (terminal(state) || range.manual) return;
+      settled.push(candidate);
+    }));
+
+    if (!settled.length || options.canContinue?.() === false) {
+      if (firstError !== undefined) throw firstError;
+      return;
+    }
+
+    if (options.resumeRecovery !== false) {
+      this.resumeRecoveryForRanges(settled.map(item => item.range));
+    }
+
+    const failureChapterIds = new Set<number>();
+    for (const { range } of settled) {
+      const state = this.state(range);
+      if (isVpnDownloadFailureHeld(state) || state.userPaused) {
+        const chapterId = state.selectedChapterIds[state.checkpoint];
+        if (chapterId !== undefined) failureChapterIds.add(chapterId);
+      }
+    }
+    if (failureChapterIds.size > 0) {
+      await this.clearChapterFailures([...failureChapterIds]);
+    }
+    if (options.canContinue?.() === false) {
+      if (firstError !== undefined) throw firstError;
+      return;
+    }
+
+    const byPlan = new Map<string, { range: RangeRuntime; requestedEpoch: number }[]>();
+    for (const item of settled) {
+      const { range, requestedEpoch } = item;
+      if (!this.isEpoch(range, requestedEpoch) || this.cancellingPlans.has(range.planId)) continue;
+      const plan = this.plans.get(range.planId);
+      if (!plan || this.pausedWorks.has(JSON.stringify([plan.pluginId, plan.novelId]))) continue;
+      const state = this.state(range);
+      if (terminal(state) || range.manual) continue;
+      let group = byPlan.get(range.planId);
+      if (!group) {
+        group = [];
+        byPlan.set(range.planId, group);
+      }
+      group.push(item);
+    }
+
+    const planEntries = [...byPlan.entries()];
+    let dirty = false;
+    let resumedAny = false;
+    let processedInChunk = 0;
+    try {
+      for (let index = 0; index < planEntries.length; index++) {
+        if (options.canContinue?.() === false) break;
+        const [planId, group] = planEntries[index]!;
+        const prepared: { range: RangeRuntime; epoch: number }[] = [];
+        for (const { range, requestedEpoch } of group) {
+          if (!this.isEpoch(range, requestedEpoch) || this.cancellingPlans.has(planId)) continue;
+          const plan = this.plans.get(planId);
+          if (!plan || this.pausedWorks.has(JSON.stringify([plan.pluginId, plan.novelId]))) continue;
+          const state = this.state(range);
+          if (terminal(state) || range.manual) continue;
+          this.stoppedSources.delete(plan.pluginId);
+          range.failureReason = undefined;
+          range.intent = false;
+          range.userHeld = false;
+          range.networkHeld = !this.online;
+          range.waitingProfiles = undefined;
+          range.awaitingDiscovery = false;
+          const epoch = ++range.epoch;
+          prepared.push({ range, epoch });
+        }
+        if (!prepared.length) continue;
+
+        const changed = await this.updatePlanRanges(
+          planId,
+          prepared.map(({ range, epoch }) => ({
+            range,
+            epoch,
+            update: next => {
+              next.userPaused = false;
+              next.phase = "paused";
+              next.pauseReason = this.online ? null : "offline";
+            },
+          })),
+          { publish: false },
+        );
+        if (changed) dirty = true;
+        for (const { range, epoch } of prepared) {
+          if (!this.isEpoch(range, epoch)) continue;
+          range.intent = true;
+          range.networkHeld = !this.online;
+          resumedAny = true;
+          options.onRangeResumed?.({ planId: range.planId, rangeId: range.rangeId });
+        }
+
+        processedInChunk++;
+        if (processedInChunk >= BULK_PLAN_YIELD_INTERVAL && index + 1 < planEntries.length) {
+          processedInChunk = 0;
+          await yieldToEventLoop();
+        }
+      }
+    } finally {
+      if (dirty) this.publish();
+      if (resumedAny) this.schedule();
+    }
+
+    if (firstError !== undefined) throw firstError;
+  }
+
   pauseRange(planId: string, rangeId: string): Promise<void> {
     const range = this.requireRange(planId, rangeId);
     range.manual = false;
@@ -378,32 +567,26 @@ export class VpnDownloadCoordinator {
     });
     if (!ranges.length && matching.length) return Promise.resolve();
     this.pausedWorks.add(JSON.stringify([pluginId, novelId]));
-    return Promise.all(ranges.map(range => {
+    return this.haltRanges(ranges.map(range => {
       range.manual = false;
-      return this.halt(range, "work-paused", true, true, false);
-    })).then(() => undefined);
+      return { range, reason: "work-paused", userPaused: true, disconnect: true, intent: false };
+    }));
   }
 
   async resumeWork(pluginId: string, novelId: number, canContinue: () => boolean): Promise<void> {
     this.pausedWorks.delete(JSON.stringify([pluginId, novelId]));
-    const targets: RangeRuntime[] = [];
+    const targets: VpnDownloadRangeTarget[] = [];
     for (const plan of this.getPlans()) {
       if (plan.pluginId !== pluginId || plan.novelId !== novelId) continue;
       for (const range of plan.ranges) {
         if (range.phase === "paused" && !isVpnDownloadFailureHeld(range) &&
           (range.pauseReason === "work-paused" || !range.userPaused && range.pauseReason !== "profiles-exhausted")) {
-          const enrolled = this.ranges.get(key(plan.id, range.id));
-          if (enrolled) targets.push(enrolled);
+          if (this.ranges.has(key(plan.id, range.id))) targets.push({ planId: plan.id, rangeId: range.id });
         }
       }
     }
-    if (!canContinue()) return;
-    this.resumeRecoveryForRanges(targets);
-    for (const target of targets) {
-      if (!canContinue()) return;
-      if (this.ranges.get(key(target.planId, target.rangeId)) !== target) continue;
-      await this.resumeRange(target.planId, target.rangeId, { resumeRecovery: false });
-    }
+    if (!canContinue() || !targets.length) return;
+    await this.resumeRanges(targets, { canContinue });
   }
 
   clearWorkHolds(): void {
@@ -419,44 +602,56 @@ export class VpnDownloadCoordinator {
     const issue = await this.runtime.reallowProfile(batchId, ip, expectedRevision);
     const issues = this.profileIssues.get(batchId)!;
     if ((issues.get(ip)?.revision ?? 0) < issue.revision) issues.set(ip, clone(issue));
-    const targets = [...this.ranges.values()].filter(range => {
-      const state = this.state(range);
-      return epochs.get(range) === range.epoch && !range.userHeld && this.plans.get(range.planId)!.batchId === batchId && !state.userPaused && !range.manual &&
-        !this.cancellingPlans.has(range.planId) && state.pauseReason === "profiles-exhausted";
-    });
-    this.resumeRecoveryForRanges(targets);
-    await Promise.all(targets.map(range => this.resumeRange(range.planId, range.rangeId, { resumeRecovery: false })));
+    const targets = [...this.ranges.values()]
+      .filter(range => {
+        const state = this.state(range);
+        const plan = this.plans.get(range.planId)!;
+        return epochs.get(range) === range.epoch && !range.userHeld && plan.batchId === batchId && !state.userPaused && !range.manual &&
+          !this.cancellingPlans.has(range.planId) && !this.pausedWorks.has(JSON.stringify([plan.pluginId, plan.novelId])) &&
+          state.pauseReason === "profiles-exhausted";
+      })
+      .map(range => ({ planId: range.planId, rangeId: range.rangeId }));
+    await this.resumeRanges(targets);
     this.schedule();
   }
 
   async profilesChanged(): Promise<void> {
     const epochs = new Map([...this.ranges.values()].map(range => [range, range.epoch]));
     const profiles = await this.runtime.listProfiles();
-    const pending: Promise<void>[] = [];
+    const targets: VpnDownloadRangeTarget[] = [];
     for (const range of this.ranges.values()) {
       range.waitingProfiles = undefined;
       range.awaitingDiscovery = false;
       const state = this.state(range);
-      if (epochs.get(range) !== range.epoch || range.userHeld || state.pauseReason !== "profiles-exhausted" || state.userPaused || range.manual || this.cancellingPlans.has(range.planId)) continue;
+      const plan = this.plans.get(range.planId)!;
+      if (epochs.get(range) !== range.epoch || range.userHeld || state.pauseReason !== "profiles-exhausted" ||
+        state.userPaused || range.manual || this.cancellingPlans.has(range.planId) ||
+        this.pausedWorks.has(JSON.stringify([plan.pluginId, plan.novelId]))) continue;
       if (profiles.some(profile => this.profileEligibleForAttempt(range, profile))) {
-        pending.push(this.resumeRange(range.planId, range.rangeId, { resumeRecovery: false }));
+        targets.push({ planId: range.planId, rangeId: range.rangeId });
       }
     }
-    await Promise.all(pending);
+    await this.resumeRanges(targets, { resumeRecovery: false });
     this.schedule();
   }
 
   async stopAutomatic(): Promise<void> {
     this.automaticStopEpoch++;
     this.discoveryAbort?.abort();
-    const pending: Promise<void>[] = [];
+    const targets: HaltRangeTarget[] = [];
     for (const range of this.ranges.values()) {
-      if (terminal(this.state(range))) continue;
-      range.manual = false;
       const state = this.state(range);
-      pending.push(this.halt(range, state.userPaused ? state.pauseReason ?? "user-paused" : "automatic-off", state.userPaused, true, false));
+      if (terminal(state)) continue;
+      range.manual = false;
+      targets.push({
+        range,
+        reason: state.userPaused ? state.pauseReason ?? "user-paused" : "automatic-off",
+        userPaused: state.userPaused,
+        disconnect: true,
+        intent: false,
+      });
     }
-    const settled = await Promise.allSettled([...pending, this.discovery]);
+    const settled = await Promise.allSettled([this.haltRanges(targets), this.discovery]);
     const failed = settled.find(result => result.status === "rejected");
     if (failed?.status === "rejected") throw failed.reason;
   }
@@ -464,16 +659,19 @@ export class VpnDownloadCoordinator {
   async stopForStorageFailure(): Promise<void> {
     this.automaticStopEpoch++;
     this.discoveryAbort?.abort();
-    await Promise.all([...this.ranges.values()].filter(range => !terminal(this.state(range))).map(range => {
+    const targets: HaltRangeTarget[] = [];
+    for (const range of this.ranges.values()) {
       const state = this.state(range);
+      if (terminal(state)) continue;
       range.manual = false;
       const reason = isVpnDownloadFailureHeld(state) ? state.pauseReason ?? "runtime-error"
         : range.failureReason === "site-forbidden" || SOURCE_STOP_PAUSES.has(range.failureReason ?? "")
           ? range.failureReason!
           : "runtime-error";
       range.failureReason = reason;
-      return this.halt(range, reason, state.userPaused, true, false);
-    }));
+      targets.push({ range, reason, userPaused: state.userPaused, disconnect: true, intent: false });
+    }
+    await this.haltRanges(targets);
   }
 
   async stopForRestore(): Promise<void> {
@@ -505,9 +703,9 @@ export class VpnDownloadCoordinator {
       if (!this.plans.has(planId)) await this.writes.get(planId);
       pluginId = this.plans.get(planId)?.pluginId;
       const ranges = [...this.ranges.values()].filter(range => range.planId === planId);
-      await Promise.all(ranges.map(range => {
+      await this.haltRanges(ranges.map(range => {
         range.manual = false;
-        return this.halt(range, "cancelled", true, true, false);
+        return { range, reason: "cancelled", userPaused: true, disconnect: true, intent: false };
       }));
       await this.serialize(planId, async () => {
         await this.runtime.cancelPlan(planId);
@@ -568,12 +766,15 @@ export class VpnDownloadCoordinator {
 
   async networkChanged(online = this.runtime.isOnline()): Promise<void> {
     this.online = online;
-    const pending: Promise<void>[] = [];
+    const pending: Promise<unknown>[] = [];
+    const haltTargets: HaltRangeTarget[] = [];
+    const onlineByPlan = new Map<string, { range: RangeRuntime; epoch: number }[]>();
     for (const range of this.ranges.values()) {
-      if (terminal(this.state(range)) || !range.intent || range.manual || this.state(range).userPaused) continue;
+      const state = this.state(range);
+      if (terminal(state) || !range.intent || range.manual || state.userPaused) continue;
       if (!online) {
         const active = range.worker !== undefined || range.task !== undefined;
-        const job = range.jobs?.get(this.state(range).selectedChapterIds[this.state(range).checkpoint]!);
+        const job = range.jobs?.get(state.selectedChapterIds[state.checkpoint]!);
         let recover = false;
         try {
           const recovery = job && range.worker && this.runtime.networkRecovery?.(clone(job), clone(range.worker.profile));
@@ -589,11 +790,46 @@ export class VpnDownloadCoordinator {
           continue;
         }
         range.networkHeld = !active || recover;
-        pending.push(this.halt(range, active && !recover ? "download-failed" : "offline", false, true, !active || recover));
+        haltTargets.push({ range, reason: active && !recover ? "download-failed" : "offline", userPaused: false, disconnect: true, intent: !active || recover });
       } else if (range.networkHeld) {
         range.networkHeld = false;
-        pending.push(this.updateRange(range, next => { next.pauseReason = null; }, range.epoch));
+        let group = onlineByPlan.get(range.planId);
+        if (!group) {
+          group = [];
+          onlineByPlan.set(range.planId, group);
+        }
+        group.push({ range, epoch: range.epoch });
       }
+    }
+    if (haltTargets.length) pending.push(this.haltRanges(haltTargets));
+    if (onlineByPlan.size) {
+      const entries = [...onlineByPlan.entries()];
+      pending.push((async () => {
+        let dirty = false;
+        let processedInChunk = 0;
+        try {
+          for (let index = 0; index < entries.length; index++) {
+            const [planId, group] = entries[index]!;
+            const changed = await this.updatePlanRanges(
+              planId,
+              group.map(({ range, epoch }) => ({
+                range,
+                epoch,
+                update: next => { next.pauseReason = null; },
+              })),
+              { publish: false },
+            );
+            if (changed) dirty = true;
+            processedInChunk++;
+            if (processedInChunk >= BULK_PLAN_YIELD_INTERVAL && index + 1 < entries.length) {
+              processedInChunk = 0;
+              await yieldToEventLoop();
+            }
+          }
+        } finally {
+          if (dirty) this.publish();
+        }
+      })());
     }
     await Promise.all(pending);
     if (online) this.schedule();
@@ -621,26 +857,26 @@ export class VpnDownloadCoordinator {
     }
   }
 
-  private register(plan: VpnDownloadPlan, automatic: boolean, jobs?: ChapterDownloadJob[]): void {
-    for (const state of plan.ranges) {
+  private register(plan: VpnDownloadPlan, automatic: boolean, jobs?: ChapterDownloadJob[], shouldPublish = true): void {
+    for (const [index, state] of plan.ranges.entries()) {
       this.generation = Math.max(this.generation, state.generation);
       this.ranges.set(key(plan.id, state.id), {
-        planId: plan.id, rangeId: state.id, epoch: 0, intent: automatic && !state.userPaused && !terminal(state),
+        planId: plan.id, rangeId: state.id, index, epoch: 0, intent: automatic && !state.userPaused && !terminal(state),
         manual: false, userHeld: state.userPaused, networkHeld: automatic && !this.online,
         jobs: jobs ? new Map(jobs.filter(job => state.selectedChapterIds.includes(job.id)).map(job => [job.id, clone(job)])) : null,
         transition: Promise.resolve(),
       });
     }
-    this.install(plan);
+    this.install(plan, shouldPublish);
   }
 
-  private install(plan: VpnDownloadPlan): void {
-    this.plans.set(plan.id, clone(plan));
-    this.publish();
+  private install(plan: VpnDownloadPlan, shouldPublish = true): void {
+    this.plans.set(plan.id, freezePlan(plan));
+    if (shouldPublish) this.publish();
   }
 
   private publish(): void {
-    this.snapshot = Object.freeze([...this.plans.values()].map(freezePlan));
+    this.snapshot = Object.freeze([...this.plans.values()]);
     for (const listener of this.listeners) listener();
   }
 
@@ -651,7 +887,9 @@ export class VpnDownloadCoordinator {
   }
 
   private state(range: RangeRuntime): VpnDownloadRangeState {
-    return this.plans.get(range.planId)!.ranges.find(candidate => candidate.id === range.rangeId)!;
+    const ranges = this.plans.get(range.planId)!.ranges;
+    const indexed = ranges[range.index];
+    return indexed?.id === range.rangeId ? indexed : ranges.find(candidate => candidate.id === range.rangeId)!;
   }
 
   private isEpoch(range: RangeRuntime, epoch: number): boolean {
@@ -678,15 +916,57 @@ export class VpnDownloadCoordinator {
     return result;
   }
 
-  private updateRange(range: RangeRuntime, update: (state: VpnDownloadRangeState, plan: VpnDownloadPlan) => void, epoch?: number, restartPass = false): Promise<void> {
-    return this.serialize(range.planId, async () => {
-      const current = this.plans.get(range.planId);
-      if (!current || (epoch !== undefined && !this.isEpoch(range, epoch))) return;
-      const next = clone(current);
-      update(next.ranges.find(candidate => candidate.id === range.rangeId)!, next);
-      if (JSON.stringify(current) === JSON.stringify(next)) return;
-      this.install(await this.runtime.updatePlan(next, current.revision, restartPass ? { restartPassRangeId: range.rangeId } : undefined));
+  private updateRange(range: RangeRuntime, update: (state: VpnDownloadRangeState, plan: VpnDownloadPlan) => void, epoch?: number, restartPass = false): Promise<boolean> {
+    return this.updatePlanRanges(
+      range.planId,
+      [{ range, epoch, update }],
+      restartPass ? { restartPassRangeId: range.rangeId } : undefined,
+    );
+  }
+
+  private updatePlanRanges(
+    planId: string,
+    updates: readonly { range: RangeRuntime; epoch?: number; update: (state: VpnDownloadRangeState, plan: VpnDownloadPlan) => void }[],
+    options: { publish?: boolean; restartPassRangeId?: string } = {},
+  ): Promise<boolean> {
+    return this.serialize(planId, async () => {
+      const current = this.plans.get(planId);
+      if (!current) return false;
+      let next: VpnDownloadPlan | undefined;
+      let rangeById: Map<string, VpnDownloadRangeState> | null = null;
+      for (const item of updates) {
+        if (item.epoch !== undefined && !this.isEpoch(item.range, item.epoch)) continue;
+        if (!next) {
+          next = clone(current);
+          if (updates.length > 1) {
+            rangeById = new Map(next.ranges.map(candidate => [candidate.id, candidate]));
+          }
+        }
+        const target = rangeById
+          ? rangeById.get(item.range.rangeId)
+          : next.ranges[item.range.index]?.id === item.range.rangeId
+            ? next.ranges[item.range.index]
+            : next.ranges.find(candidate => candidate.id === item.range.rangeId);
+        if (target) item.update(target, next);
+      }
+      if (!next || JSON.stringify(current) === JSON.stringify(next)) return false;
+      const saved = await this.runtime.updatePlan(
+        next,
+        current.revision,
+        options.restartPassRangeId ? { restartPassRangeId: options.restartPassRangeId } : undefined,
+      );
+      this.install(saved, options.publish ?? true);
+      return true;
     });
+  }
+
+  private async clearChapterFailures(chapterIds: readonly number[]): Promise<void> {
+    if (!chapterIds.length) return;
+    if (this.runtime.clearChapterFailures) {
+      await this.runtime.clearChapterFailures(chapterIds);
+      return;
+    }
+    for (const chapterId of chapterIds) await this.runtime.clearChapterFailure(chapterId);
   }
 
   private schedule(): void {
@@ -908,7 +1188,9 @@ export class VpnDownloadCoordinator {
     const transition = range.transition;
     let failure: { error: unknown } | undefined;
     try { await transition; } catch (error) { failure = { error }; }
-    const pending = [...this.pendingExclusions.values()].filter(issue => issue.planId === range.planId);
+    const pending = this.pendingExclusions.size
+      ? [...this.pendingExclusions.values()].filter(issue => issue.planId === range.planId)
+      : [];
     if (failure && !pending.length) {
       if (!range.worker || range.worker.cleanupError !== failure.error) throw failure.error;
       await this.closeLease(range.worker);
@@ -1340,6 +1622,129 @@ export class VpnDownloadCoordinator {
     await stopped;
   }
 
+  private haltRanges(targets: readonly HaltRangeTarget[]): Promise<void> {
+    if (!targets.length) return Promise.resolve();
+    if (targets.length === 1) {
+      const target = targets[0]!;
+      return this.halt(target.range, target.reason, target.userPaused, target.disconnect, target.intent);
+    }
+
+    interface PreparedHalt {
+      range: RangeRuntime;
+      pauseReason: string;
+      userPaused: boolean;
+      disconnect: boolean;
+      epoch: number;
+      previous: Promise<void>;
+      lease: WorkerLease | undefined;
+      cancellation: Promise<void>;
+      serverCheck: Promise<void> | undefined;
+    }
+
+    const byPlan = new Map<string, PreparedHalt[]>();
+    for (const target of targets) {
+      const { range, reason, userPaused, disconnect, intent } = target;
+      const state = this.state(range);
+      const pauseReason = ["automatic-off", "work-paused", "user-paused"].includes(reason) && (range.failureReason || isVpnDownloadFailureHeld(state))
+        ? range.failureReason ?? (isVpnDownloadForbiddenHeld(state)
+          ? state.challenge?.kind === "forbidden" ? "challenge-forbidden" : "site-forbidden"
+          : state.pauseReason ?? reason)
+        : reason;
+      range.intent = intent;
+      range.userHeld = userPaused;
+      const epoch = ++range.epoch;
+      const previous = this.settleTransition(range);
+      const lease = range.worker;
+      if (lease && !lease.connected) lease.abort.abort();
+      const cancellation = this.cancelEnrolled(range, range.task);
+      const serverCheck = range.serverCheck;
+      serverCheck?.abort.abort();
+      let group = byPlan.get(range.planId);
+      if (!group) {
+        group = [];
+        byPlan.set(range.planId, group);
+      }
+      group.push({ range, pauseReason, userPaused, disconnect, epoch, previous, lease, cancellation, serverCheck: serverCheck?.settled });
+    }
+
+    const planEntries = [...byPlan.entries()].sort(([, left], [, right]) => {
+      const leftActive = left.some(item => item.lease !== undefined || item.serverCheck !== undefined);
+      const rightActive = right.some(item => item.lease !== undefined || item.serverCheck !== undefined);
+      return Number(rightActive) - Number(leftActive);
+    });
+
+    const planHandles = new Map<string, { resolve: () => void; reject: (error: unknown) => void }>();
+    const transitions: Promise<void>[] = [];
+    for (const [planId, group] of planEntries) {
+      let resolve!: () => void;
+      let reject!: (error: unknown) => void;
+      const persisted = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+      void persisted.catch(() => undefined);
+      planHandles.set(planId, { resolve, reject });
+      for (const item of group) {
+        const rangeOp = (async () => {
+          await Promise.all([persisted, item.previous, item.cancellation, item.serverCheck]);
+          if (item.disconnect && item.lease) await this.closeLease(item.lease);
+        })();
+        void rangeOp.catch(() => undefined);
+        item.range.transition = rangeOp;
+        transitions.push(rangeOp);
+      }
+    }
+
+    const operation = (async () => {
+      let dirty = false;
+      let firstError: unknown;
+      let processedInChunk = 0;
+      try {
+        for (let index = 0; index < planEntries.length; index++) {
+          const [planId, group] = planEntries[index]!;
+          const handle = planHandles.get(planId)!;
+          try {
+            const changed = await this.updatePlanRanges(
+              planId,
+              group.map(item => ({
+                range: item.range,
+                epoch: item.epoch,
+                update: next => {
+                  if (terminal(next)) return;
+                  next.phase = "paused";
+                  next.pauseReason = item.pauseReason;
+                  next.userPaused = item.userPaused;
+                },
+              })),
+              { publish: false },
+            );
+            if (changed) dirty = true;
+            handle.resolve();
+          } catch (error) {
+            handle.reject(error);
+            if (firstError === undefined) firstError = error;
+          }
+          processedInChunk++;
+          if (processedInChunk >= BULK_PLAN_YIELD_INTERVAL && index + 1 < planEntries.length) {
+            processedInChunk = 0;
+            await yieldToEventLoop();
+          }
+        }
+      } finally {
+        if (dirty) this.publish();
+      }
+      const settled = await Promise.allSettled(transitions);
+      const failed = settled.find(result => result.status === "rejected");
+      if (firstError !== undefined) throw firstError;
+      if (failed?.status === "rejected") throw failed.reason;
+    })();
+
+    const discovery = this.profileDemand() ? undefined : this.discovery;
+    if (!discovery) return operation;
+    this.discoveryAbort?.abort();
+    return Promise.allSettled([operation, discovery]).then(settled => {
+      const failed = settled.find(result => result.status === "rejected");
+      if (failed?.status === "rejected") throw failed.reason;
+    });
+  }
+
   private resumeRecoveryForRanges(ranges: readonly RangeRuntime[]): void {
     if (!this.runtime.resumeRecovery || !ranges.length) return;
     const jobs: Pick<ChapterDownloadJob, "id" | "pluginId">[] = [];
@@ -1347,8 +1752,8 @@ export class VpnDownloadCoordinator {
       const plan = this.plans.get(range.planId);
       if (!plan) continue;
       const state = this.state(range);
-      for (const id of state.selectedChapterIds.slice(state.checkpoint)) {
-        jobs.push({ id, pluginId: plan.pluginId });
+      for (let index = state.checkpoint; index < state.selectedChapterIds.length; index++) {
+        jobs.push({ id: state.selectedChapterIds[index]!, pluginId: plan.pluginId });
       }
     }
     if (jobs.length) this.runtime.resumeRecovery(jobs);
@@ -1375,7 +1780,7 @@ export class VpnDownloadCoordinator {
     if (!this.isEpoch(originRange, originEpoch)) return;
     this.stoppedSources.set(pluginId, reason);
     originRange.failureReason = reason;
-    const pending: Promise<void>[] = [this.halt(originRange, reason, false, true, false)];
+    const targets: HaltRangeTarget[] = [{ range: originRange, reason, userPaused: false, disconnect: true, intent: false }];
     for (const candidate of this.ranges.values()) {
       if (candidate === originRange) continue;
       const plan = this.plans.get(candidate.planId);
@@ -1384,10 +1789,10 @@ export class VpnDownloadCoordinator {
       if (terminal(state) || state.userPaused || isVpnDownloadFailureHeld(state) || candidate.failureReason) continue;
       candidate.manual = false;
       candidate.failureReason = reason;
-      pending.push(this.halt(candidate, reason, false, true, false));
+      targets.push({ range: candidate, reason, userPaused: false, disconnect: true, intent: false });
     }
     this.notice(originRange, reason, error);
-    await Promise.all(pending);
+    await this.haltRanges(targets);
   }
 
   private notice(range: RangeRuntime, reason: string, error?: unknown): void {

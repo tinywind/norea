@@ -108,6 +108,7 @@ class Runtime implements VpnDownloadRuntime {
   reportFailure(error: unknown): void { this.reportedFailures.push(error); }
 
   async clearChapterFailure(chapterId: number): Promise<void> { this.storedChapterFailures.delete(chapterId); }
+  clearChapterFailures?: VpnDownloadRuntime["clearChapterFailures"];
 
   async loadChapterFailure(job: ChapterDownloadJob): Promise<VpnDownloadChapterFailure | undefined> {
     return copy(this.storedChapterFailures.get(job.id));
@@ -3564,6 +3565,313 @@ describe("source-wide stops and recovery policy refresh", () => {
     } finally {
       allowRetryLookup.resolve(undefined);
       await Promise.allSettled(["first", "second"].map(id => coordinator.cancelPlan(id)));
+    }
+  });
+
+  it("resumes 2,070 stopped ranges across 267 plans with batched recovery, failure clear, per-plan writes, single publish, and event-loop yields", async () => {
+    const runtime = new Runtime();
+    runtime.online = false;
+    const clearBatchSpy = vi.fn(async (chapterIds: readonly number[]) => {
+      for (const id of chapterIds) runtime.storedChapterFailures.delete(id);
+    });
+    runtime.clearChapterFailures = clearBatchSpy;
+    const clearSingleSpy = vi.spyOn(runtime, "clearChapterFailure");
+    const resumeRecoverySpy = vi.fn();
+    runtime.resumeRecovery = resumeRecoverySpy;
+
+    const planCount = 267;
+    const targets: { planId: string; rangeId: string }[] = [];
+    let nextChapterId = 1;
+    for (let planIndex = 0; planIndex < planCount; planIndex++) {
+      const rangeCount = planIndex < 201 ? 8 : 7;
+      const planId = `bulk-plan-${planIndex}`;
+      const ranges: VpnDownloadRangeState[] = [];
+      for (let rangeIndex = 0; rangeIndex < rangeCount; rangeIndex++) {
+        const chapterId = nextChapterId++;
+        const rangeId = `${planId}-r${rangeIndex}`;
+        const item = range(rangeId, "a", [chapterId]);
+        item.phase = "paused";
+        item.pauseReason = "chapter-failed";
+        ranges.push(item);
+        runtime.storedChapterFailures.set(chapterId, { failureClass: "transient", nextRetryAt: null });
+        targets.push({ planId, rangeId });
+      }
+      runtime.seed({
+        ...plan(ranges, planId),
+        pluginId: "source-bulk",
+        novelId: planIndex + 1,
+        createdAt: planIndex + 1,
+      });
+    }
+    expect(targets).toHaveLength(2_070);
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    await coordinator.restore();
+
+    const updatePlanSpy = vi.spyOn(runtime, "updatePlan");
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    let publishCount = 0;
+    const unsubscribe = coordinator.subscribe(() => { publishCount++; });
+    try {
+      await coordinator.resumeRanges(targets);
+      expect(updatePlanSpy).toHaveBeenCalledTimes(planCount);
+      expect(resumeRecoverySpy).toHaveBeenCalledTimes(1);
+      expect(resumeRecoverySpy.mock.calls[0]![0]).toHaveLength(2_070);
+      expect(clearBatchSpy).toHaveBeenCalledTimes(1);
+      expect(clearBatchSpy.mock.calls[0]![0]).toHaveLength(2_070);
+      expect(clearSingleSpy).not.toHaveBeenCalled();
+      expect(runtime.storedChapterFailures.size).toBe(0);
+      expect(publishCount).toBe(1);
+      expect(setTimeoutSpy).toHaveBeenCalled();
+
+      const resumedPlans = coordinator.getPlans();
+      expect(resumedPlans).toHaveLength(planCount);
+      for (const resumedPlan of resumedPlans) {
+        const stored = runtime.stored.get(resumedPlan.id)!;
+        for (const item of resumedPlan.ranges) {
+          expect(item).toMatchObject({ phase: "paused", userPaused: false, pauseReason: "offline" });
+        }
+        expect(stored.revision).toBe(1);
+      }
+
+      // Coming back online also batches per plan with a single snapshot publish before scheduling.
+      updatePlanSpy.mockClear();
+      publishCount = 0;
+      runtime.online = true;
+      await coordinator.networkChanged(true);
+      expect(updatePlanSpy).toHaveBeenCalledTimes(planCount);
+      expect(publishCount).toBe(1);
+      await until(() => expect(runtime.tasks.size).toBe(1));
+      expect(runtime.task("bulk-plan-0-r0")?.[1].job.id).toBe(1);
+    } finally {
+      unsubscribe();
+      setTimeoutSpy.mockRestore();
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("handles mixed states, deduplication, and precondition errors in resumeRanges without skipping eligible ranges", async () => {
+    const runtime = new Runtime();
+    const clearBatchSpy = vi.fn(async (chapterIds: readonly number[]) => {
+      for (const id of chapterIds) runtime.storedChapterFailures.delete(id);
+    });
+    runtime.clearChapterFailures = clearBatchSpy;
+
+    const eligiblePlan = plan([
+      { ...range("r-ok", "a", [1]), pauseReason: "download-failed" },
+      { ...range("r-done", "a", [2]), checkpoint: 1, phase: "completed", pauseReason: null },
+      { ...range("r-cancelled", "a", [3]), phase: "cancelled", pauseReason: "cancelled" },
+    ], "plan-eligible");
+    const pausedWorkPlan = {
+      ...plan([
+        { ...range("r-work-paused", "a", [4]), userPaused: true, pauseReason: "work-paused" },
+        { ...range("r-work-failed", "a", [5]), userPaused: false, pauseReason: "chapter-failed" },
+      ], "plan-paused-work"),
+      novelId: 20,
+    };
+    const manualPlan = {
+      ...plan([{ ...range("r-manual", "a", [6]), pauseReason: null }], "plan-manual"),
+      novelId: 30,
+      policies: { captcha: "pause" as const, cloudflare: "pause" as const },
+    };
+    runtime.seed(eligiblePlan);
+    runtime.seed(pausedWorkPlan);
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    await coordinator.restore();
+    await coordinator.start(manualPlan, jobsFor(manualPlan));
+    await until(() => expect(runtime.task("r-manual")?.[1].job.id).toBe(6));
+    await coordinator.handleTaskChallenge(runtime.task("r-manual")[0], runtime.block("r-manual"));
+    expect(await coordinator.openVerification("plan-manual", "r-manual")).toBe(true);
+
+    const updatePlanSpy = vi.spyOn(runtime, "updatePlan");
+    try {
+      await expect(coordinator.resumeRanges([
+        { planId: "plan-eligible", rangeId: "r-ok" },
+        { planId: "plan-eligible", rangeId: "r-ok" },
+        { planId: "plan-eligible", rangeId: "r-done" },
+        { planId: "plan-eligible", rangeId: "r-cancelled" },
+        { planId: "plan-paused-work", rangeId: "r-work-failed" },
+        { planId: "plan-manual", rangeId: "r-manual" },
+        { planId: "plan-missing", rangeId: "r-missing" },
+      ])).rejects.toThrow("Resume the paused work before resuming its ranges.");
+
+      // Only the eligible range in plan-eligible was persisted and resumed; manual lease still occupies the single slot.
+      expect(updatePlanSpy).toHaveBeenCalledTimes(1);
+      expect(clearBatchSpy).toHaveBeenCalledExactlyOnceWith([1]);
+      expect(current(coordinator, "r-ok")).toMatchObject({ phase: "paused", userPaused: false, pauseReason: null });
+      expect(current(coordinator, "r-done").phase).toBe("completed");
+      expect(current(coordinator, "r-cancelled").phase).toBe("cancelled");
+      expect(current(coordinator, "r-work-failed").pauseReason).toBe("chapter-failed");
+      expect(current(coordinator, "r-manual").pauseReason).toBe("manual-verification");
+      // Once manual verification finishes without resuming r-manual, r-ok takes the freed slot and runs.
+      await coordinator.finishVerification("plan-manual", "r-manual", { resume: false });
+      await coordinator.cancelPlan("plan-manual");
+      await until(() => expect(runtime.task("r-ok")?.[1].job.id).toBe(1));
+    } finally {
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("preserves concurrent epoch invalidation and publishes already-persisted plans when an updatePlan write fails in resumeRanges", async () => {
+    const runtime = new Runtime();
+    runtime.online = false;
+    const planOne = plan([
+      { ...range("p1-a", "a", [1]), pauseReason: "chapter-failed" },
+      { ...range("p1-b", "a", [2]), pauseReason: "chapter-failed" },
+    ], "plan-1");
+    const planTwo = { ...plan([{ ...range("p2-a", "a", [3]), pauseReason: "chapter-failed" }], "plan-2"), novelId: 20 };
+    const planThree = { ...plan([{ ...range("p3-a", "a", [4]), pauseReason: "chapter-failed" }], "plan-3"), novelId: 30 };
+    runtime.seed(planOne);
+    runtime.seed(planTwo);
+    runtime.seed(planThree);
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    await coordinator.restore();
+
+    const clearEntered = deferred();
+    const clearRelease = deferred();
+    runtime.clearChapterFailures = async chapterIds => {
+      clearEntered.resolve(undefined);
+      await clearRelease.promise;
+      for (const id of chapterIds) runtime.storedChapterFailures.delete(id);
+    };
+
+    const originalUpdate = runtime.updatePlan.bind(runtime);
+    const writeFailure = new Error("SQLite write rejected");
+    runtime.updatePlan = async (value, revision, options) => {
+      if (value.id === "plan-2") throw writeFailure;
+      return originalUpdate(value, revision, options);
+    };
+
+    let publishCount = 0;
+    const unsubscribe = coordinator.subscribe(() => { publishCount++; });
+    try {
+      const resuming = coordinator.resumeRanges([
+        { planId: "plan-1", rangeId: "p1-a" },
+        { planId: "plan-1", rangeId: "p1-b" },
+        { planId: "plan-2", rangeId: "p2-a" },
+        { planId: "plan-3", rangeId: "p3-a" },
+      ]);
+      await clearEntered.promise;
+      // Pause p1-a while chapter failures are being cleared.
+      await coordinator.pauseRange("plan-1", "p1-a");
+      publishCount = 0;
+      clearRelease.resolve(undefined);
+
+      await expect(resuming).rejects.toBe(writeFailure);
+      // Plan 1's p1-b was persisted and published; p1-a kept its newer user pause; plan 2 stayed paused.
+      expect(publishCount).toBe(1);
+      expect(current(coordinator, "p1-a")).toMatchObject({ userPaused: true, pauseReason: "chapter-failed" });
+      expect(current(coordinator, "p1-b")).toMatchObject({ userPaused: false, pauseReason: "offline" });
+      expect(current(coordinator, "p2-a")).toMatchObject({ userPaused: false, pauseReason: "chapter-failed" });
+      expect(current(coordinator, "p3-a")).toMatchObject({ userPaused: false, pauseReason: "chapter-failed" });
+    } finally {
+      unsubscribe();
+      runtime.updatePlan = originalUpdate;
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("falls back to single clearChapterFailure calls when runtime omits clearChapterFailures", async () => {
+    const runtime = new Runtime();
+    runtime.online = false;
+    const value = plan([
+      { ...range("a", "a", [1]), pauseReason: "chapter-failed" },
+      { ...range("b", "a", [2]), pauseReason: "chapter-failed" },
+    ], "plan-fallback");
+    runtime.storedChapterFailures.set(1, { failureClass: "content", nextRetryAt: null });
+    runtime.storedChapterFailures.set(2, { failureClass: "content", nextRetryAt: null });
+    runtime.seed(value);
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    await coordinator.restore();
+    const clearSpy = vi.spyOn(runtime, "clearChapterFailure");
+
+    await coordinator.resumeRanges([
+      { planId: "plan-fallback", rangeId: "a" },
+      { planId: "plan-fallback", rangeId: "b" },
+    ]);
+    expect(clearSpy.mock.calls).toEqual([[1], [2]]);
+    expect(runtime.storedChapterFailures.size).toBe(0);
+    await coordinator.stopAutomatic();
+  });
+
+  it("batches stopForSourceFailure and profilesChanged per plan with one snapshot publish", async () => {
+    const runtime = new Runtime();
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    const planCount = 20;
+    const rangesPerPlan = 5;
+    let nextChapterId = 1;
+    const created: VpnDownloadPlan[] = [];
+    for (let planIndex = 0; planIndex < planCount; planIndex++) {
+      const ranges: VpnDownloadRangeState[] = [];
+      for (let rangeIndex = 0; rangeIndex < rangesPerPlan; rangeIndex++) {
+        ranges.push(range(`p${planIndex}-r${rangeIndex}`, "a", [nextChapterId++]));
+      }
+      created.push({
+        ...plan(ranges, `source-plan-${planIndex}`),
+        pluginId: "source-stop-test",
+        novelId: planIndex + 1,
+        createdAt: planIndex + 1,
+      });
+    }
+    try {
+      for (const value of created) await coordinator.start(value, jobsFor(value));
+      await until(() => expect(runtime.task("p0-r0")?.[1].job.id).toBe(1));
+
+      const updatePlanSpy = vi.spyOn(runtime, "updatePlan");
+      let publishCount = 0;
+      const unsubscribe = coordinator.subscribe(() => { publishCount++; });
+      const [, first] = runtime.task("p0-r0");
+      first.result.reject(new Error("content-rejected: Rejected content."));
+      first.cleanup.resolve(undefined);
+      await until(() => expect(current(coordinator, "p19-r4").pauseReason).toBe("content-rejected"));
+      // 100 ranges stopped across 20 plans in 20 plan updates and 1 snapshot publish.
+      expect(updatePlanSpy).toHaveBeenCalledTimes(planCount);
+      expect(publishCount).toBe(1);
+      unsubscribe();
+
+      // Re-seed all 100 ranges as profiles-exhausted and verify profilesChanged batches per plan too.
+      const exhaustedRuntime = new Runtime();
+      exhaustedRuntime.online = false;
+      exhaustedRuntime.profiles = [profile("a"), profile("b")];
+      const resumeRecoverySpy = vi.fn();
+      exhaustedRuntime.resumeRecovery = resumeRecoverySpy;
+      for (const value of created) {
+        const exhausted = copy(value);
+        for (const item of exhausted.ranges) {
+          item.phase = "paused";
+          item.userPaused = false;
+          item.pauseReason = "profiles-exhausted";
+          item.attemptedProfileIds = ["a"];
+        }
+        exhaustedRuntime.seed(exhausted);
+      }
+      const exhaustedCoordinator = new VpnDownloadCoordinator(exhaustedRuntime);
+      await exhaustedCoordinator.restore();
+      // Restore marks non-failure pauses interrupted; explicitly set profiles-exhausted without running workers.
+      const exhaustedUpdateSpy = vi.spyOn(exhaustedRuntime, "updatePlan");
+      await exhaustedCoordinator.resumeRanges(created.flatMap(p => p.ranges.map(r => ({ planId: p.id, rangeId: r.id }))), { resumeRecovery: false });
+      exhaustedRuntime.online = true;
+      exhaustedRuntime.profiles = [profile("a")];
+      await exhaustedCoordinator.networkChanged(true);
+      await until(() => expect(current(exhaustedCoordinator, "p19-r4").pauseReason).toBe("profiles-exhausted"));
+
+      exhaustedRuntime.online = false;
+      exhaustedRuntime.profiles = [profile("a"), profile("b")];
+      exhaustedUpdateSpy.mockClear();
+      resumeRecoverySpy.mockClear();
+      let exhaustedPublishes = 0;
+      const stopListening = exhaustedCoordinator.subscribe(() => { exhaustedPublishes++; });
+      await exhaustedCoordinator.profilesChanged();
+      stopListening();
+      expect(exhaustedUpdateSpy).toHaveBeenCalledTimes(planCount);
+      expect(exhaustedPublishes).toBe(1);
+      expect(resumeRecoverySpy).not.toHaveBeenCalled();
+      await exhaustedCoordinator.stopAutomatic();
+    } finally {
+      await coordinator.stopAutomatic();
     }
   });
 });

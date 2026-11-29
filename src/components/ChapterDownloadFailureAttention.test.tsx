@@ -3,19 +3,33 @@ import { load } from "cheerio";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { StoredChapterDownloadFailure } from "../db/queries/chapter-download-failure";
+import type { IconButton } from "./IconButton";
 import type { OverflowMenu } from "./ui/OverflowMenu";
 
 const state = vi.hoisted(() => ({
   rows: [] as StoredChapterDownloadFailure[],
   menus: [] as Parameters<typeof OverflowMenu>[0][],
+  buttons: [] as Parameters<typeof IconButton>[0][],
   forget: vi.fn<(...args: [readonly number[]]) => Promise<void>>().mockResolvedValue(undefined),
+  retryChapters: vi.fn<(...args: [readonly number[]]) => Promise<void>>().mockResolvedValue(undefined),
+  resumeRanges: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("../lib/tasks/hooks", () => ({ useChapterDownloadFailureSnapshot: () => state.rows }));
-vi.mock("../lib/tasks/chapter-download", () => ({ retryFailedChapterDownloads: vi.fn() }));
+vi.mock("../lib/tasks/chapter-download", () => ({ retryFailedChapterDownloads: state.retryChapters }));
 vi.mock("../lib/tasks/chapter-download-failures", () => ({ forgetChapterDownloadFailures: state.forget }));
 vi.mock("../lib/tasks/source-tasks", () => ({ enqueueOpenSiteTask: vi.fn() }));
-vi.mock("../lib/tasks/vpn-download-runtime", () => ({ resumeVpnDownloadRange: vi.fn() }));
+vi.mock("../lib/tasks/vpn-download-runtime", () => ({ resumeVpnDownloadRanges: state.resumeRanges }));
 vi.mock("../lib/plugins/manager", () => ({ pluginManager: { getPlugin: (id: string) => ({ id, name: "Foo" }) } }));
+vi.mock("./IconButton", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./IconButton")>();
+  return {
+    ...actual,
+    IconButton: (props: Parameters<typeof actual.IconButton>[0]) => {
+      state.buttons.push(props);
+      return <actual.IconButton {...props} />;
+    },
+  };
+});
 vi.mock("./ui/OverflowMenu", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ui/OverflowMenu")>();
   return {
@@ -37,6 +51,7 @@ function row(chapterId: number, patch: Partial<StoredChapterDownloadFailure>): S
 
 function render() {
   state.menus = [];
+  state.buttons = [];
   return load(renderToStaticMarkup(<MantineProvider><ChapterDownloadFailureAttention /><ChapterDownloadRetryingStatus /></MantineProvider>));
 }
 
@@ -47,7 +62,10 @@ function buttonLabels($: ReturnType<typeof load>, selector: string): string[] {
 beforeEach(() => {
   state.rows = [];
   state.menus = [];
+  state.buttons = [];
   state.forget.mockClear();
+  state.retryChapters.mockClear();
+  state.resumeRanges.mockClear();
 });
 
 it("renders nothing without persisted failures", () => {
@@ -111,4 +129,23 @@ it("offers original-site download for retryable serverMissing and only record re
   expect(records.map((item) => item.label)).toEqual(["Clear failure records (2)"]);
   await records[0]!.onClick();
   expect(state.forget).toHaveBeenCalledWith([11, 12]);
+});
+
+it("batches VPN range resumes when retrying a chapter failure group", async () => {
+  state.rows = [
+    row(21, { jobJson: JSON.stringify({ vpnPlanId: "plan-1", vpnRangeId: "r-1" }) }),
+    row(22, { jobJson: JSON.stringify({ vpnPlanId: "plan-1", vpnRangeId: "r-1" }) }),
+    row(23, { jobJson: JSON.stringify({ vpnPlanId: "plan-1", vpnRangeId: "r-2" }) }),
+    row(24, { jobJson: JSON.stringify({ vpnPlanId: "plan-2", vpnRangeId: "r-3" }) }),
+  ];
+  render();
+  const retryButton = state.buttons.find(button => button.label === "Retry all")!;
+  await retryButton.onClick?.({} as never);
+  expect(state.retryChapters).toHaveBeenCalledExactlyOnceWith([21, 22, 23, 24]);
+  expect(state.forget).toHaveBeenCalledExactlyOnceWith([21, 22, 23, 24]);
+  expect(state.resumeRanges).toHaveBeenCalledExactlyOnceWith([
+    { planId: "plan-1", rangeId: "r-1" },
+    { planId: "plan-1", rangeId: "r-2" },
+    { planId: "plan-2", rangeId: "r-3" },
+  ]);
 });

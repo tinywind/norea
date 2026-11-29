@@ -44,7 +44,7 @@ import type { VpnDownloadDraftWork, VpnDownloadHandoverWork, VpnDownloadRuntimeS
 import { planVpnDownloadRanges, vpnDownloadChunkCount, type VpnDownloadRangeAssignment } from "./vpn-download-ranges";
 import type {
   VpnDownloadLaunchOptions, VpnDownloadPlan, VpnDownloadProfile, VpnDownloadProfileCandidate, VpnDownloadRangeState,
-  VpnDownloadRunSnapshot, VpnDownloadWorkerRef,
+  VpnDownloadRangeTarget, VpnDownloadRunSnapshot, VpnDownloadWorkerRef,
 } from "./vpn-download-types";
 import { MAX_VPN_DOWNLOAD_WORKERS } from "./vpn-download-types";
 import { registerVpnDownloadWorkerContext, vpnDownloadExecutor } from "./vpn-worker-context";
@@ -125,7 +125,11 @@ function publish(update: Partial<VpnDownloadRuntimeSnapshot> = {}): void {
   ownedUnfinishedChapterIds.clear();
   for (const draft of drafts.values()) for (const job of draft.jobs) ownedUnfinishedChapterIds.add(job.id);
   for (const plan of plans) for (const range of plan.ranges) {
-    if (range.phase !== "cancelled") for (const id of range.selectedChapterIds.slice(range.checkpoint)) ownedUnfinishedChapterIds.add(id);
+    if (range.phase !== "cancelled") {
+      for (let index = range.checkpoint; index < range.selectedChapterIds.length; index++) {
+        ownedUnfinishedChapterIds.add(range.selectedChapterIds[index]!);
+      }
+    }
   }
   const handover = new Map<string, VpnDownloadHandoverWork>();
   for (const job of activeRun?.waitingHandover.values() ?? []) {
@@ -353,6 +357,7 @@ const adapter: VpnDownloadRuntime = {
     return { failureClass: stored?.failureClass ?? "transient", nextRetryAt: stored?.nextRetryAt ?? null };
   },
   clearChapterFailure: chapterId => persistVpnDownload("clearing a chapter failure", () => forgetChapterDownloadFailures([chapterId])),
+  clearChapterFailures: chapterIds => persistVpnDownload("clearing chapter failures", () => forgetChapterDownloadFailures(chapterIds)),
   reportFailure: (error, sourceId, worker) => taskScheduler.reportDownloadFailure(error, sourceId, worker),
   loadChapterFailure: async job => {
     const failure = await persistVpnDownload("loading a chapter failure", () => getChapterDownloadFailure(job.id));
@@ -634,25 +639,6 @@ function canAdmitRunWork(run: ActiveRun): boolean {
   return activeRun === run && !deviceRestore && !taskScheduler.getSnapshot().downloadFailureStops?.globalError && ["starting", "running", "paused"].includes(run.status);
 }
 
-function resumeRecoveryForPlanRanges(
-  targets: readonly { plan: VpnDownloadPlan; range: VpnDownloadRangeState }[],
-): void {
-  const bySource = new Map<string, Set<string>>();
-  for (const { plan, range } of targets) {
-    const remaining = range.selectedChapterIds.slice(range.checkpoint);
-    if (!remaining.length) continue;
-    let keys = bySource.get(plan.pluginId);
-    if (!keys) {
-      keys = new Set<string>();
-      bySource.set(plan.pluginId, keys);
-    }
-    for (const id of remaining) keys.add(downloadRecoveryKey({ id }));
-  }
-  for (const [sourceId, keys] of bySource) {
-    downloadRecovery.resume(sourceId, keys);
-  }
-}
-
 export function startVpnDownloadRun(options: VpnDownloadLaunchOptions): Promise<void> {
   return launchVpnDownloadRun(options, range => !range.userPaused);
 }
@@ -711,20 +697,16 @@ async function launchVpnDownloadRun(options: VpnDownloadLaunchOptions, shouldRes
     if (run.status !== "paused") run.status = "running";
     run.receivedWork ||= batches.size > 0 || run.originalPlanIds.size > 0 || run.transfers.size > 0;
     const resuming = (async () => {
-      const targets: { plan: VpnDownloadPlan; range: VpnDownloadRangeState }[] = [];
+      const targets: VpnDownloadRangeTarget[] = [];
       for (const plan of coordinator.getPlans()) {
         for (const range of plan.ranges) {
           if (range.phase === "paused" && !isVpnDownloadFailureHeld(range) && shouldResume(range)) {
-            targets.push({ plan, range });
+            targets.push({ planId: plan.id, rangeId: range.id });
           }
         }
       }
-      if (!current()) return;
-      resumeRecoveryForPlanRanges(targets);
-      for (const { plan, range } of targets) {
-        if (!current()) return;
-        await coordinator.resumeRange(plan.id, range.id, { resumeRecovery: false });
-      }
+      if (!current() || !targets.length) return;
+      await coordinator.resumeRanges(targets, { canContinue: current });
     })();
     run.transfers.add(resuming);
     try { await resuming; } finally { run.transfers.delete(resuming); }
@@ -837,21 +819,23 @@ export async function resumeVpnDownloadRun(): Promise<void> {
       run.receivedWork = true;
       stageBatch({ jobs, title: jobs[0]?.novelName ?? "VPN downloads" }, batchId, false);
     }
-    const targets: { plan: VpnDownloadPlan; range: VpnDownloadRangeState; key: string }[] = [];
+    const targets: VpnDownloadRangeTarget[] = [];
     for (const plan of coordinator.getPlans()) {
       for (const range of plan.ranges) {
         const key = JSON.stringify([plan.id, range.id]);
         if (range.phase === "paused" && !isVpnDownloadFailureHeld(range) && (!range.userPaused || run.resumeRangeIds.has(key))) {
-          targets.push({ plan, range, key });
+          targets.push({ planId: plan.id, rangeId: range.id });
         }
       }
     }
     if (!current()) return;
-    resumeRecoveryForPlanRanges(targets);
-    for (const { plan, range, key } of targets) {
-      if (!current()) return;
-      await coordinator.resumeRange(plan.id, range.id, { resumeRecovery: false });
-      run.resumeRangeIds.delete(key);
+    if (targets.length) {
+      await coordinator.resumeRanges(targets, {
+        canContinue: current,
+        onRangeResumed: ({ planId, rangeId }) => {
+          run.resumeRangeIds.delete(JSON.stringify([planId, rangeId]));
+        },
+      });
     }
     if (current()) { resetFailedDrafts(); retryPendingDrafts(); }
   })();
@@ -1245,6 +1229,13 @@ export async function resumeVpnDownloadRange(planId: string, rangeId: string, re
   requireNoStorageFailure();
   if (useVpnDownloadStore.getState().mode === "off" || !snapshot.capabilities.supported) throw new Error("Automatic VPN downloads are disabled or unsupported.");
   await coordinator.resumeRange(planId, rangeId, { restartPass });
+}
+export async function resumeVpnDownloadRanges(ranges: readonly VpnDownloadRangeTarget[]): Promise<void> {
+  await initializeVpnDownloadRuntime();
+  requireNoDeviceRestore();
+  requireNoStorageFailure();
+  if (useVpnDownloadStore.getState().mode === "off" || !snapshot.capabilities.supported) throw new Error("Automatic VPN downloads are disabled or unsupported.");
+  await coordinator.resumeRanges(ranges);
 }
 export async function reallowVpnDownloadBatchProfile(batchId: string, ip: string, expectedRevision: number): Promise<void> {
   await initializeVpnDownloadRuntime();

@@ -11,8 +11,8 @@ const boundary = vi.hoisted(() => ({
   effects: [] as string[], complete: new Map<number, () => void>(), reject: new Map<number, (error: Error) => void>(),
   invoke: vi.fn(), catalog: vi.fn(), enqueue: vi.fn(), configure: vi.fn(), close: vi.fn(), show: vi.fn(),
   profiles: vi.fn(), status: vi.fn(), recoveryStopped: vi.fn(() => false), connect: vi.fn(), disconnect: vi.fn(),
-  stop: vi.fn(), restart: vi.fn(), createPlan: vi.fn(), cancelPlan: vi.fn(), cancelTask: vi.fn(),
-  settleTask: vi.fn(), restoreEffects: [] as string[], reportFailure: vi.fn(),
+  stop: vi.fn(), restart: vi.fn(), createPlan: vi.fn(), updatePlan: vi.fn(), cancelPlan: vi.fn(), cancelTask: vi.fn(),
+  settleTask: vi.fn(), restoreEffects: [] as string[], reportFailure: vi.fn(), forgetFailures: vi.fn(),
   chapterFailures: new Map<number, { failureClass: "content"; nextRetryAt: null }>(), globalError: undefined as string | undefined,
   pendingJobs: new Map<number, ChapterDownloadJob>(), handover: vi.fn(), persistPending: vi.fn(), cancelOrdinary: vi.fn(), discardOrdinary: vi.fn(),
   requestEnqueue: vi.fn(), automatic: vi.fn(), finder: vi.fn(), testCandidate: vi.fn(), recordResult: vi.fn(),
@@ -49,7 +49,7 @@ vi.mock("./chapter-download-failures", () => ({
   recordFailedChapterDownloadAttempt: async (job: ChapterDownloadJob) => {
     const failure = { failureClass: "content" as const, nextRetryAt: null }; boundary.chapterFailures.set(job.id, failure); return failure;
   },
-  forgetChapterDownloadFailures: async (ids: readonly number[]) => { for (const id of ids) boundary.chapterFailures.delete(id); },
+  forgetChapterDownloadFailures: (ids: readonly number[]) => boundary.forgetFailures(ids),
 }));
 vi.mock("../plugins/manager", () => ({ pluginManager: { releaseExecutorRuntimes: vi.fn() } }));
 vi.mock("../../db/queries/chapter-download-queue", () => ({
@@ -79,11 +79,7 @@ vi.mock("../../db/queries/chapter-download-queue", () => ({
 vi.mock("../../db/queries/vpn-download-plans", () => ({
   listVpnDownloadPlans: async () => [...boundary.plans.values()],
   createVpnDownloadPlan: boundary.createPlan,
-  updateVpnDownloadPlan: async (plan: VpnDownloadPlan, revision: number) => {
-    if (boundary.plans.get(plan.id)?.revision !== revision) throw new Error("Stale revision");
-    const next = { ...structuredClone(plan), revision: revision + 1 };
-    boundary.plans.set(next.id, next); return next;
-  },
+  updateVpnDownloadPlan: (plan: VpnDownloadPlan, revision: number) => boundary.updatePlan(plan, revision),
   restartVpnDownloadProfilePass: boundary.restart,
   getVpnDownloadRangeJobs: async (planId: string, rangeId: string) => boundary.jobs.filter(job => job.vpnPlanId === planId && job.vpnRangeId === rangeId),
   settleVpnDownloadChapter: async (planId: string, rangeId: string, chapterId: number, generation: number) => {
@@ -235,6 +231,15 @@ beforeEach(async () => {
   boundary.createPlan.mockImplementation(async (plan: VpnDownloadPlan, jobs: readonly ChapterDownloadJob[]) => {
     boundary.effects.push("publish"); boundary.plans.set(plan.id, structuredClone(plan)); boundary.jobs.push(...jobs);
     for (const job of jobs) boundary.pendingJobs.delete(job.id);
+  });
+  boundary.updatePlan.mockReset().mockImplementation(async (plan: VpnDownloadPlan, revision: number) => {
+    if (boundary.plans.get(plan.id)?.revision !== revision) throw new Error("Stale revision");
+    const next = { ...structuredClone(plan), revision: revision + 1 };
+    boundary.plans.set(next.id, next);
+    return next;
+  });
+  boundary.forgetFailures.mockReset().mockImplementation(async (ids: readonly number[]) => {
+    for (const id of ids) boundary.chapterFailures.delete(id);
   });
   boundary.cancelPlan.mockImplementation(async (id: string) => {
     boundary.plans.delete(id); boundary.jobs = boundary.jobs.filter(job => job.vpnPlanId !== id);
@@ -2583,6 +2588,91 @@ describe("cancelled recovery cleanup", () => {
     } finally {
       resumeSpy.mockRestore();
       await runtime.cancelVpnDownloadRun();
+    }
+  });
+
+  it("batches recovery, failure clearing, and per-plan updates in resumeVpnDownloadRanges", async () => {
+    const recovery = await import("./download-recovery");
+    const runtime = await import("./vpn-download-runtime");
+    const resumeSpy = vi.spyOn(recovery.downloadRecovery, "resume");
+    const targets: { planId: string; rangeId: string }[] = [];
+    let nextChapterId = 100;
+    for (let planIndex = 0; planIndex < 10; planIndex++) {
+      const planId = `batched-plan-${planIndex}`;
+      const ranges = Array.from({ length: 4 }, (_, rangeIndex) => {
+        const chapterId = nextChapterId++;
+        const rangeId = `${planId}-r${rangeIndex}`;
+        targets.push({ planId, rangeId });
+        boundary.chapterFailures.set(chapterId, { failureClass: "content", nextRetryAt: null });
+        boundary.jobs.push({
+          id: chapterId,
+          title: `Chapter ${chapterId}`,
+          pluginId: "source-test",
+          novelId: planIndex + 1,
+          chapterPath: `/chapter/${chapterId}`,
+          batchId: "batch-bulk",
+          vpnBatchId: "batch-bulk",
+          vpnPlanId: planId,
+          vpnRangeId: rangeId,
+        });
+        return {
+          id: rangeId,
+          profileId: null,
+          profileHash: null,
+          startChapterId: chapterId,
+          endChapterId: chapterId,
+          chapterIds: [chapterId],
+          selectedChapterIds: [chapterId],
+          checkpoint: 0,
+          phase: "paused" as const,
+          userPaused: false,
+          pauseReason: "chapter-failed",
+          attemptedProfileIds: [],
+          attemptProfileId: null,
+          generation: 1,
+          challenge: null,
+        };
+      });
+      boundary.plans.set(planId, {
+        id: planId,
+        batchId: "batch-bulk",
+        pluginId: "source-test",
+        novelId: planIndex + 1,
+        title: `Work ${planIndex + 1}`,
+        mode: "parallel",
+        policies: { captcha: "pause", cloudflare: "pause" },
+        createdAt: planIndex + 1,
+        revision: 1,
+        ranges,
+      });
+    }
+
+    try {
+      await runtime.initializeVpnDownloadRuntime();
+      boundary.updatePlan.mockClear();
+      boundary.forgetFailures.mockClear();
+      resumeSpy.mockClear();
+
+      let notifications = 0;
+      const unsubscribe = runtime.subscribeVpnDownloadRuntime(() => { notifications++; });
+      await runtime.resumeVpnDownloadRanges(targets);
+      unsubscribe();
+
+      expect(resumeSpy).toHaveBeenCalledTimes(1);
+      expect(boundary.forgetFailures).toHaveBeenCalledTimes(1);
+      expect(boundary.forgetFailures.mock.calls[0]![0]).toHaveLength(40);
+      expect(boundary.chapterFailures.size).toBe(0);
+      expect(boundary.updatePlan).toHaveBeenCalledTimes(10);
+      expect(notifications).toBe(1);
+      await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalled());
+
+      // Precondition checks still hold on resumeVpnDownloadRanges.
+      useVpnDownloadStore.getState().setMode("off");
+      await expect(runtime.resumeVpnDownloadRanges(targets.slice(0, 1))).rejects.toThrow(/disabled or unsupported/i);
+    } finally {
+      resumeSpy.mockRestore();
+      useVpnDownloadStore.getState().setMode("parallel");
+      await runtime.cancelVpnDownloadRun().catch(() => undefined);
     }
   });
 });
