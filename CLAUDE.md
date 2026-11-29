@@ -184,6 +184,31 @@ release target that script produces.
 | Data, backup, migration, or local-file behavior | Relevant unit tests plus compatibility review against `docs/release-compatibility.md` |
 | Docs only | Link/reference scan and `git diff --check` when requested |
 
+Android and Waydroid post-test cleanup:
+
+Whenever a session builds or tests changes on Waydroid or another Android test
+device, clean up all temporary test apps and artifacts before finishing:
+
+- Uninstall every temporary, debug, instrumentation, QA, or probe APK installed
+  for testing (for example, `io.github.tinywind.norea.debug`,
+  `io.github.tinywind.norea.debug.test`, `io.github.tinywind.norea.vpnprobe`,
+  `io.github.tinywind.norea.qa*`, or `io.github.tinywind.norea.issue*`) and
+  remove any leftover `/storage/emulated/0/Android/data/<test-package>`
+  directory.
+- Never uninstall or clear data for the production app `io.github.tinywind.norea`
+  or its production storage directory (such as
+  `/storage/emulated/0/Documents/Norea`).
+- Delete all Waydroid and device test, trace, UI dump, debug log, and temporary
+  QA storage artifacts created during testing: test binaries, directories,
+  `*.trace`, and `*.xml` files under `/data/local/tmp/` (leaving system entries
+  such as `dalvik-cache` intact); UI dump `*.xml` files and screenshots under
+  `/storage/emulated/0/`; test-only storage roots under
+  `/storage/emulated/0/Documents/*` (never the production `Norea` folder); and
+  debug or QA logs under `/storage/emulated/0/Download/Norea/logs/`.
+- Remove any `adb forward` port forwards created for the session and delete any
+  temporary APKs, logs, screenshots, or trace outputs under project-root
+  `.tmp/`.
+
 ## Git Workflow
 
 - Work on `0.2` unless the user asks for another branch.
