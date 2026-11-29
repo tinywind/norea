@@ -234,7 +234,7 @@ describe("pluginFetch", () => {
       queue: "immediate",
       sourceId: "source-a",
       timeoutMs: 30_000,
-      userAgent: globalThis.navigator?.userAgent ?? null,
+      userAgent: null,
     });
 
     expect(response.status).toBe(200);
@@ -284,7 +284,7 @@ describe("pluginFetch", () => {
       contextUrl: "https://ok.test",
       queue: "immediate",
       timeoutMs: 30_000,
-      userAgent: globalThis.navigator?.userAgent ?? null,
+      userAgent: null,
     });
   });
 
@@ -326,7 +326,7 @@ describe("pluginFetch", () => {
       contextUrl: null,
       queue: "immediate",
       timeoutMs: 12_345,
-      userAgent: globalThis.navigator?.userAgent ?? null,
+      userAgent: null,
     });
   });
 
@@ -1053,7 +1053,7 @@ describe("pluginMediaFetch", () => {
       contextUrl: "https://novel.naver.com/webnovel/detail",
       queue: "immediate",
       timeoutMs: 12_345,
-      userAgent: globalThis.navigator?.userAgent ?? null,
+      userAgent: null,
     });
     expect(await response.text()).toBe("image");
   });
@@ -1085,7 +1085,7 @@ describe("pluginMediaFetch", () => {
         url: "https://cdn.test/page.png?accessKey=signed",
         queue: "pool:1",
         sourceId: "source-a",
-        userAgent: globalThis.navigator?.userAgent ?? null,
+        userAgent: null,
       },
     );
     expect(invokeMock).toHaveBeenNthCalledWith(2, "webview_fetch", {
@@ -1099,7 +1099,7 @@ describe("pluginMediaFetch", () => {
       queue: "pool:1",
       sourceId: "source-a",
       timeoutMs: 30_000,
-      userAgent: globalThis.navigator?.userAgent ?? null,
+      userAgent: null,
     });
     expect(await response.text()).toBe("image");
   });
@@ -1164,7 +1164,7 @@ describe("pluginMediaFetch", () => {
           url: "https://cdn.test/page.png?accessKey=signed",
           queue: "pool:1",
           sourceId: "source-a",
-          userAgent: globalThis.navigator?.userAgent ?? null,
+          userAgent: null,
         },
       );
       expect(debugSpy).toHaveBeenCalledWith(

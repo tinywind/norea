@@ -5,7 +5,6 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 import { invoke } from "@tauri-apps/api/core";
 import { pluginVpnUrlTestPresentation } from "../components/PluginVpnSelectionPanel";
 import { usePluginVpnUrlTestStore } from "../store/plugin-vpn-url-test";
-import { useUserAgentStore } from "../store/user-agent";
 import {
   cancelPluginVpnUrlTests,
   parsePluginVpnTestUrl,
@@ -29,7 +28,6 @@ function deferred<T>() {
 beforeEach(() => {
   vi.clearAllMocks();
   usePluginVpnUrlTestStore.setState({ url: "", run: null, progress: {}, results: {} });
-  useUserAgentStore.setState({ userAgent: "NoreaTest/1.0" });
 });
 
 describe("plugin VPN URL test address", () => {
@@ -54,7 +52,7 @@ describe("plugin VPN URL test runner", () => {
       "203.0.113.1": "testing", "203.0.113.2": "queued", "vpn.example.net": "queued",
     });
     expect(invoke).toHaveBeenLastCalledWith("plugin_vpn_test_profile_url", expect.objectContaining({
-      profile: targets[0]!.profile, url: "https://example.com/", userAgent: "NoreaTest/1.0",
+      profile: targets[0]!.profile, url: "https://example.com/", userAgent: "",
     }));
 
     pending[0]!.resolve({ kind: "ok", status: 200, elapsedMs: 120 });

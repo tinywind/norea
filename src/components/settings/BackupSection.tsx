@@ -28,7 +28,6 @@ import { useBrowseStore } from "../../store/browse";
 import { useLibraryStore } from "../../store/library";
 import { useNotificationStore } from "../../store/notifications";
 import { useReaderStore } from "../../store/reader";
-import { useUserAgentStore } from "../../store/user-agent";
 import { reconcileChapterStorage } from "./DownloadsSection";
 import type { SettingsBusyProps } from "./settings-busy";
 import { showSettingsLoadingToast, updateSettingsToast } from "./settings-toast";
@@ -40,7 +39,6 @@ async function rehydrateImportedSettings(): Promise<void> {
     useLibraryStore.persist.rehydrate(),
     useNotificationStore.persist.rehydrate(),
     useReaderStore.persist.rehydrate(),
-    useUserAgentStore.persist.rehydrate(),
   ]);
 }
 

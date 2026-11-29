@@ -13,9 +13,6 @@ vi.mock("../android-scraper", () => ({
   androidScraperNavigate: vi.fn(),
   androidScraperSetBounds: vi.fn(),
 }));
-vi.mock("../../store/user-agent", () => ({
-  getScraperUserAgent: () => null,
-}));
 
 describe("androidSiteBrowser", () => {
   beforeEach(() => {

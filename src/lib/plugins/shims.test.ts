@@ -111,7 +111,7 @@ describe("captureChapterWebView", () => {
       captureResources: true,
       sourceId: "source-a",
       timeoutMs: 30_000,
-      userAgent: globalThis.navigator?.userAgent ?? null,
+      userAgent: null,
       queue: "pool:1",
     });
   });
@@ -365,7 +365,7 @@ describe("createShimResolver", () => {
           sourceId: "test-plugin",
           timeoutMs: 30_000,
           url: "https://api.example.test/repos/demo/project",
-          userAgent: globalThis.navigator?.userAgent ?? null,
+          userAgent: null,
         });
         return {
           bodyBase64: "",
@@ -438,7 +438,7 @@ describe("createShimResolver", () => {
       beforeScript: null,
       sourceId: "test-plugin",
       timeoutMs: 45_000,
-      userAgent: globalThis.navigator?.userAgent ?? null,
+      userAgent: null,
       queue: "immediate",
     });
   });
@@ -476,7 +476,7 @@ describe("createShimResolver", () => {
       beforeScript: expect.stringContaining("document.documentElement.outerHTML"),
       sourceId: "test-plugin",
       timeoutMs: 30_000,
-      userAgent: globalThis.navigator?.userAgent ?? null,
+      userAgent: null,
       queue: "immediate",
     });
     expect(invokeMock.mock.calls[0]?.[1]).toMatchObject({
@@ -550,7 +550,7 @@ describe("createShimResolver", () => {
       beforeScript: expect.stringContaining("if (false)"),
       sourceId: "test-plugin",
       timeoutMs: 30_000,
-      userAgent: globalThis.navigator?.userAgent ?? null,
+      userAgent: null,
       queue: "pool:2",
     });
   });

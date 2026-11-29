@@ -27,14 +27,12 @@ import {
   useBrowseStore,
 } from "./browse";
 import { READER_CUSTOM_CSS_PRESETS, useReaderStore } from "./reader";
-import { DEFAULT_USER_AGENT, useUserAgentStore } from "./user-agent";
 import { useLibraryStore } from "./library";
 
 beforeEach(() => {
   storageHarness.values.clear();
   useAppearanceStore.getState().resetAppearance();
   useReaderStore.getState().resetReaderSettings();
-  useUserAgentStore.setState({ userAgent: DEFAULT_USER_AGENT });
   useLibraryStore.setState({
     defaultCategoryId: null,
     selectedCategoryId: null,
@@ -59,29 +57,6 @@ afterAll(() => {
 });
 
 describe("current persisted settings", () => {
-  it("ignores a user agent stored under an obsolete version", async () => {
-    storageHarness.values.set("http-user-agent", JSON.stringify({
-      version: 0,
-      state: { userAgent: "obsolete custom agent" },
-    }));
-    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    try {
-      await useUserAgentStore.persist.rehydrate();
-      expect(useUserAgentStore.getState().userAgent).toBe(DEFAULT_USER_AGENT);
-    } finally {
-      error.mockRestore();
-    }
-  });
-
-  it("restores a user agent stored under the current version", async () => {
-    storageHarness.values.set("http-user-agent", JSON.stringify({
-      version: 1,
-      state: { userAgent: "current custom agent" },
-    }));
-    await useUserAgentStore.persist.rehydrate();
-    expect(useUserAgentStore.getState().userAgent).toBe("current custom agent");
-  });
-
   it("ignores obsolete global search setting names", async () => {
     storageHarness.values.set("browse-plugin-settings", JSON.stringify({
       version: 0,

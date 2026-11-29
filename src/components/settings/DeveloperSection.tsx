@@ -1,17 +1,14 @@
-import { useState } from "react";
-import { NumberInput, Select, Stack, Textarea } from "@mantine/core";
+import { NumberInput, Select, Stack } from "@mantine/core";
 import { ConsoleChip } from "../ConsolePrimitives";
 import {
   SettingsFieldRow,
   SettingsInlineControls,
   SettingsSection,
-  SettingsWideField,
 } from "../SettingsPrimitives";
 import { IconButton } from "../IconButton";
 import { useConfirm } from "../ui/ConfirmDialog";
-import { DownloadIcon, RefreshIcon, ResetIcon, SaveIcon, TrashIcon } from "../ui/icons";
+import { DownloadIcon, RefreshIcon, TrashIcon } from "../ui/icons";
 import { describeError } from "../../lib/errors";
-import { isAndroidRuntime } from "../../lib/tauri-runtime";
 import { enqueueMainTask } from "../../lib/tasks/main-tasks";
 import { clearWebViewCache } from "../../lib/webview-cache";
 import {
@@ -22,11 +19,9 @@ import {
 } from "../../i18n";
 import { useBrowseStore } from "../../store/browse";
 import { LOG_LEVELS, type LogLevel, useLoggingStore } from "../../store/logging";
-import { useUserAgentStore } from "../../store/user-agent";
 import type { SettingsBusyProps } from "./settings-busy";
 import {
   showSettingsLoadingToast,
-  showSettingsToast,
   updateSettingsToast,
 } from "./settings-toast";
 import {
@@ -43,9 +38,6 @@ const LOG_LEVEL_LABEL_KEYS: Record<LogLevel, TranslationKey> = {
   error: "settings.about.logLevel.error",
   off: "settings.about.logLevel.off",
 };
-
-/** Source WebViews read the User-Agent when they start, so a change applies after a restart. */
-const USER_AGENT_AT_STARTUP = useUserAgentStore.getState().userAgent;
 
 export function logLevelLabelKey(level: LogLevel): TranslationKey {
   return LOG_LEVEL_LABEL_KEYS[level];
@@ -64,15 +56,10 @@ function formatOptionalBuildTime(
 
 export function DeveloperSection({ busyAction, isBusy, onBusyChange }: SettingsBusyProps) {
   const { locale, t } = useTranslation();
-  const sharedBrowserEnvironment = isAndroidRuntime();
   const confirm = useConfirm();
   const updates = useAppUpdates("dev");
   const logLevel = useLoggingStore((state) => state.logLevel);
   const setLogLevel = useLoggingStore((state) => state.setLogLevel);
-  const userAgent = useUserAgentStore((state) => state.userAgent);
-  const setUserAgent = useUserAgentStore((state) => state.setUserAgent);
-  const resetUserAgent = useUserAgentStore((state) => state.resetUserAgent);
-  const [userAgentInput, setUserAgentInput] = useState(userAgent);
   const sourceRequestTimeoutSeconds = useBrowseStore(
     (s) => s.sourceRequestTimeoutSeconds,
   );
@@ -235,58 +222,6 @@ export function DeveloperSection({ busyAction, isBusy, onBusyChange }: SettingsB
               }
             }}
           />
-        </SettingsFieldRow>
-        <SettingsFieldRow
-          label={t("settings.data.userAgent.label")}
-          description={t(sharedBrowserEnvironment ? "settings.data.userAgent.sharedDescription" : "settings.data.userAgent.description")}
-          layout="stacked"
-          status={
-            sharedBrowserEnvironment || userAgent === USER_AGENT_AT_STARTUP
-              ? null
-              : t("settings.data.userAgent.restartRequired")
-          }
-        >
-          {sharedBrowserEnvironment ? <ConsoleChip>{t("settings.data.userAgent.sharedEnvironment")}</ConsoleChip> : <SettingsWideField>
-            <Stack gap="sm">
-              <Textarea
-                aria-label={t("settings.data.userAgent.label")}
-                value={userAgentInput}
-                autosize
-                minRows={3}
-                onChange={(event) => setUserAgentInput(event.currentTarget.value)}
-              />
-              <SettingsInlineControls>
-                <IconButton
-                  label={t("settings.data.userAgent.save")}
-                  size="lg"
-                  onClick={() => {
-                    setUserAgent(userAgentInput);
-                    showSettingsToast(
-                      "ok",
-                      t("settings.toast.saved"),
-                      t("settings.data.userAgent.restartRequired"),
-                    );
-                  }}
-                >
-                  <SaveIcon />
-                </IconButton>
-                <IconButton
-                  label={t("settings.data.userAgent.reset")}
-                  size="lg"
-                  onClick={() => {
-                    setUserAgentInput(resetUserAgent());
-                    showSettingsToast(
-                      "ok",
-                      t("settings.toast.reset"),
-                      t("settings.data.userAgent.restartRequired"),
-                    );
-                  }}
-                >
-                  <ResetIcon />
-                </IconButton>
-              </SettingsInlineControls>
-            </Stack>
-          </SettingsWideField>}
         </SettingsFieldRow>
       </SettingsSection>
     </Stack>

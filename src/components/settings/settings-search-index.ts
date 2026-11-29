@@ -116,7 +116,6 @@ export const SETTINGS_SEARCH_ROWS: readonly SettingsSearchRow[] = [
   { section: "developer", label: "settings.about.logLevel.label" },
   { section: "developer", label: "settings.data.webViewCache.label" },
   { section: "developer", label: "browseSettings.sourceRequestTimeout" },
-  { section: "developer", label: "settings.data.userAgent.label" },
 ];
 
 export interface SettingsSearchResult {

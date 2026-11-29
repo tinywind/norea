@@ -4,9 +4,6 @@ import { windowsSiteBrowser } from "./windows";
 import { invokeDesktopNavigation } from "./desktop-navigation";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("../../store/user-agent", () => ({
-  getScraperUserAgent: () => null,
-}));
 vi.mock("./desktop-navigation", () => ({
   invokeDesktopNavigation: vi.fn(),
 }));

@@ -3,7 +3,6 @@ import { load } from "cheerio";
 import dayjs from "dayjs";
 import { Parser } from "htmlparser2";
 import { getSourceRequestTimeoutMs } from "../../store/browse";
-import { getScraperUserAgent } from "../../store/user-agent";
 import { requestAbortedError } from "../abort";
 import { waitForPluginVpnReady } from "../plugin-vpn-traffic";
 import { withNetworkRequest } from "../network";
@@ -234,7 +233,7 @@ async function webViewFetchInternal(
   options: WebViewFetchOptions,
   captureResources: boolean,
 ): Promise<string> {
-  const userAgent = options.userAgent?.trim() || getScraperUserAgent();
+  const userAgent = options.userAgent?.trim() || null;
   const scraperExecutor =
     options.scraperExecutor ?? activeScraperExecutor(options.sourceId);
   const timeoutMs = options.timeoutMs ?? getSourceRequestTimeoutMs();

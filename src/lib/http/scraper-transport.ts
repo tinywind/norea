@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getSourceRequestTimeoutMs } from "../../store/browse";
-import { getScraperUserAgent } from "../../store/user-agent";
 import { REQUEST_CANCELLED_ERROR, requestAbortedError } from "../abort";
 import { cancelAndroidScraperExecutor } from "../android-scraper";
 import { type ScraperExecutorId } from "../tasks/scraper-queue";
@@ -31,7 +30,7 @@ function headerUserAgent(
 export function scraperUserAgent(
   headers: Record<string, string> | undefined,
 ): string | null {
-  return headerUserAgent(headers) ?? getScraperUserAgent();
+  return headerUserAgent(headers);
 }
 
 export function requestTimeoutMs(timeoutMs: number | undefined): number {

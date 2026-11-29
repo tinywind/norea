@@ -1,5 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import { getScraperUserAgent } from "../../store/user-agent";
 import { redactUrlForLog, redactUrlsForLog } from "../url-log";
 import { invokeDesktopNavigation } from "./desktop-navigation";
 import type { SiteBrowserBounds, SiteBrowserPlatformApi } from "./types";
@@ -36,7 +35,7 @@ function invokeArgs(bounds: SiteBrowserBounds, url: string, sourceId: string): {
     y: bounds.y,
     width: bounds.width,
     height: bounds.height,
-    userAgent: getScraperUserAgent(),
+    userAgent: null,
     sourceId,
   };
 }
@@ -66,7 +65,7 @@ export const windowsSiteBrowser: SiteBrowserPlatformApi = {
     await pendingHideCompletion;
     const args = {
       url,
-      userAgent: getScraperUserAgent(),
+      userAgent: null,
       sourceId,
       timeoutMs: options?.timeoutMs ?? null,
     };

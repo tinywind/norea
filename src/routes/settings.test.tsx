@@ -99,7 +99,7 @@ describe("settings sections", () => {
     ["reset", ["Clear library", "Clear reading progress", "Clear updates tab", "Appearance defaults", "Reader defaults"], ["Clear WebView cache"]],
     ["browse", ["Update extensions automatically"], ["Storage folder"]],
     ["about", ["Version", "Official release", "GitHub Releases"], ["Log level", "Dev build"]],
-    ["developer", ["Log level", "Dev build", "Build time", "Custom User-Agent", "Clear WebView cache", "Source request timeout"], ["Official release"]],
+    ["developer", ["Log level", "Dev build", "Build time", "Clear WebView cache", "Source request timeout"], ["Official release", "Custom User-Agent"]],
   ])("places the %s settings in their section", (section, present, absent) => {
     const markup = detail(renderSettings(section));
     for (const label of present) expect(markup, label).toContain(label);

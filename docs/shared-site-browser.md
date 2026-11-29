@@ -74,7 +74,7 @@ User-Agent and native User-Agent Client Hints (preserving Chromium's GREASE
 brand entry), and suppresses WebView's automatic package-name
 `X-Requested-With` header on site requests via the shared profile's custom
 request header rule (with top-level navigation headers as fallback on older
-WebView providers). Android source-specific and manual User-Agent values do not
+WebView providers). Android source-specific User-Agent values do not
 override this shared environment. When rotation is enabled, an Android device
 preset supplies the model and WebGL vendor/renderer, with selected hardware
 properties and reported screen dimensions. Individual
@@ -147,6 +147,6 @@ instead of cycling through profiles indefinitely.
 - Use the isolated debug package for destructive fixture and instrumentation
   tests. Do not reset the production package or its database for a test.
 
-Windows retains its existing native profile and custom User-Agent behavior.
+Windows retains its existing native profile behavior.
 Site data reset and environment rotation are reported as unavailable there;
 the general pause, retry, and skip policies remain available.

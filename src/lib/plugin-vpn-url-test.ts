@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import { usePluginVpnUrlTestStore } from "../store/plugin-vpn-url-test";
-import { useUserAgentStore } from "../store/user-agent";
 import { getDownloadRecoveryPolicy } from "../store/download-recovery";
 import { describeError } from "./errors";
 
@@ -60,7 +59,7 @@ function testPluginVpnProfileUrl(
     runId,
     profile,
     url,
-    userAgent: useUserAgentStore.getState().userAgent,
+    userAgent: "",
     rotateFingerprintOnVpnChange: getDownloadRecoveryPolicy().rotateFingerprintOnVpnChange,
   });
 }

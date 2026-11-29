@@ -97,7 +97,6 @@ const BACKUP_SETTING_KEYS = new Set([
   "browse-plugin-settings",
   DOWNLOAD_GOAL_SETTINGS_KEY,
   DOWNLOAD_RECOVERY_SETTINGS_KEY,
-  "http-user-agent",
   "norea-library-settings",
   "reader-settings",
 ]);

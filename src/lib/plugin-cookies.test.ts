@@ -11,9 +11,6 @@ vi.mock("./tauri-runtime", () => ({
   isAndroidRuntime: vi.fn(),
   isTauriRuntime: () => true,
 }));
-vi.mock("../store/user-agent", () => ({
-  getScraperUserAgent: () => "Norea/Test",
-}));
 
 import { androidScraperClearCookies } from "./android-scraper";
 import { clearPluginCookies } from "./plugin-cookies";
@@ -41,7 +38,7 @@ describe("clearPluginCookies", () => {
       queue: "pool:1",
       sourceId: "source-a",
       url: "https://example.com/",
-      userAgent: "Norea/Test",
+      userAgent: null,
     });
   });
 

@@ -5,7 +5,6 @@ import {
   androidScraperNavigate,
   androidScraperSetBounds,
 } from "../android-scraper";
-import { getScraperUserAgent } from "../../store/user-agent";
 import type { SiteBrowserBounds, SiteBrowserPlatformApi } from "./types";
 
 function rectBounds(node: HTMLDivElement | null): SiteBrowserBounds | null {
@@ -26,10 +25,10 @@ export const androidSiteBrowser: SiteBrowserPlatformApi = {
   currentUrl: async (sourceId) => androidScraperCurrentUrl(sourceId),
   setBounds: async (bounds, _url, sourceId) => {
     if (!sourceId) return;
-    androidScraperSetBounds(sourceId, bounds, getScraperUserAgent());
+    androidScraperSetBounds(sourceId, bounds, null);
   },
   navigate: async (sourceId, url, options) => {
-    await androidScraperNavigate(sourceId, url, getScraperUserAgent(), {
+    await androidScraperNavigate(sourceId, url, null, {
       signal: options?.signal,
       timeoutMs: options?.timeoutMs,
       forceNavigation: options?.forceNavigation,

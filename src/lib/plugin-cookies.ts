@@ -1,5 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import { getScraperUserAgent } from "../store/user-agent";
 import { androidScraperClearCookies } from "./android-scraper";
 import { isAndroidRuntime, isTauriRuntime } from "./tauri-runtime";
 import type { ScraperExecutorId } from "./tasks/scraper-queue";
@@ -19,6 +18,6 @@ export async function clearPluginCookies(
     queue: executor,
     sourceId,
     url,
-    userAgent: getScraperUserAgent(),
+    userAgent: null,
   });
 }
