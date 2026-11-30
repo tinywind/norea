@@ -618,7 +618,7 @@ pub struct SyncNovelFromSourceInputDto {
     pub expected_novel_id: Option<i64>,
     pub chapters: Vec<SyncSourceChapterItemDto>,
     #[serde(default)]
-    pub renumber: Option<JsonValue>,
+    pub renumber: Option<super::novel_merge::SourceChapterRenumberJournalDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3384,26 +3384,17 @@ pub async fn read_renumber_chapters_in_conn(
         .collect())
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ParsedRenumberJournalHeader {
-    operation_id: String,
-    phase: String,
-    work: RenumberWorkDto,
-    changes: Vec<SourceChapterNumberChangeDto>,
-    server_url: Option<String>,
-}
-
 pub async fn apply_source_chapter_number_changes_in_tx(
     root: Option<&Path>,
     conn: &mut SqliteConnection,
     ctx: &mut TxContext,
     novel_id: i64,
-    raw_journal: &JsonValue,
+    job: &super::novel_merge::SourceChapterRenumberJournalDto,
 ) -> Result<Vec<String>, String> {
-    let job: ParsedRenumberJournalHeader = serde_json::from_value(raw_journal.clone())
-        .map_err(|err| format!("Stored chapter number reconciliation is invalid: {err}"))?;
-    if job.work.id != novel_id || job.phase != "preparing" {
+    super::novel_merge::validate_source_chapter_renumber_journal(job, false)?;
+    if job.work.id != novel_id
+        || job.phase != super::novel_merge::SourceChapterRenumberPhaseDto::Preparing
+    {
         return Err("Chapter number reconciliation no longer matches this work.".to_string());
     }
     let current = read_renumber_chapters_in_conn(conn, novel_id).await?;
@@ -3548,23 +3539,18 @@ pub async fn apply_source_chapter_number_changes_in_tx(
 
     Ok(job
         .changes
-        .into_iter()
-        .map(|c| c.chapter_number)
+        .iter()
+        .map(|c| c.chapter_number.clone())
         .collect())
 }
 
 pub async fn commit_source_chapter_renumber_in_tx(
     conn: &mut SqliteConnection,
-    raw_journal: &JsonValue,
+    job: &super::novel_merge::SourceChapterRenumberJournalDto,
 ) -> Result<(), String> {
-    let job: ParsedRenumberJournalHeader = serde_json::from_value(raw_journal.clone())
-        .map_err(|err| format!("Stored chapter number reconciliation is invalid: {err}"))?;
-    let mut committed = raw_journal.clone();
-    if let Some(obj) = committed.as_object_mut() {
-        obj.insert("phase".to_string(), json!("committed"));
-    } else {
-        return Err("Stored chapter number reconciliation is invalid.".to_string());
-    }
+    super::novel_merge::validate_source_chapter_renumber_journal(job, false)?;
+    let mut committed = job.clone();
+    committed.phase = super::novel_merge::SourceChapterRenumberPhaseDto::Committed;
     let cache_key = format!("{SOURCE_CHAPTER_RENUMBER_PREFIX}{}", job.operation_id);
     let payload = serde_json::to_string(&committed)
         .map_err(|err| format!("db chapter: encode committed renumber journal: {err}"))?;
@@ -3578,7 +3564,7 @@ pub async fn commit_source_chapter_renumber_in_tx(
     .await
     .map_err(|err| format!("db chapter: save committed renumber journal: {err}"))?;
 
-    if let Some(server_url) = job.server_url {
+    if let Some(ref server_url) = job.server_url {
         let mappings: Vec<JsonValue> = job
             .changes
             .iter()

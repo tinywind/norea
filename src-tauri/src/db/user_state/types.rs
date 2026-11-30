@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 use sha2::{Digest, Sha256};
 
@@ -16,6 +16,44 @@ pub const USER_STATE_PRELINK_BASE_REVISION: i64 = -1;
 pub const STORED_CHAPTER_PREFIX: &str = "norea-stored:";
 const MAX_SAFE_INT_I64: i64 = 9_007_199_254_740_991;
 const MAX_SAFE_INT_F64: f64 = 9_007_199_254_740_991.0;
+
+fn deserialize_required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
+fn deserialize_optional_seed_true<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    match bool::deserialize(deserializer)? {
+        true => Ok(true),
+        false => Err(serde::de::Error::custom(protocol_err("invalid seed flag"))),
+    }
+}
+
+fn serialize_js_number<S>(value: &f64, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    if !value.is_finite() {
+        return Err(serde::ser::Error::custom(protocol_err(
+            "value is not portable JSON",
+        )));
+    }
+    if value.fract() == 0.0 && (-MAX_SAFE_INT_F64..=MAX_SAFE_INT_F64).contains(value) {
+        if *value == 0.0 {
+            serializer.serialize_i64(0)
+        } else {
+            serializer.serialize_i64(*value as i64)
+        }
+    } else {
+        serializer.serialize_f64(*value)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,16 +71,17 @@ pub struct UserStateBindingDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UserStateWorkReferenceDto {
     pub plugin_id: String,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub source_novel_id: Option<String>,
     pub novel_path: String,
     pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UserStateChapterReferenceDto {
     pub chapter_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,15 +91,184 @@ pub struct UserStateChapterReferenceDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PortableReaderAnchorDto {
     pub segment_index: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_ordinal: Option<i64>,
+    #[serde(serialize_with = "serialize_js_number")]
     pub offset: f64,
     pub segment_count: i64,
+    #[serde(serialize_with = "serialize_js_number")]
     pub progress: f64,
     pub saved_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum UserStateEntityDto {
+    Library {
+        work: UserStateWorkReferenceDto,
+    },
+    Resume {
+        work: UserStateWorkReferenceDto,
+    },
+    Composition {
+        work: UserStateWorkReferenceDto,
+    },
+    Category {
+        #[serde(rename = "categoryId")]
+        category_id: String,
+    },
+    Membership {
+        work: UserStateWorkReferenceDto,
+        #[serde(rename = "categoryId")]
+        category_id: String,
+    },
+    Reading {
+        work: UserStateWorkReferenceDto,
+        chapter: UserStateChapterReferenceDto,
+    },
+    Bookmark {
+        work: UserStateWorkReferenceDto,
+        chapter: UserStateChapterReferenceDto,
+    },
+}
+
+impl UserStateEntityDto {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Library { .. } => "library",
+            Self::Resume { .. } => "resume",
+            Self::Composition { .. } => "composition",
+            Self::Category { .. } => "category",
+            Self::Membership { .. } => "membership",
+            Self::Reading { .. } => "reading",
+            Self::Bookmark { .. } => "bookmark",
+        }
+    }
+
+    pub fn work(&self) -> Option<&UserStateWorkReferenceDto> {
+        match self {
+            Self::Library { work }
+            | Self::Resume { work }
+            | Self::Composition { work }
+            | Self::Membership { work, .. }
+            | Self::Reading { work, .. }
+            | Self::Bookmark { work, .. } => Some(work),
+            Self::Category { .. } => None,
+        }
+    }
+
+    pub fn work_mut(&mut self) -> Option<&mut UserStateWorkReferenceDto> {
+        match self {
+            Self::Library { work }
+            | Self::Resume { work }
+            | Self::Composition { work }
+            | Self::Membership { work, .. }
+            | Self::Reading { work, .. }
+            | Self::Bookmark { work, .. } => Some(work),
+            Self::Category { .. } => None,
+        }
+    }
+
+    pub fn category_id(&self) -> Option<&str> {
+        match self {
+            Self::Category { category_id } | Self::Membership { category_id, .. } => {
+                Some(category_id.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn category_id_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::Category { category_id } | Self::Membership { category_id, .. } => {
+                Some(category_id)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn chapter(&self) -> Option<&UserStateChapterReferenceDto> {
+        match self {
+            Self::Reading { chapter, .. } | Self::Bookmark { chapter, .. } => Some(chapter),
+            _ => None,
+        }
+    }
+
+    pub fn chapter_mut(&mut self) -> Option<&mut UserStateChapterReferenceDto> {
+        match self {
+            Self::Reading { chapter, .. } | Self::Bookmark { chapter, .. } => Some(chapter),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserStateLibraryValueDto {
+    pub in_library: bool,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub added_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserStateCategoryValueDto {
+    pub name: String,
+    pub sort: i64,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserStateMembershipValueDto {
+    pub included: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserStateReadingValueDto {
+    #[serde(serialize_with = "serialize_js_number")]
+    pub progress: f64,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub read_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserStateBookmarkValueDto {
+    pub bookmarked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserStateResumeValueDto {
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub chapter: Option<UserStateChapterReferenceDto>,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub anchor: Option<PortableReaderAnchorDto>,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub opened_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserStateCompositionValueDto {
+    pub composition: ChapterCompositionV1Dto,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UserStateValueDto {
+    Library(UserStateLibraryValueDto),
+    Category(UserStateCategoryValueDto),
+    Membership(UserStateMembershipValueDto),
+    Reading(UserStateReadingValueDto),
+    Bookmark(UserStateBookmarkValueDto),
+    Resume(UserStateResumeValueDto),
+    Composition(UserStateCompositionValueDto),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,35 +314,25 @@ pub struct UserStateLedgerStatusDto {
     pub paused_after_restore: bool,
 }
 
-pub fn is_local_user_state_entity(entity: &JsonValue, value: Option<&JsonValue>) -> bool {
+pub fn is_local_user_state_entity(
+    entity: &UserStateEntityDto,
+    value: Option<&UserStateValueDto>,
+) -> bool {
     // Library membership is device-local; adding or removing a work on one device must never
     // mutate another device's library shelf or download goals.
-    if entity.get("kind").and_then(JsonValue::as_str) == Some("library") {
+    if matches!(entity, UserStateEntityDto::Library { .. }) {
         return true;
     }
-    if entity
-        .get("work")
-        .and_then(|w| w.get("pluginId"))
-        .and_then(JsonValue::as_str)
-        == Some("local")
-    {
+    if entity.work().is_some_and(|w| w.plugin_id == "local") {
         return true;
     }
-    if entity.get("kind").and_then(JsonValue::as_str) == Some("composition") {
-        if let Some(entries) = value
-            .and_then(|v| v.get("composition"))
-            .and_then(|c| c.get("entries"))
-            .and_then(JsonValue::as_array)
-        {
-            if entries.iter().any(|entry| {
+    if matches!(entity, UserStateEntityDto::Composition { .. }) {
+        if let Some(UserStateValueDto::Composition(comp)) = value {
+            if comp.composition.entries.iter().any(|entry| {
                 entry
-                    .get("sources")
-                    .and_then(JsonValue::as_array)
-                    .is_some_and(|sources| {
-                        sources.iter().any(|src| {
-                            src.get("pluginId").and_then(JsonValue::as_str) == Some("local")
-                        })
-                    })
+                    .sources
+                    .iter()
+                    .any(|src| src.plugin_id == "local")
             }) {
                 return true;
             }
@@ -149,9 +347,9 @@ pub struct UserStateConflictDto {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category_name: Option<String>,
-    pub entity: JsonValue,
-    pub local: JsonValue,
-    pub shared: Option<JsonValue>,
+    pub entity: UserStateEntityDto,
+    pub local: UserStateValueDto,
+    pub shared: Option<UserStateRecordDto>,
     pub reason: String,
     pub version: String,
 }
@@ -162,7 +360,7 @@ pub struct UserStateDeferredDto {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category_name: Option<String>,
-    pub entity: JsonValue,
+    pub entity: UserStateEntityDto,
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -185,33 +383,26 @@ pub struct ParsedStoredChapterPath {
     pub sha256: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct ParsedUserStateOperation {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserStateOperationDto {
     pub operation_id: String,
-    pub entity: JsonValue,
+    pub entity: UserStateEntityDto,
     pub base_revision: i64,
-    pub value: JsonValue,
+    pub value: UserStateValueDto,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "deserialize_optional_seed_true"
+    )]
     pub seed: bool,
 }
 
-impl ParsedUserStateOperation {
-    pub fn to_json(&self) -> JsonValue {
-        let mut map = JsonMap::new();
-        map.insert("operationId".into(), JsonValue::String(self.operation_id.clone()));
-        map.insert("entity".into(), self.entity.clone());
-        map.insert("baseRevision".into(), JsonValue::Number(self.base_revision.into()));
-        map.insert("value".into(), self.value.clone());
-        if self.seed {
-            map.insert("seed".into(), JsonValue::Bool(true));
-        }
-        JsonValue::Object(map)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ParsedUserStateRecord {
-    pub entity: JsonValue,
-    pub value: JsonValue,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserStateRecordDto {
+    pub entity: UserStateEntityDto,
+    pub value: UserStateValueDto,
     pub revision: i64,
     pub operation_id: String,
     pub updated_at: i64,
@@ -219,93 +410,101 @@ pub struct ParsedUserStateRecord {
     pub device_name: String,
 }
 
-impl ParsedUserStateRecord {
-    pub fn to_json(&self) -> JsonValue {
-        json!({
-            "entity": self.entity,
-            "value": self.value,
-            "revision": self.revision,
-            "operationId": self.operation_id,
-            "updatedAt": self.updated_at,
-            "deviceId": self.device_id,
-            "deviceName": self.device_name,
-        })
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ParsedUserStateReadResponse {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserStateReadResponseDto {
+    pub version: i64,
     pub workspace_id: String,
     pub epoch: String,
     pub head_revision: i64,
     pub through: i64,
     pub next_cursor: i64,
     pub has_more: bool,
-    pub records: Vec<ParsedUserStateRecord>,
+    pub records: Vec<UserStateRecordDto>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ParsedUserStateRetentionResponse {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserStateRetentionResponseDto {
+    pub version: i64,
     pub workspace_id: String,
     pub epoch: String,
     pub head_revision: i64,
     pub compacted_through: i64,
     pub seed_allowed: bool,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub seed_cutoff_at: Option<i64>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ParsedUserStateSnapshotResponse {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserStateSnapshotResponseDto {
+    pub version: i64,
     pub workspace_id: String,
     pub epoch: String,
     pub head_revision: i64,
     pub snapshot_revision: i64,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub next_entity_key: Option<String>,
     pub has_more: bool,
     pub seed_allowed: bool,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub seed_cutoff_at: Option<i64>,
-    pub records: Vec<ParsedUserStateRecord>,
+    pub records: Vec<UserStateRecordDto>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CategoryAliasPair {
     pub from: String,
     pub to: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct ParsedUserStateMergeResult {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UserStateMergeStatusDto {
+    #[serde(rename = "applied")]
+    Applied,
+    #[serde(rename = "unchanged")]
+    Unchanged,
+    #[serde(rename = "seed-skipped")]
+    SeedSkipped,
+    #[serde(rename = "conflict")]
+    Conflict,
+    #[serde(rename = "aliased")]
+    Aliased,
+}
+
+impl UserStateMergeStatusDto {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::Unchanged => "unchanged",
+            Self::SeedSkipped => "seed-skipped",
+            Self::Conflict => "conflict",
+            Self::Aliased => "aliased",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserStateMergeResultDto {
     pub operation_id: String,
-    pub status: String,
-    pub current: Option<ParsedUserStateRecord>,
+    pub status: UserStateMergeStatusDto,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub current: Option<UserStateRecordDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category_alias: Option<CategoryAliasPair>,
 }
 
-impl ParsedUserStateMergeResult {
-    pub fn to_json(&self) -> JsonValue {
-        let mut map = JsonMap::new();
-        map.insert("operationId".into(), JsonValue::String(self.operation_id.clone()));
-        map.insert("status".into(), JsonValue::String(self.status.clone()));
-        map.insert(
-            "current".into(),
-            match &self.current {
-                Some(record) => record.to_json(),
-                None => JsonValue::Null,
-            },
-        );
-        if let Some(ref reason) = self.reason {
-            map.insert("reason".into(), JsonValue::String(reason.clone()));
-        }
-        if let Some(ref alias) = self.category_alias {
-            map.insert(
-                "categoryAlias".into(),
-                json!({ "from": alias.from, "to": alias.to }),
-            );
-        }
-        JsonValue::Object(map)
-    }
-}
+pub type ParsedUserStateOperation = UserStateOperationDto;
+pub type ParsedUserStateRecord = UserStateRecordDto;
+pub type ParsedUserStateReadResponse = UserStateReadResponseDto;
+pub type ParsedUserStateRetentionResponse = UserStateRetentionResponseDto;
+pub type ParsedUserStateSnapshotResponse = UserStateSnapshotResponseDto;
+pub type ParsedUserStateMergeResult = UserStateMergeResultDto;
 
 pub fn protocol_err(message: impl AsRef<str>) -> String {
     format!("User state: {}", message.as_ref())
@@ -486,11 +685,23 @@ pub fn canonical_user_state_json(value: &JsonValue) -> Result<String, String> {
     }
 }
 
+pub fn canonical_user_state_dto<T: Serialize>(value: &T) -> Result<String, String> {
+    let json_val =
+        serde_json::to_value(value).map_err(|_| protocol_err("value is not portable JSON"))?;
+    canonical_user_state_json(&json_val)
+}
+
 pub fn user_state_json_bytes(value: &JsonValue) -> Result<usize, String> {
     let normalized = normalize_js_numbers(value)?;
     let encoded = serde_json::to_string(&normalized)
         .map_err(|_| protocol_err("value is not portable JSON"))?;
     Ok(encoded.len())
+}
+
+pub fn user_state_dto_bytes<T: Serialize>(value: &T) -> Result<usize, String> {
+    let json_val =
+        serde_json::to_value(value).map_err(|_| protocol_err("value is not portable JSON"))?;
+    user_state_json_bytes(&json_val)
 }
 
 pub fn namespace_for(binding: &UserStateBindingDto) -> String {
@@ -525,54 +736,42 @@ pub fn user_state_work_key_parts(
     }
 }
 
-pub fn user_state_entity_key(entity: &JsonValue) -> Result<String, String> {
-    let kind = entity
-        .get("kind")
-        .and_then(JsonValue::as_str)
-        .ok_or_else(|| protocol_err("invalid entity"))?;
-    if kind == "category" {
-        let category_id = entity
-            .get("categoryId")
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| protocol_err("invalid category ID"))?;
-        return serde_json::to_string(&("category", category_id))
-            .map_err(|err| protocol_err(err.to_string()));
-    }
-    let work = entity
-        .get("work")
-        .and_then(JsonValue::as_object)
-        .ok_or_else(|| protocol_err("invalid work reference"))?;
-    let plugin_id = work
-        .get("pluginId")
-        .and_then(JsonValue::as_str)
-        .ok_or_else(|| protocol_err("invalid plugin ID"))?;
-    let novel_path = work
-        .get("novelPath")
-        .and_then(JsonValue::as_str)
-        .ok_or_else(|| protocol_err("invalid source work path"))?;
-    let source_novel_id = work.get("sourceNovelId").and_then(JsonValue::as_str);
-    let work_key = user_state_work_key_parts(plugin_id, source_novel_id, novel_path);
-    match kind {
-        "membership" => {
-            let category_id = entity
-                .get("categoryId")
-                .and_then(JsonValue::as_str)
-                .ok_or_else(|| protocol_err("invalid category ID"))?;
-            serde_json::to_string(&("membership", work_key, category_id))
+pub fn user_state_entity_key(entity: &UserStateEntityDto) -> Result<String, String> {
+    match entity {
+        UserStateEntityDto::Category { category_id } => {
+            serde_json::to_string(&("category", category_id.as_str()))
                 .map_err(|err| protocol_err(err.to_string()))
         }
-        "reading" | "bookmark" => {
-            let chapter_path = entity
-                .get("chapter")
-                .and_then(|c| c.get("chapterPath"))
-                .and_then(JsonValue::as_str)
-                .ok_or_else(|| protocol_err("invalid source chapter path"))?;
-            serde_json::to_string(&(kind, work_key, chapter_path))
+        UserStateEntityDto::Membership { work, category_id } => {
+            let work_key = user_state_work_key(work);
+            serde_json::to_string(&("membership", work_key, category_id.as_str()))
                 .map_err(|err| protocol_err(err.to_string()))
         }
-        "library" | "resume" | "composition" => serde_json::to_string(&(kind, work_key))
-            .map_err(|err| protocol_err(err.to_string())),
-        _ => Err(protocol_err("unknown entity kind")),
+        UserStateEntityDto::Reading { work, chapter } => {
+            let work_key = user_state_work_key(work);
+            serde_json::to_string(&("reading", work_key, chapter.chapter_path.as_str()))
+                .map_err(|err| protocol_err(err.to_string()))
+        }
+        UserStateEntityDto::Bookmark { work, chapter } => {
+            let work_key = user_state_work_key(work);
+            serde_json::to_string(&("bookmark", work_key, chapter.chapter_path.as_str()))
+                .map_err(|err| protocol_err(err.to_string()))
+        }
+        UserStateEntityDto::Library { work } => {
+            let work_key = user_state_work_key(work);
+            serde_json::to_string(&("library", work_key))
+                .map_err(|err| protocol_err(err.to_string()))
+        }
+        UserStateEntityDto::Resume { work } => {
+            let work_key = user_state_work_key(work);
+            serde_json::to_string(&("resume", work_key))
+                .map_err(|err| protocol_err(err.to_string()))
+        }
+        UserStateEntityDto::Composition { work } => {
+            let work_key = user_state_work_key(work);
+            serde_json::to_string(&("composition", work_key))
+                .map_err(|err| protocol_err(err.to_string()))
+        }
     }
 }
 
@@ -897,30 +1096,251 @@ pub fn parse_portable_reader_anchor(value: &JsonValue) -> Result<PortableReaderA
     })
 }
 
-fn number_value_js(value: f64) -> Result<JsonValue, String> {
-    if value.fract() == 0.0 && (-MAX_SAFE_INT_F64..=MAX_SAFE_INT_F64).contains(&value) {
-        Ok(JsonValue::Number((value as i64).into()))
-    } else {
-        serde_json::Number::from_f64(value)
-            .map(JsonValue::Number)
-            .ok_or_else(|| protocol_err("value is not portable JSON"))
+fn validate_text_str(
+    s: &str,
+    label: &str,
+    maximum: usize,
+    allow_empty: bool,
+    identity: bool,
+) -> Result<(), String> {
+    let utf16_len = s.encode_utf16().count();
+    if utf16_len > maximum
+        || (!allow_empty && s.trim().is_empty())
+        || (identity
+            && s.chars()
+                .any(|c| (c as u32) <= 0x1f || (c as u32) == 0x7f))
+        || (!identity && s.contains('\0'))
+    {
+        return Err(protocol_err(format!("invalid {label}")));
     }
+    Ok(())
 }
 
-pub fn anchor_to_json(anchor: &PortableReaderAnchorDto) -> Result<JsonValue, String> {
-    let mut map = JsonMap::new();
-    map.insert("segmentIndex".into(), JsonValue::Number(anchor.segment_index.into()));
-    map.insert("segmentCount".into(), JsonValue::Number(anchor.segment_count.into()));
+fn validate_identifier_str(s: &str, label: &str) -> Result<(), String> {
+    validate_text_str(s, label, 128, false, true)?;
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    {
+        return Err(protocol_err(format!("invalid {label}")));
+    }
+    Ok(())
+}
+
+fn validate_safe_int(parsed: i64, label: &str, minimum: i64) -> Result<(), String> {
+    if !(-MAX_SAFE_INT_I64..=MAX_SAFE_INT_I64).contains(&parsed) || parsed < minimum {
+        return Err(protocol_err(format!("invalid {label}")));
+    }
+    Ok(())
+}
+
+fn validate_number_range_f64(f: f64, label: &str, minimum: f64, maximum: f64) -> Result<(), String> {
+    if !f.is_finite() || f < minimum || f > maximum {
+        return Err(protocol_err(format!("invalid {label}")));
+    }
+    Ok(())
+}
+
+pub fn validate_work_reference(work: &UserStateWorkReferenceDto) -> Result<(), String> {
+    validate_text_str(&work.plugin_id, "plugin ID", 160, false, true)?;
+    if let Some(ref source_novel_id) = work.source_novel_id {
+        validate_text_str(source_novel_id, "source work ID", 1024, false, true)?;
+    }
+    validate_text_str(&work.novel_path, "source work path", 8192, false, true)?;
+    validate_text_str(&work.name, "work name", 4096, true, false)?;
+    Ok(())
+}
+
+pub fn validate_chapter_reference(chapter: &UserStateChapterReferenceDto) -> Result<(), String> {
+    validate_text_str(&chapter.chapter_path, "source chapter path", 8192, false, true)?;
+    if let Some(ref composition_entry_id) = chapter.composition_entry_id {
+        validate_identifier_str(composition_entry_id, "composition entry ID")?;
+    }
+    if let Some(ref name) = chapter.name {
+        validate_text_str(name, "chapter name", 4096, true, false)?;
+    }
+    Ok(())
+}
+
+pub fn validate_portable_reader_anchor(anchor: &PortableReaderAnchorDto) -> Result<(), String> {
+    validate_safe_int(anchor.segment_count, "reader segment count", 1)?;
+    validate_safe_int(anchor.segment_index, "reader segment index", 0)?;
+    if anchor.segment_count > 1_000_000 || anchor.segment_index >= anchor.segment_count {
+        return Err(protocol_err("reader anchor is outside its document"));
+    }
     if let Some(ordinal) = anchor.media_ordinal {
-        map.insert("mediaOrdinal".into(), JsonValue::Number(ordinal.into()));
+        validate_safe_int(ordinal, "reader media ordinal", 0)?;
+        if ordinal > 1_000_000 {
+            return Err(protocol_err("reader media ordinal exceeds the limit"));
+        }
     }
-    map.insert("offset".into(), number_value_js(anchor.offset)?);
-    map.insert("progress".into(), number_value_js(anchor.progress)?);
-    map.insert("savedAt".into(), JsonValue::Number(anchor.saved_at.into()));
-    Ok(JsonValue::Object(map))
+    validate_number_range_f64(anchor.offset, "reader offset fraction", 0.0, 1.0)?;
+    validate_number_range_f64(anchor.progress, "reader progress", 0.0, 100.0)?;
+    validate_safe_int(anchor.saved_at, "reader anchor time", 0)?;
+    Ok(())
 }
 
-pub fn parse_user_state_entity(value: &JsonValue) -> Result<JsonValue, String> {
+pub fn validate_user_state_entity(entity: &UserStateEntityDto) -> Result<(), String> {
+    match entity {
+        UserStateEntityDto::Category { category_id } => {
+            validate_identifier_str(category_id, "category ID")
+        }
+        UserStateEntityDto::Membership { work, category_id } => {
+            validate_work_reference(work)?;
+            validate_identifier_str(category_id, "category ID")
+        }
+        UserStateEntityDto::Reading { work, chapter }
+        | UserStateEntityDto::Bookmark { work, chapter } => {
+            validate_work_reference(work)?;
+            validate_chapter_reference(chapter)
+        }
+        UserStateEntityDto::Library { work }
+        | UserStateEntityDto::Resume { work }
+        | UserStateEntityDto::Composition { work } => validate_work_reference(work),
+    }
+}
+
+pub fn validate_user_state_value(kind: &str, value: &UserStateValueDto) -> Result<(), String> {
+    match (kind, value) {
+        ("library", UserStateValueDto::Library(v)) => {
+            if let Some(added_at) = v.added_at {
+                validate_safe_int(added_at, "library added time", 0)?;
+            }
+            Ok(())
+        }
+        ("category", UserStateValueDto::Category(v)) => {
+            validate_text_str(&v.name, "category name", 512, false, false)?;
+            validate_safe_int(v.sort, "category order", -MAX_SAFE_INT_I64)?;
+            Ok(())
+        }
+        ("membership", UserStateValueDto::Membership(_)) => Ok(()),
+        ("reading", UserStateValueDto::Reading(v)) => {
+            validate_number_range_f64(v.progress, "reading progress", 0.0, 100.0)?;
+            if let Some(read_at) = v.read_at {
+                validate_safe_int(read_at, "read time", 0)?;
+            }
+            Ok(())
+        }
+        ("bookmark", UserStateValueDto::Bookmark(_)) => Ok(()),
+        ("resume", UserStateValueDto::Resume(v)) => {
+            if let Some(ref chapter) = v.chapter {
+                validate_chapter_reference(chapter)?;
+            }
+            if let Some(ref anchor) = v.anchor {
+                validate_portable_reader_anchor(anchor)?;
+            }
+            if v.chapter.is_none() && v.anchor.is_some() {
+                return Err(protocol_err("an empty resume cannot contain an anchor"));
+            }
+            if let Some(opened_at) = v.opened_at {
+                validate_safe_int(opened_at, "resume opened time", 0)?;
+            }
+            Ok(())
+        }
+        ("composition", UserStateValueDto::Composition(v)) => {
+            let comp_json = serde_json::to_value(&v.composition)
+                .map_err(|_| protocol_err("invalid composition value"))?;
+            let _ = parse_chapter_composition(&comp_json)?;
+            Ok(())
+        }
+        _ => Err(protocol_err("invalid value")),
+    }
+}
+
+pub fn validate_user_state_operation(op: &UserStateOperationDto) -> Result<(), String> {
+    validate_identifier_str(&op.operation_id, "operation ID")?;
+    validate_user_state_entity(&op.entity)?;
+    validate_safe_int(op.base_revision, "base revision", 0)?;
+    if op.seed && op.base_revision != 0 {
+        return Err(protocol_err("a seed must have no prior revision"));
+    }
+    validate_user_state_value(op.entity.kind(), &op.value)?;
+    Ok(())
+}
+
+pub fn validate_user_state_record(record: &UserStateRecordDto) -> Result<(), String> {
+    validate_user_state_entity(&record.entity)?;
+    validate_user_state_value(record.entity.kind(), &record.value)?;
+    validate_safe_int(record.revision, "record revision", 1)?;
+    validate_identifier_str(&record.operation_id, "operation ID")?;
+    validate_safe_int(record.updated_at, "server update time", 0)?;
+    validate_text_str(&record.device_id, "author device ID", 256, false, true)?;
+    validate_text_str(&record.device_name, "author device name", 256, true, false)?;
+    Ok(())
+}
+
+pub fn validate_user_state_read_response(page: &UserStateReadResponseDto) -> Result<(), String> {
+    if page.version != USER_STATE_VERSION {
+        return Err(protocol_err("unsupported protocol version"));
+    }
+    validate_identifier_str(&page.workspace_id, "workspace ID")?;
+    validate_identifier_str(&page.epoch, "workspace epoch")?;
+    validate_safe_int(page.head_revision, "head revision", 0)?;
+    validate_safe_int(page.through, "read boundary", 0)?;
+    validate_safe_int(page.next_cursor, "next cursor", 0)?;
+    if page.through > page.head_revision
+        || page.next_cursor > page.through
+        || (!page.has_more && page.next_cursor != page.through)
+    {
+        return Err(protocol_err("inconsistent read cursors"));
+    }
+    for record in &page.records {
+        validate_user_state_record(record)?;
+    }
+    if page.has_more && (page.records.is_empty() || page.next_cursor >= page.through) {
+        return Err(protocol_err("a continuing page must make progress"));
+    }
+    for (idx, record) in page.records.iter().enumerate() {
+        if record.revision > page.next_cursor
+            || (idx > 0 && record.revision <= page.records[idx - 1].revision)
+        {
+            return Err(protocol_err("records are not in revision order"));
+        }
+    }
+    if page.has_more && page.records.last().map(|r| r.revision) != Some(page.next_cursor) {
+        return Err(protocol_err("continuing page does not end at its cursor"));
+    }
+    Ok(())
+}
+
+pub fn validate_user_state_merge_result(result: &UserStateMergeResultDto) -> Result<(), String> {
+    validate_identifier_str(&result.operation_id, "operation ID")?;
+    if let Some(ref record) = result.current {
+        validate_user_state_record(record)?;
+    }
+    if !matches!(
+        result.status,
+        UserStateMergeStatusDto::Conflict | UserStateMergeStatusDto::SeedSkipped
+    ) && result.current.is_none()
+    {
+        return Err(protocol_err("an acknowledged change must include its record"));
+    }
+    if let Some(ref alias) = result.category_alias {
+        validate_identifier_str(&alias.from, "alias source")?;
+        validate_identifier_str(&alias.to, "alias target")?;
+        if alias.from == alias.to {
+            return Err(protocol_err("invalid category alias target"));
+        }
+        if let Some(ref record) = result.current {
+            if !matches!(record.entity.kind(), "category" | "membership")
+                || record.entity.category_id() != Some(alias.to.as_str())
+            {
+                return Err(protocol_err("invalid category alias target"));
+            }
+        }
+    }
+    if result.status == UserStateMergeStatusDto::Aliased && result.category_alias.is_none() {
+        return Err(protocol_err(
+            "an aliased result must identify the shared category",
+        ));
+    }
+    if let Some(ref reason) = result.reason {
+        validate_text_str(reason, "conflict reason", 256, false, true)?;
+    }
+    Ok(())
+}
+
+pub fn parse_user_state_entity(value: &JsonValue) -> Result<UserStateEntityDto, String> {
     let Some(obj) = value.as_object() else {
         return Err(protocol_err("invalid entity"));
     };
@@ -931,7 +1351,7 @@ pub fn parse_user_state_entity(value: &JsonValue) -> Result<JsonValue, String> {
         "category" => {
             let row = expect_object_keys(value, &["kind", "categoryId"], "category entity")?;
             let category_id = parse_identifier(row.get("categoryId"), "category ID")?;
-            Ok(json!({ "kind": "category", "categoryId": category_id }))
+            Ok(UserStateEntityDto::Category { category_id })
         }
         "membership" => {
             let row =
@@ -941,13 +1361,9 @@ pub fn parse_user_state_entity(value: &JsonValue) -> Result<JsonValue, String> {
                     .ok_or_else(|| protocol_err("invalid work reference"))?,
             )?;
             let category_id = parse_identifier(row.get("categoryId"), "category ID")?;
-            Ok(json!({
-                "kind": "membership",
-                "work": serde_json::to_value(work).unwrap(),
-                "categoryId": category_id,
-            }))
+            Ok(UserStateEntityDto::Membership { work, category_id })
         }
-        "reading" | "bookmark" => {
+        "reading" => {
             let row = expect_object_keys(value, &["kind", "work", "chapter"], "chapter entity")?;
             let work = parse_work_reference(
                 row.get("work")
@@ -957,34 +1373,58 @@ pub fn parse_user_state_entity(value: &JsonValue) -> Result<JsonValue, String> {
                 row.get("chapter")
                     .ok_or_else(|| protocol_err("invalid chapter reference"))?,
             )?;
-            Ok(json!({
-                "kind": kind,
-                "work": serde_json::to_value(work).unwrap(),
-                "chapter": serde_json::to_value(chapter).unwrap(),
-            }))
+            Ok(UserStateEntityDto::Reading { work, chapter })
         }
-        "library" | "resume" | "composition" => {
+        "bookmark" => {
+            let row = expect_object_keys(value, &["kind", "work", "chapter"], "chapter entity")?;
+            let work = parse_work_reference(
+                row.get("work")
+                    .ok_or_else(|| protocol_err("invalid work reference"))?,
+            )?;
+            let chapter = parse_chapter_reference(
+                row.get("chapter")
+                    .ok_or_else(|| protocol_err("invalid chapter reference"))?,
+            )?;
+            Ok(UserStateEntityDto::Bookmark { work, chapter })
+        }
+        "library" => {
             let row = expect_object_keys(value, &["kind", "work"], "work entity")?;
             let work = parse_work_reference(
                 row.get("work")
                     .ok_or_else(|| protocol_err("invalid work reference"))?,
             )?;
-            Ok(json!({
-                "kind": kind,
-                "work": serde_json::to_value(work).unwrap(),
-            }))
+            Ok(UserStateEntityDto::Library { work })
+        }
+        "resume" => {
+            let row = expect_object_keys(value, &["kind", "work"], "work entity")?;
+            let work = parse_work_reference(
+                row.get("work")
+                    .ok_or_else(|| protocol_err("invalid work reference"))?,
+            )?;
+            Ok(UserStateEntityDto::Resume { work })
+        }
+        "composition" => {
+            let row = expect_object_keys(value, &["kind", "work"], "work entity")?;
+            let work = parse_work_reference(
+                row.get("work")
+                    .ok_or_else(|| protocol_err("invalid work reference"))?,
+            )?;
+            Ok(UserStateEntityDto::Composition { work })
         }
         _ => Err(protocol_err("unknown entity kind")),
     }
 }
 
-pub fn parse_user_state_value(kind: &str, value: &JsonValue) -> Result<JsonValue, String> {
+pub fn parse_user_state_value(kind: &str, value: &JsonValue) -> Result<UserStateValueDto, String> {
     match kind {
         "library" => {
             let row = expect_object_keys(value, &["inLibrary", "addedAt"], "library value")?;
             let in_library = parse_bool(row.get("inLibrary"), "library membership")?;
             let added_at = parse_nullable_time(row.get("addedAt"), "library added time")?;
-            Ok(json!({ "inLibrary": in_library, "addedAt": added_at }))
+            Ok(UserStateValueDto::Library(UserStateLibraryValueDto {
+                in_library,
+                added_at,
+            }))
         }
         "category" => {
             let row = expect_object_keys(value, &["name", "sort", "deleted"], "category value")?;
@@ -995,27 +1435,35 @@ pub fn parse_user_state_value(kind: &str, value: &JsonValue) -> Result<JsonValue
                 -MAX_SAFE_INT_I64,
             )?;
             let deleted = parse_bool(row.get("deleted"), "category deletion")?;
-            Ok(json!({ "name": name, "sort": sort, "deleted": deleted }))
+            Ok(UserStateValueDto::Category(UserStateCategoryValueDto {
+                name,
+                sort,
+                deleted,
+            }))
         }
         "membership" => {
             let row = expect_object_keys(value, &["included"], "membership value")?;
             let included = parse_bool(row.get("included"), "category membership")?;
-            Ok(json!({ "included": included }))
+            Ok(UserStateValueDto::Membership(
+                UserStateMembershipValueDto { included },
+            ))
         }
         "reading" => {
             let row = expect_object_keys(value, &["progress", "readAt"], "reading value")?;
             let progress =
                 parse_number_range(row.get("progress"), "reading progress", 0.0, 100.0)?;
             let read_at = parse_nullable_time(row.get("readAt"), "read time")?;
-            Ok(json!({
-                "progress": number_value_js(progress)?,
-                "readAt": read_at,
+            Ok(UserStateValueDto::Reading(UserStateReadingValueDto {
+                progress,
+                read_at,
             }))
         }
         "bookmark" => {
             let row = expect_object_keys(value, &["bookmarked"], "bookmark value")?;
             let bookmarked = parse_bool(row.get("bookmarked"), "bookmark flag")?;
-            Ok(json!({ "bookmarked": bookmarked }))
+            Ok(UserStateValueDto::Bookmark(UserStateBookmarkValueDto {
+                bookmarked,
+            }))
         }
         "resume" => {
             let row =
@@ -1034,13 +1482,10 @@ pub fn parse_user_state_value(kind: &str, value: &JsonValue) -> Result<JsonValue
                 return Err(protocol_err("an empty resume cannot contain an anchor"));
             }
             let opened_at = parse_nullable_time(row.get("openedAt"), "resume opened time")?;
-            Ok(json!({
-                "chapter": chapter,
-                "anchor": match anchor {
-                    Some(ref a) => anchor_to_json(a)?,
-                    None => JsonValue::Null,
-                },
-                "openedAt": opened_at,
+            Ok(UserStateValueDto::Resume(UserStateResumeValueDto {
+                chapter,
+                anchor,
+                opened_at,
             }))
         }
         "composition" => {
@@ -1048,14 +1493,16 @@ pub fn parse_user_state_value(kind: &str, value: &JsonValue) -> Result<JsonValue
             let raw_comp = row
                 .get("composition")
                 .ok_or_else(|| protocol_err("invalid composition value"))?;
-            let comp = parse_chapter_composition(raw_comp)?;
-            Ok(json!({ "composition": serde_json::to_value(comp).unwrap() }))
+            let composition = parse_chapter_composition(raw_comp)?;
+            Ok(UserStateValueDto::Composition(
+                UserStateCompositionValueDto { composition },
+            ))
         }
         _ => Err(protocol_err("unknown entity kind")),
     }
 }
 
-pub fn parse_user_state_operation(value: &JsonValue) -> Result<ParsedUserStateOperation, String> {
+pub fn parse_user_state_operation(value: &JsonValue) -> Result<UserStateOperationDto, String> {
     let row = expect_object_keys(
         value,
         &["operationId", "entity", "baseRevision", "value", "seed"],
@@ -1065,7 +1512,7 @@ pub fn parse_user_state_operation(value: &JsonValue) -> Result<ParsedUserStateOp
         row.get("entity")
             .ok_or_else(|| protocol_err("invalid entity"))?,
     )?;
-    let kind = entity["kind"].as_str().unwrap();
+    let kind = entity.kind();
     let seed = match row.get("seed") {
         None => false,
         Some(JsonValue::Bool(true)) => true,
@@ -1080,7 +1527,7 @@ pub fn parse_user_state_operation(value: &JsonValue) -> Result<ParsedUserStateOp
         row.get("value")
             .ok_or_else(|| protocol_err("invalid value"))?,
     )?;
-    Ok(ParsedUserStateOperation {
+    Ok(UserStateOperationDto {
         operation_id: parse_identifier(row.get("operationId"), "operation ID")?,
         entity,
         base_revision,
@@ -1089,7 +1536,7 @@ pub fn parse_user_state_operation(value: &JsonValue) -> Result<ParsedUserStateOp
     })
 }
 
-pub fn parse_user_state_record(value: &JsonValue) -> Result<ParsedUserStateRecord, String> {
+pub fn parse_user_state_record(value: &JsonValue) -> Result<UserStateRecordDto, String> {
     let row = expect_object_keys(
         value,
         &[
@@ -1107,13 +1554,13 @@ pub fn parse_user_state_record(value: &JsonValue) -> Result<ParsedUserStateRecor
         row.get("entity")
             .ok_or_else(|| protocol_err("invalid entity"))?,
     )?;
-    let kind = entity["kind"].as_str().unwrap();
+    let kind = entity.kind();
     let val = parse_user_state_value(
         kind,
         row.get("value")
             .ok_or_else(|| protocol_err("invalid value"))?,
     )?;
-    Ok(ParsedUserStateRecord {
+    Ok(UserStateRecordDto {
         entity,
         value: val,
         revision: parse_safe_integer(row.get("revision"), "record revision", 1)?,
@@ -1132,7 +1579,7 @@ pub fn parse_user_state_record(value: &JsonValue) -> Result<ParsedUserStateRecor
 
 pub fn parse_user_state_read_response(
     value: &JsonValue,
-) -> Result<ParsedUserStateReadResponse, String> {
+) -> Result<UserStateReadResponseDto, String> {
     let row = expect_object_keys(
         value,
         &[
@@ -1157,9 +1604,6 @@ pub fn parse_user_state_read_response(
     let through = parse_safe_integer(row.get("through"), "read boundary", 0)?;
     let next_cursor = parse_safe_integer(row.get("nextCursor"), "next cursor", 0)?;
     let has_more = parse_bool(row.get("hasMore"), "has more flag")?;
-    if through > head_revision || next_cursor > through || (!has_more && next_cursor != through) {
-        return Err(protocol_err("inconsistent read cursors"));
-    }
     let Some(raw_records) = row.get("records").and_then(JsonValue::as_array) else {
         return Err(protocol_err("invalid record page"));
     };
@@ -1167,19 +1611,8 @@ pub fn parse_user_state_read_response(
     for raw in raw_records {
         records.push(parse_user_state_record(raw)?);
     }
-    if has_more && (records.is_empty() || next_cursor >= through) {
-        return Err(protocol_err("a continuing page must make progress"));
-    }
-    for (idx, record) in records.iter().enumerate() {
-        if record.revision > next_cursor || (idx > 0 && record.revision <= records[idx - 1].revision)
-        {
-            return Err(protocol_err("records are not in revision order"));
-        }
-    }
-    if has_more && records.last().map(|r| r.revision) != Some(next_cursor) {
-        return Err(protocol_err("continuing page does not end at its cursor"));
-    }
-    Ok(ParsedUserStateReadResponse {
+    let page = UserStateReadResponseDto {
+        version,
         workspace_id,
         epoch,
         head_revision,
@@ -1187,75 +1620,59 @@ pub fn parse_user_state_read_response(
         next_cursor,
         has_more,
         records,
-    })
+    };
+    validate_user_state_read_response(&page)?;
+    Ok(page)
 }
 
 pub fn parse_user_state_merge_result(
     value: &JsonValue,
-) -> Result<ParsedUserStateMergeResult, String> {
+) -> Result<UserStateMergeResultDto, String> {
     let row = expect_object_keys(
         value,
         &["operationId", "status", "current", "reason", "categoryAlias"],
         "merge result",
     )?;
-    let Some(status) = row.get("status").and_then(JsonValue::as_str) else {
-        return Err(protocol_err("invalid merge result status"));
+    let status = match row.get("status").and_then(JsonValue::as_str) {
+        Some("applied") => UserStateMergeStatusDto::Applied,
+        Some("unchanged") => UserStateMergeStatusDto::Unchanged,
+        Some("seed-skipped") => UserStateMergeStatusDto::SeedSkipped,
+        Some("conflict") => UserStateMergeStatusDto::Conflict,
+        Some("aliased") => UserStateMergeStatusDto::Aliased,
+        _ => return Err(protocol_err("invalid merge result status")),
     };
-    if !matches!(
-        status,
-        "applied" | "unchanged" | "seed-skipped" | "conflict" | "aliased"
-    ) {
-        return Err(protocol_err("invalid merge result status"));
-    }
     let current = match row.get("current") {
         Some(JsonValue::Null) => None,
         Some(raw) => Some(parse_user_state_record(raw)?),
         None => return Err(protocol_err("invalid record")),
     };
-    if status != "conflict" && status != "seed-skipped" && current.is_none() {
-        return Err(protocol_err("an acknowledged change must include its record"));
-    }
     let category_alias = match row.get("categoryAlias") {
         None => None,
         Some(raw_alias) => {
             let alias_obj = expect_object_keys(raw_alias, &["from", "to"], "category alias")?;
             let from = parse_identifier(alias_obj.get("from"), "alias source")?;
             let to = parse_identifier(alias_obj.get("to"), "alias target")?;
-            if from == to {
-                return Err(protocol_err("invalid category alias target"));
-            }
-            if let Some(ref record) = current {
-                let kind = record.entity["kind"].as_str().unwrap_or("");
-                let record_cat_id = record.entity.get("categoryId").and_then(JsonValue::as_str);
-                if !matches!(kind, "category" | "membership") || record_cat_id != Some(to.as_str())
-                {
-                    return Err(protocol_err("invalid category alias target"));
-                }
-            }
             Some(CategoryAliasPair { from, to })
         }
     };
-    if status == "aliased" && category_alias.is_none() {
-        return Err(protocol_err(
-            "an aliased result must identify the shared category",
-        ));
-    }
     let reason = match row.get("reason") {
         None => None,
         some => Some(parse_text_value(some, "conflict reason", 256, false, true)?),
     };
-    Ok(ParsedUserStateMergeResult {
+    let result = UserStateMergeResultDto {
         operation_id: parse_identifier(row.get("operationId"), "operation ID")?,
-        status: status.to_string(),
+        status,
         current,
         reason,
         category_alias,
-    })
+    };
+    validate_user_state_merge_result(&result)?;
+    Ok(result)
 }
 
 pub fn parse_user_state_retention_response(
     value: &JsonValue,
-) -> Result<ParsedUserStateRetentionResponse, String> {
+) -> Result<UserStateRetentionResponseDto, String> {
     let row = expect_object_keys(
         value,
         &[
@@ -1282,7 +1699,8 @@ pub fn parse_user_state_retention_response(
     }
     let seed_allowed = parse_bool(row.get("seedAllowed"), "seed allowed flag")?;
     let seed_cutoff_at = parse_nullable_time(row.get("seedCutoffAt"), "seed cutoff time")?;
-    Ok(ParsedUserStateRetentionResponse {
+    Ok(UserStateRetentionResponseDto {
+        version,
         workspace_id,
         epoch,
         head_revision,
@@ -1294,7 +1712,7 @@ pub fn parse_user_state_retention_response(
 
 pub fn parse_user_state_snapshot_response(
     value: &JsonValue,
-) -> Result<ParsedUserStateSnapshotResponse, String> {
+) -> Result<UserStateSnapshotResponseDto, String> {
     let row = expect_object_keys(
         value,
         &[
@@ -1366,7 +1784,8 @@ pub fn parse_user_state_snapshot_response(
     if has_more && records.is_empty() {
         return Err(protocol_err("a continuing snapshot page must make progress"));
     }
-    Ok(ParsedUserStateSnapshotResponse {
+    Ok(UserStateSnapshotResponseDto {
+        version,
         workspace_id,
         epoch,
         head_revision,
@@ -1380,23 +1799,17 @@ pub fn parse_user_state_snapshot_response(
 }
 
 pub fn merge_user_state_resume(
-    left: &JsonValue,
-    right: &JsonValue,
-) -> Result<JsonValue, String> {
-    if left.get("chapter").is_none_or(JsonValue::is_null) {
+    left: &UserStateResumeValueDto,
+    right: &UserStateResumeValueDto,
+) -> Result<UserStateResumeValueDto, String> {
+    if left.chapter.is_none() {
         return Ok(right.clone());
     }
-    if right.get("chapter").is_none_or(JsonValue::is_null) {
+    if right.chapter.is_none() {
         return Ok(left.clone());
     }
-    let left_time = left
-        .get("openedAt")
-        .and_then(JsonValue::as_i64)
-        .unwrap_or(-1);
-    let right_time = right
-        .get("openedAt")
-        .and_then(JsonValue::as_i64)
-        .unwrap_or(-1);
+    let left_time = left.opened_at.unwrap_or(-1);
+    let right_time = right.opened_at.unwrap_or(-1);
     if left_time != right_time {
         return Ok(if left_time > right_time {
             left.clone()
@@ -1404,16 +1817,8 @@ pub fn merge_user_state_resume(
             right.clone()
         });
     }
-    let left_anchor = left
-        .get("anchor")
-        .and_then(|a| a.get("savedAt"))
-        .and_then(JsonValue::as_i64)
-        .unwrap_or(-1);
-    let right_anchor = right
-        .get("anchor")
-        .and_then(|a| a.get("savedAt"))
-        .and_then(JsonValue::as_i64)
-        .unwrap_or(-1);
+    let left_anchor = left.anchor.as_ref().map_or(-1, |a| a.saved_at);
+    let right_anchor = right.anchor.as_ref().map_or(-1, |a| a.saved_at);
     if left_anchor != right_anchor {
         return Ok(if left_anchor > right_anchor {
             left.clone()
@@ -1422,7 +1827,7 @@ pub fn merge_user_state_resume(
         });
     }
     Ok(
-        if canonical_user_state_json(left)? <= canonical_user_state_json(right)? {
+        if canonical_user_state_dto(left)? <= canonical_user_state_dto(right)? {
             left.clone()
         } else {
             right.clone()

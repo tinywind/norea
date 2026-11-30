@@ -3,7 +3,10 @@ import type { PendingNovelMigration, WorkMigrationSnapshot } from "./novel-migra
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), read: vi.fn(), write: vi.fn(), request: vi.fn(), deleted: vi.fn(), incoming: vi.fn() }));
 vi.mock("../../db/queries/content-sync", () => ({
-  listNovelMigrations: mocks.list, readContentSyncCache: mocks.read, writeContentSyncCache: mocks.write, saveNovelMigration: vi.fn(),
+  listNovelMigrations: mocks.list,
+  readCompletedMigrationReconciliationCache: mocks.read,
+  writeCompletedMigrationReconciliationCache: mocks.write,
+  saveNovelMigration: vi.fn(),
 }));
 vi.mock("./migration-feed-state", () => ({ listIncomingMigrationSummaries: mocks.incoming }));
 vi.mock("./client", async original => ({ ...await original<typeof import("./client")>(), contentServerRequest: mocks.request }));
@@ -53,8 +56,13 @@ beforeEach(() => {
   };
   mocks.incoming.mockResolvedValue([]);
   mocks.list.mockImplementation(async () => [structuredClone(job)]);
-  mocks.read.mockImplementation(async key => cache.get(key) ?? null);
-  mocks.write.mockImplementation(async (key, value) => { cache.set(key, value); });
+  mocks.read.mockImplementation(async (server: string, opId: string) => {
+    const raw = cache.get("norea-completed-migration:" + JSON.stringify([server, opId]));
+    return raw ? JSON.parse(raw) : null;
+  });
+  mocks.write.mockImplementation(async (server: string, opId: string, value: unknown) => {
+    cache.set("norea-completed-migration:" + JSON.stringify([server, opId]), JSON.stringify(value));
+  });
   mocks.request.mockImplementation(async (_server, path, _token, method, body) => {
     if (path === "/capabilities") return { workMigrationReconcileVersion: 1 };
     if (path === "/works/source-work/migration-snapshot") return structuredClone(source);

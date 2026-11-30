@@ -1,4 +1,8 @@
-import { readContentSyncCache, writeContentSyncCache } from "../../db/queries/content-sync";
+import {
+  readWorkOverrideSyncCache,
+  writeWorkOverrideSyncCache,
+  type WorkOverrideSyncCache,
+} from "../../db/queries/content-sync";
 import { findNovelBySource, getNovelById } from "../../db/queries/novel";
 import { getNovelOverride, listNovelOverrides, mergeNovelOverride, readNovelOverrideCover } from "../../db/queries/novel-override";
 import { useContentSyncStore } from "../../store/content-sync";
@@ -20,8 +24,6 @@ import { contentWorkId } from "./works";
 
 interface ServerWorkOverride { revision: number; override: unknown }
 interface ServerWorkOverridePage { items: Array<ServerWorkOverride & { workId: string }>; cursor: number; hasMore: boolean }
-/** The last server revision read and, per work, the fields both sides last agreed on. */
-interface WorkOverrideSyncCache { cursor: number; synced: Record<string, string> }
 interface WorkOverrideCapabilities {
   workOverride: boolean;
   workOverrideCover: boolean;
@@ -30,12 +32,32 @@ interface WorkOverrideCapabilities {
 
 const PAGE_SIZE = 100;
 const MAX_OVERRIDE_COVER_BYTES = 10 * 1024 * 1024;
-const cacheKey = (server: string) => `norea-content-overrides:${normalizeContentServerUrl(server)}`;
 const supportByServer = new Map<string, WorkOverrideCapabilities>();
 
+export function parseWorkOverrideSyncCache(value: unknown): WorkOverrideSyncCache {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Stored work override sync cache is invalid.");
+  }
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.cursor !== "number" || !Number.isInteger(candidate.cursor)) {
+    throw new Error("Stored work override sync cache cursor is invalid.");
+  }
+  if (!candidate.synced || typeof candidate.synced !== "object" || Array.isArray(candidate.synced)) {
+    throw new Error("Stored work override sync cache synced map is invalid.");
+  }
+  const synced: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(candidate.synced as Record<string, unknown>)) {
+    if (typeof entry !== "string") {
+      throw new Error("Stored work override sync cache synced map is invalid.");
+    }
+    synced[key] = entry;
+  }
+  return { cursor: candidate.cursor, synced };
+}
+
 async function readCache(server: string): Promise<WorkOverrideSyncCache> {
-  const saved = await readContentSyncCache(cacheKey(server));
-  return saved ? JSON.parse(saved) as WorkOverrideSyncCache : { cursor: 0, synced: {} };
+  const saved = await readWorkOverrideSyncCache(normalizeContentServerUrl(server));
+  return saved ? parseWorkOverrideSyncCache(saved) : { cursor: 0, synced: {} };
 }
 
 export async function getWorkOverrideSyncCursor(server: string): Promise<number> {
@@ -252,7 +274,7 @@ async function exchangeWorkOverrides(server: string, token: string, upload: bool
       }
       if (page.items.length > 0 && page.cursor <= cache.cursor) throw new Error("Server work override cursor did not advance.");
       cache.cursor = Math.max(cache.cursor, page.cursor);
-      await writeContentSyncCache(cacheKey(server), JSON.stringify(cache));
+      await writeWorkOverrideSyncCache(normalizeContentServerUrl(server), cache);
       if (!page.hasMore) break;
     }
 
@@ -317,7 +339,7 @@ async function exchangeWorkOverrides(server: string, token: string, upload: bool
       else delete cache.synced[workId];
       dirty = true;
     }
-    if (dirty) await writeContentSyncCache(cacheKey(server), JSON.stringify(cache));
+    if (dirty) await writeWorkOverrideSyncCache(normalizeContentServerUrl(server), cache);
   } finally {
     if (localChanged && typeof window !== "undefined") {
       window.dispatchEvent(new Event("norea-content-state-changed"));

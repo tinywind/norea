@@ -1,24 +1,43 @@
-import { listNovelMigrations, readContentSyncCache, writeContentSyncCache } from "../../db/queries/content-sync";
+import {
+  listNovelMigrations,
+  readCompletedMigrationReconciliationCache,
+  writeCompletedMigrationReconciliationCache,
+} from "../../db/queries/content-sync";
 import { ContentServerError, contentServerRequest, normalizeContentServerUrl } from "./client";
 import { runServerWorkDeletion } from "./deletion-exclusions";
 import { listIncomingMigrationSummaries } from "./migration-feed-state";
 import { buildFinalizeNovelMigrationRequest, PendingNovelMigrationError } from "./novel-migration";
-import type { FinalizeWorkMigrationRequest, MigrationWorkIdentity, PendingNovelMigration, WorkMigrationSnapshot } from "./novel-migration-types";
+import type {
+  CompletedNovelMigrationReconciliation,
+  CompletedNovelMigrationRequest,
+  MigrationWorkIdentity,
+  PendingNovelMigration,
+  WorkMigrationSnapshot,
+} from "./novel-migration-types";
 import { contentWorkId, recordDeletedWorkMetadata, type WorkCatalogEntry } from "./works";
 
-export interface CompletedNovelMigrationRequest {
-  legacyOperationId: string;
-  legacyRequest: FinalizeWorkMigrationRequest;
-  current: FinalizeWorkMigrationRequest;
-}
-interface ReconciliationCache {
-  version: 1;
-  completed: boolean;
-  request?: CompletedNovelMigrationRequest;
-}
+export type { CompletedNovelMigrationRequest };
+type ReconciliationCache = CompletedNovelMigrationReconciliation;
 const sameIdentity = (a: MigrationWorkIdentity, b: MigrationWorkIdentity) =>
   a.pluginId === b.pluginId && a.novelId === b.novelId && a.novelPath === b.novelPath;
-const cacheKey = (server: string, operationId: string) => "norea-completed-migration:" + JSON.stringify([server, operationId]);
+
+function parseReconciliationCache(value: unknown, operationId: string): ReconciliationCache {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("The retained work migration reconciliation is invalid.");
+  }
+  const saved = value as ReconciliationCache;
+  if (
+    saved.version !== 1 ||
+    typeof saved.completed !== "boolean" ||
+    (saved.request !== undefined &&
+      (!saved.request ||
+        typeof saved.request !== "object" ||
+        saved.request.legacyOperationId !== operationId))
+  ) {
+    throw new Error("The retained work migration reconciliation is invalid.");
+  }
+  return saved;
+}
 
 function snapshotMatches(snapshot: WorkMigrationSnapshot, identity: MigrationWorkIdentity, id: string): boolean {
   return snapshot?.work?.id === id && !!snapshot.work.revision && sameIdentity(snapshot.work.identity, identity) &&
@@ -69,12 +88,8 @@ export async function reconcileCompletedNovelMigrations(
   check();
   const pending: { job: PendingNovelMigration; saved: ReconciliationCache | null }[] = [];
   for (const job of jobs) {
-    const raw = await readContentSyncCache(cacheKey(server, job.operationId));
-    const saved = raw ? JSON.parse(raw) as ReconciliationCache : null;
-    if (saved && (saved.version !== 1 || typeof saved.completed !== "boolean" ||
-      saved.request && saved.request.legacyOperationId !== job.operationId)) {
-      throw new Error("The retained work migration reconciliation is invalid.");
-    }
+    const raw = await readCompletedMigrationReconciliationCache(server, job.operationId);
+    const saved = raw ? parseReconciliationCache(raw, job.operationId) : null;
     if (!saved?.completed) pending.push({ job, saved });
   }
   if (!pending.length) return 0;
@@ -94,7 +109,7 @@ export async function reconcileCompletedNovelMigrations(
       } catch (error) {
         check();
         if (error instanceof ContentServerError && (error.status === 404 || error.status === 410)) {
-          await writeContentSyncCache(cacheKey(server, job.operationId), JSON.stringify({ version: 1, completed: true }));
+          await writeCompletedMigrationReconciliationCache(server, job.operationId, { version: 1, completed: true });
           continue;
         }
         throw error;
@@ -109,7 +124,7 @@ export async function reconcileCompletedNovelMigrations(
       catch (error) {
         throw new PendingNovelMigrationError(1, error instanceof Error ? error.message : String(error), false);
       }
-      await writeContentSyncCache(cacheKey(server, job.operationId), JSON.stringify({ version: 1, completed: false, request }));
+      await writeCompletedMigrationReconciliationCache(server, job.operationId, { version: 1, completed: false, request });
     }
     check();
     const exact = request;
@@ -129,7 +144,7 @@ export async function reconcileCompletedNovelMigrations(
         throw new Error("The server did not confirm the completed work migration.");
       }
       await recordDeletedWorkMetadata(server, result.deletedWork);
-      await writeContentSyncCache(cacheKey(server, job.operationId), JSON.stringify({ version: 1, completed: true, request: exact }));
+      await writeCompletedMigrationReconciliationCache(server, job.operationId, { version: 1, completed: true, request: exact });
       completed++;
     });
   }

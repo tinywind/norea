@@ -212,7 +212,7 @@ pub(super) fn remove_stale_chapter_media_manifest_publication_files(
 
 pub(super) fn write_chapter_media_manifest(
     path: &Path,
-    manifest: &serde_json::Value,
+    manifest: &super::manifest::ChapterMediaManifestDto,
 ) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)

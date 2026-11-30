@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use serde_json::{json, Value as JsonValue};
+use serde_json::Value as JsonValue;
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
 use crate::db::chapter_composition::get_chapter_composition_in_tx;
@@ -8,9 +8,13 @@ use crate::db::tx::TxContext;
 use crate::db::UserStateCommitPriority;
 
 use super::types::{
-    canonical_user_state_json, fold_ascii, is_local_user_state_entity, namespace_for,
+    canonical_user_state_dto, fold_ascii, is_local_user_state_entity, namespace_for,
     parse_user_state_entity, parse_user_state_value, random_uuid_v4, sha256_hex,
-    user_state_entity_key, user_state_work_key, user_state_work_key_parts, UserStateBindingDto,
+    user_state_entity_key, user_state_work_key, user_state_work_key_parts,
+    validate_user_state_entity, validate_user_state_value, UserStateBindingDto,
+    UserStateBookmarkValueDto, UserStateCategoryValueDto, UserStateChapterReferenceDto,
+    UserStateCompositionValueDto, UserStateEntityDto, UserStateMembershipValueDto,
+    UserStateReadingValueDto, UserStateResumeValueDto, UserStateValueDto,
     UserStateWorkReferenceDto,
 };
 
@@ -285,18 +289,21 @@ pub fn map_user_chapter_row(row: &sqlx::sqlite::SqliteRow) -> UserChapterRow {
     }
 }
 
-pub fn chapter_reference_json(row: &UserChapterRow) -> JsonValue {
-    let mut map = serde_json::Map::new();
-    map.insert("chapterPath".into(), JsonValue::String(row.chapter_path.clone()));
-    map.insert("name".into(), JsonValue::String(row.chapter_name.clone()));
-    if let Some(ref entry_id) = row.composition_entry_id {
+pub fn chapter_reference_dto(row: &UserChapterRow) -> UserStateChapterReferenceDto {
+    let composition_entry_id = row.composition_entry_id.as_ref().and_then(|entry_id| {
         if row.chapter_path.starts_with("norea-composed:")
             || row.chapter_path.starts_with("norea-source:")
         {
-            map.insert("compositionEntryId".into(), JsonValue::String(entry_id.clone()));
+            Some(entry_id.clone())
+        } else {
+            None
         }
+    });
+    UserStateChapterReferenceDto {
+        chapter_path: row.chapter_path.clone(),
+        composition_entry_id,
+        name: Some(row.chapter_name.clone()),
     }
-    JsonValue::Object(map)
 }
 
 pub fn chapter_work_dto(row: &UserChapterRow) -> UserStateWorkReferenceDto {
@@ -308,15 +315,11 @@ pub fn chapter_work_dto(row: &UserChapterRow) -> UserStateWorkReferenceDto {
     }
 }
 
-pub fn chapter_work_json(row: &UserChapterRow) -> JsonValue {
-    serde_json::to_value(chapter_work_dto(row)).unwrap()
-}
-
-pub fn intent_from_row(row: &IntentRow) -> Result<(JsonValue, JsonValue), String> {
+pub fn intent_from_row(row: &IntentRow) -> Result<(UserStateEntityDto, UserStateValueDto), String> {
     let raw_entity: JsonValue = serde_json::from_str(&row.entity_json)
         .map_err(|err| format!("User state: invalid stored entity JSON: {err}"))?;
     let entity = parse_user_state_entity(&raw_entity)?;
-    let kind = entity["kind"].as_str().unwrap_or("");
+    let kind = entity.kind();
     let raw_value: JsonValue = serde_json::from_str(&row.value_json)
         .map_err(|err| format!("User state: invalid stored value JSON: {err}"))?;
     let value = parse_user_state_value(kind, &raw_value)?;
@@ -432,12 +435,14 @@ pub async fn resolve_category_alias_in_tx(
 pub async fn canonical_entity_in_tx(
     conn: &mut SqliteConnection,
     namespace: &str,
-    entity: &JsonValue,
-) -> Result<JsonValue, String> {
-    if let Some(cat_id) = entity.get("categoryId").and_then(JsonValue::as_str) {
+    entity: &UserStateEntityDto,
+) -> Result<UserStateEntityDto, String> {
+    if let Some(cat_id) = entity.category_id() {
         let resolved = resolve_category_alias_in_tx(conn, namespace, cat_id).await?;
         let mut cloned = entity.clone();
-        cloned["categoryId"] = JsonValue::String(resolved);
+        if let Some(target_id) = cloned.category_id_mut() {
+            *target_id = resolved;
+        }
         Ok(cloned)
     } else {
         Ok(entity.clone())
@@ -447,21 +452,20 @@ pub async fn canonical_entity_in_tx(
 pub async fn record_user_state_changes_in_tx(
     conn: &mut SqliteConnection,
     ctx: &mut TxContext,
-    input: &[(JsonValue, JsonValue)],
+    input: &[(UserStateEntityDto, UserStateValueDto)],
     seed: bool,
 ) -> Result<(), String> {
     if input.is_empty() || !has_user_state_schema_in_tx(conn).await? {
         return Ok(());
     }
     let mut entries = Vec::with_capacity(input.len());
-    for (raw_ent, raw_val) in input {
-        let ent = parse_user_state_entity(raw_ent)?;
-        let kind = ent["kind"].as_str().unwrap_or("");
-        let val = parse_user_state_value(kind, raw_val)?;
-        if is_local_user_state_entity(&ent, Some(&val)) {
+    for (ent, val) in input {
+        validate_user_state_entity(ent)?;
+        validate_user_state_value(ent.kind(), val)?;
+        if is_local_user_state_entity(ent, Some(val)) {
             continue;
         }
-        entries.push((ent, val));
+        entries.push((ent.clone(), val.clone()));
     }
     if entries.is_empty() {
         return Ok(());
@@ -494,8 +498,8 @@ pub async fn record_user_state_changes_in_tx(
         for (ent, val) in batch {
             query = query
                 .bind(user_state_entity_key(ent)?)
-                .bind(canonical_user_state_json(ent)?)
-                .bind(canonical_user_state_json(val)?)
+                .bind(canonical_user_state_dto(ent)?)
+                .bind(canonical_user_state_dto(val)?)
                 .bind(if seed { 1_i64 } else { 0_i64 });
         }
         query
@@ -511,9 +515,7 @@ pub async fn record_user_state_changes_in_tx(
             let mut key_pairs = Vec::with_capacity(batch.len());
             for (ent, _) in batch {
                 let local_key = user_state_entity_key(ent)?;
-                let effective_ent = if let Some(cat_id) =
-                    ent.get("categoryId").and_then(JsonValue::as_str)
-                {
+                let effective_ent = if let Some(cat_id) = ent.category_id() {
                     let resolved = if let Some(cached) = aliases.get(cat_id) {
                         cached.clone()
                     } else {
@@ -523,7 +525,9 @@ pub async fn record_user_state_changes_in_tx(
                         r
                     };
                     let mut cloned = ent.clone();
-                    cloned["categoryId"] = JsonValue::String(resolved);
+                    if let Some(target_id) = cloned.category_id_mut() {
+                        *target_id = resolved;
+                    }
                     cloned
                 } else {
                     ent.clone()
@@ -569,8 +573,8 @@ pub async fn record_user_state_changes_in_tx(
 
     let priority = if entries.iter().all(|(ent, _)| {
         matches!(
-            ent.get("kind").and_then(JsonValue::as_str),
-            Some("reading" | "resume")
+            ent,
+            UserStateEntityDto::Reading { .. } | UserStateEntityDto::Resume { .. }
         )
     }) {
         UserStateCommitPriority::Reading
@@ -640,18 +644,15 @@ pub async fn mark_private_chapter_progress_in_tx(
         if row.plugin_id == "local" {
             return Ok(());
         }
-        let entity = json!({
-            "kind": "reading",
-            "work": chapter_work_json(row),
-            "chapter": chapter_reference_json(row),
+        let entity = UserStateEntityDto::Reading {
+            work: chapter_work_dto(row),
+            chapter: chapter_reference_dto(row),
+        };
+        let public_value = UserStateValueDto::Reading(UserStateReadingValueDto {
+            progress: row.progress,
+            read_at: row.read_at,
         });
-        let public_value = parse_user_state_value(
-            "reading",
-            &json!({
-                "progress": row.progress,
-                "readAt": row.read_at,
-            }),
-        )?;
+        validate_user_state_value("reading", &public_value)?;
         sqlx::query(
             "INSERT OR IGNORE INTO user_state_private(entity_key, public_value_json) VALUES (?1, ?2)",
         )
@@ -683,11 +684,10 @@ pub async fn record_chapter_rows_in_tx(
         for chunk in non_local_rows.chunks(400) {
             let mut keys = Vec::with_capacity(chunk.len());
             for row in chunk {
-                let ent = json!({
-                    "kind": "reading",
-                    "work": chapter_work_json(row),
-                    "chapter": chapter_reference_json(row),
-                });
+                let ent = UserStateEntityDto::Reading {
+                    work: chapter_work_dto(row),
+                    chapter: chapter_reference_dto(row),
+                };
                 keys.push(user_state_entity_key(&ent)?);
             }
             let placeholders: Vec<String> = (1..=keys.len()).map(|i| format!("?{i}")).collect();
@@ -706,20 +706,23 @@ pub async fn record_chapter_rows_in_tx(
     }
     let mut entries = Vec::with_capacity(non_local_rows.len());
     for row in non_local_rows {
-        let ent = json!({
-            "kind": kind,
-            "work": chapter_work_json(row),
-            "chapter": chapter_reference_json(row),
-        });
-        let val = if kind == "reading" {
-            json!({
-                "progress": row.progress,
-                "readAt": row.read_at,
-            })
+        let work = chapter_work_dto(row);
+        let chapter = chapter_reference_dto(row);
+        let (ent, val) = if kind == "reading" {
+            (
+                UserStateEntityDto::Reading { work, chapter },
+                UserStateValueDto::Reading(UserStateReadingValueDto {
+                    progress: row.progress,
+                    read_at: row.read_at,
+                }),
+            )
         } else {
-            json!({
-                "bookmarked": row.bookmark != 0,
-            })
+            (
+                UserStateEntityDto::Bookmark { work, chapter },
+                UserStateValueDto::Bookmark(UserStateBookmarkValueDto {
+                    bookmarked: row.bookmark != 0,
+                }),
+            )
         };
         entries.push((ent, val));
     }
@@ -857,11 +860,10 @@ pub async fn snapshot_reading_progress_clear_targets_in_tx(
             if seen_chapter_ids.contains(&row.id) {
                 continue;
             }
-            let canonical_key = user_state_entity_key(&json!({
-                "kind": "reading",
-                "work": chapter_work_json(&row),
-                "chapter": chapter_reference_json(&row),
-            }))?;
+            let canonical_key = user_state_entity_key(&UserStateEntityDto::Reading {
+                work: chapter_work_dto(&row),
+                chapter: chapter_reference_dto(&row),
+            })?;
             let mut matches = existing_reading_keys.contains(&canonical_key);
             if !matches && row.source_novel_id.is_some() {
                 let path_work = user_state_work_key_parts(&row.plugin_id, None, &row.novel_path);
@@ -1033,8 +1035,12 @@ pub async fn record_category_in_tx(
             conn,
             ctx,
             &[(
-                json!({ "kind": "category", "categoryId": category_id }),
-                json!({ "name": name, "sort": sort, "deleted": options.deleted }),
+                UserStateEntityDto::Category { category_id },
+                UserStateValueDto::Category(UserStateCategoryValueDto {
+                    name,
+                    sort,
+                    deleted: options.deleted,
+                }),
             )],
             options.seed,
         )
@@ -1096,7 +1102,9 @@ pub async fn record_membership_in_tx(
         return Ok(());
     };
     if !seed && included {
-        let cat_key = user_state_entity_key(&json!({ "kind": "category", "categoryId": stable_id }))?;
+        let cat_key = user_state_entity_key(&UserStateEntityDto::Category {
+            category_id: stable_id.clone(),
+        })?;
         let has_intent: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM user_state_intent WHERE entity_key = ?1 LIMIT 1",
         )
@@ -1110,9 +1118,9 @@ pub async fn record_membership_in_tx(
             for ws in workspaces {
                 let canonical_cat_id =
                     resolve_category_alias_in_tx(conn, &ws.namespace, &stable_id).await?;
-                let record_key = user_state_entity_key(
-                    &json!({ "kind": "category", "categoryId": canonical_cat_id }),
-                )?;
+                let record_key = user_state_entity_key(&UserStateEntityDto::Category {
+                    category_id: canonical_cat_id,
+                })?;
                 let has_record: Option<i64> = sqlx::query_scalar(
                     "SELECT 1 FROM user_state_record WHERE namespace = ?1 AND entity_key = ?2 LIMIT 1",
                 )
@@ -1136,12 +1144,11 @@ pub async fn record_membership_in_tx(
         let mut entries = Vec::with_capacity(chunk.len());
         for work in chunk {
             entries.push((
-                json!({
-                    "kind": "membership",
-                    "work": serde_json::to_value(work).unwrap(),
-                    "categoryId": stable_id,
-                }),
-                json!({ "included": included }),
+                UserStateEntityDto::Membership {
+                    work: work.clone(),
+                    category_id: stable_id.clone(),
+                },
+                UserStateValueDto::Membership(UserStateMembershipValueDto { included }),
             ));
         }
         record_user_state_changes_in_tx(conn, ctx, &entries, seed).await?;
@@ -1198,8 +1205,12 @@ pub async fn record_resume_cleared_in_tx(
                 name: r.get("name"),
             };
             entries.push((
-                json!({ "kind": "resume", "work": serde_json::to_value(work).unwrap() }),
-                json!({ "chapter": null, "anchor": null, "openedAt": null }),
+                UserStateEntityDto::Resume { work },
+                UserStateValueDto::Resume(UserStateResumeValueDto {
+                    chapter: None,
+                    anchor: None,
+                    opened_at: None,
+                }),
             ));
         }
         record_user_state_changes_in_tx(conn, ctx, &entries, false).await?;
@@ -1218,15 +1229,15 @@ pub async fn record_composition_in_tx(
     let Some(work) = work_reference_in_tx(conn, novel_id).await? else {
         return Ok(());
     };
-    let Some(comp) = get_chapter_composition_in_tx(conn, novel_id).await? else {
+    let Some(composition) = get_chapter_composition_in_tx(conn, novel_id).await? else {
         return Ok(());
     };
     record_user_state_changes_in_tx(
         conn,
         ctx,
         &[(
-            json!({ "kind": "composition", "work": serde_json::to_value(work).unwrap() }),
-            json!({ "composition": serde_json::to_value(comp).unwrap() }),
+            UserStateEntityDto::Composition { work },
+            UserStateValueDto::Composition(UserStateCompositionValueDto { composition }),
         )],
         false,
     )
@@ -1359,13 +1370,13 @@ pub async fn seed_user_state_with_options_in_tx(
         if !composed_ids.contains(id) {
             continue;
         }
-        if let Some(comp) = get_chapter_composition_in_tx(conn, *id).await? {
+        if let Some(composition) = get_chapter_composition_in_tx(conn, *id).await? {
             record_user_state_changes_in_tx(
                 conn,
                 ctx,
                 &[(
-                    json!({ "kind": "composition", "work": serde_json::to_value(work).unwrap() }),
-                    json!({ "composition": serde_json::to_value(comp).unwrap() }),
+                    UserStateEntityDto::Composition { work: work.clone() },
+                    UserStateValueDto::Composition(UserStateCompositionValueDto { composition }),
                 )],
                 true,
             )
@@ -1422,11 +1433,10 @@ pub async fn seed_user_state_with_options_in_tx(
     let mut bookmark_rows = Vec::new();
     let mut resumes: HashMap<i64, UserChapterRow> = HashMap::new();
     for ch in &chapters {
-        let reading_ent = json!({
-            "kind": "reading",
-            "work": chapter_work_json(ch),
-            "chapter": chapter_reference_json(ch),
-        });
+        let reading_ent = UserStateEntityDto::Reading {
+            work: chapter_work_dto(ch),
+            chapter: chapter_reference_dto(ch),
+        };
         let is_private = private_keys.contains(&user_state_entity_key(&reading_ent)?);
         let cutoff_blocked = is_before_seed_cutoff(ch.read_at, seed_cutoff_ms);
         if (ch.progress > 0.0 || ch.read_at.is_some())
@@ -1454,15 +1464,17 @@ pub async fn seed_user_state_with_options_in_tx(
     record_chapter_rows_in_tx(conn, ctx, &reading_rows, "reading", true).await?;
     record_chapter_rows_in_tx(conn, ctx, &bookmark_rows, "bookmark", true).await?;
 
-    let resume_entries: Vec<(JsonValue, JsonValue)> = resumes
+    let resume_entries: Vec<(UserStateEntityDto, UserStateValueDto)> = resumes
         .into_values()
         .map(|row| {
             (
-                json!({ "kind": "resume", "work": chapter_work_json(&row) }),
-                json!({
-                    "chapter": chapter_reference_json(&row),
-                    "anchor": null,
-                    "openedAt": row.read_at,
+                UserStateEntityDto::Resume {
+                    work: chapter_work_dto(&row),
+                },
+                UserStateValueDto::Resume(UserStateResumeValueDto {
+                    chapter: Some(chapter_reference_dto(&row)),
+                    anchor: None,
+                    opened_at: row.read_at,
                 }),
             )
         })
@@ -1485,11 +1497,11 @@ pub async fn record_public_novel_reading_in_tx(
                 .fetch_all(&mut *conn)
                 .await
                 .map_err(|err| format!("db user state: load private values: {err}"))?;
-        let mut private_values: HashMap<String, JsonValue> = HashMap::new();
+        let mut private_values: HashMap<String, UserStateReadingValueDto> = HashMap::new();
         for r in private_rows {
             let k: String = r.get("entity_key");
             let v: String = r.get("public_value_json");
-            if let Ok(parsed) = serde_json::from_str::<JsonValue>(&v) {
+            if let Ok(parsed) = serde_json::from_str::<UserStateReadingValueDto>(&v) {
                 private_values.insert(k, parsed);
             }
         }
@@ -1511,34 +1523,35 @@ pub async fn record_public_novel_reading_in_tx(
         populate_user_chapter_composition_ids_in_tx(conn, &mut chapters).await?;
         let mut entries = Vec::with_capacity(chapters.len());
         for row in chapters {
-            let entity = json!({
-                "kind": "reading",
-                "work": chapter_work_json(&row),
-                "chapter": chapter_reference_json(&row),
-            });
+            let entity = UserStateEntityDto::Reading {
+                work: chapter_work_dto(&row),
+                chapter: chapter_reference_dto(&row),
+            };
             let key = user_state_entity_key(&entity)?;
             if let Some(prev) = private_values.get(&key) {
                 if !clear_history {
                     continue;
                 }
-                let mut updated = prev.clone();
-                updated["readAt"] = JsonValue::Null;
-                let normalized = parse_user_state_value("reading", &updated)?;
+                let updated = UserStateValueDto::Reading(UserStateReadingValueDto {
+                    progress: prev.progress,
+                    read_at: None,
+                });
+                validate_user_state_value("reading", &updated)?;
                 sqlx::query(
                     "UPDATE user_state_private SET public_value_json = ?2 WHERE entity_key = ?1",
                 )
                 .bind(&key)
-                .bind(serde_json::to_string(&normalized).unwrap())
+                .bind(serde_json::to_string(&updated).unwrap())
                 .execute(&mut *conn)
                 .await
                 .map_err(|err| format!("db user state: update private public value: {err}"))?;
-                entries.push((entity, normalized));
+                entries.push((entity, updated));
             } else {
                 entries.push((
                     entity,
-                    json!({
-                        "progress": row.progress,
-                        "readAt": row.read_at,
+                    UserStateValueDto::Reading(UserStateReadingValueDto {
+                        progress: row.progress,
+                        read_at: row.read_at,
                     }),
                 ));
             }

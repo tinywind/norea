@@ -1,7 +1,14 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { listIncomingMigrationSummaries } from "./migration-feed-state";
 vi.mock("./migration-feed-state", () => ({ listIncomingMigrationSummaries: vi.fn(async () => []) }));
-import { listNovelMigrations, readContentSyncCache, recordContentSourceDownload, writeContentSyncCache } from "../../db/queries/content-sync";
+import {
+  listNovelMigrations,
+  readChapterDeletionExclusionsCache,
+  readWorkDeletionExclusionsCache,
+  recordContentSourceDownload,
+  writeChapterDeletionExclusionsCache,
+  writeWorkDeletionExclusionsCache,
+} from "../../db/queries/content-sync";
 import { useContentSyncStore } from "../../store/content-sync";
 import {
   clearServerWorkDeletionExclusion,
@@ -14,22 +21,45 @@ import {
   withServerWorkDeletionExclusions,
 } from "./deletion-exclusions";
 
-vi.mock("../../db/queries/content-sync", () => ({ listNovelMigrations: vi.fn(async () => []), isNovelMigrationSourceHeld: vi.fn(async () => false), readContentSyncCache: vi.fn(), writeContentSyncCache: vi.fn(), recordContentSourceDownload: vi.fn(async () => 1) }));
+vi.mock("../../db/queries/content-sync", () => ({
+  listNovelMigrations: vi.fn(async () => []),
+  isNovelMigrationSourceHeld: vi.fn(async () => false),
+  readWorkDeletionExclusionsCache: vi.fn(),
+  writeWorkDeletionExclusionsCache: vi.fn(),
+  readChapterDeletionExclusionsCache: vi.fn(),
+  writeChapterDeletionExclusionsCache: vi.fn(),
+  recordContentSourceDownload: vi.fn(async () => 1),
+}));
 const memory = new Map<string, string>();
 beforeEach(() => {
   memory.clear(); vi.clearAllMocks();
   vi.mocked(listIncomingMigrationSummaries).mockResolvedValue([]);
   vi.mocked(listNovelMigrations).mockResolvedValue([]);
-  vi.mocked(readContentSyncCache).mockImplementation(async key => memory.get(key) ?? null);
-  vi.mocked(writeContentSyncCache).mockImplementation(async (key, value) => { memory.set(key, value); });
+  vi.mocked(readWorkDeletionExclusionsCache).mockImplementation(async server => {
+    const raw = memory.get(`norea-content-work-deletions:${server}`);
+    return raw ? JSON.parse(raw) : null;
+  });
+  vi.mocked(writeWorkDeletionExclusionsCache).mockImplementation(async (server, value) => {
+    memory.set(`norea-content-work-deletions:${server}`, JSON.stringify(value));
+  });
+  vi.mocked(readChapterDeletionExclusionsCache).mockImplementation(async server => {
+    const raw = memory.get(`norea-content-deletions:${server}`);
+    return raw ? JSON.parse(raw) : null;
+  });
+  vi.mocked(writeChapterDeletionExclusionsCache).mockImplementation(async (server, value) => {
+    memory.set(`norea-content-deletions:${server}`, JSON.stringify(value));
+  });
 });
 
 it("includes a deletion recorded before a new subscriber while its persistence is pending", async () => {
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
-  vi.mocked(writeContentSyncCache).mockImplementationOnce(async (key, value) => { await gate; memory.set(key, value); });
+  vi.mocked(writeWorkDeletionExclusionsCache).mockImplementationOnce(async (server, value) => {
+    await gate;
+    memory.set(`norea-content-work-deletions:${server}`, JSON.stringify(value));
+  });
   const deletion = recordServerWorkDeletionExclusion("http://server", { pluginId: "source", novelId: "book" });
-  await vi.waitFor(() => expect(writeContentSyncCache).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(writeWorkDeletionExclusionsCache).toHaveBeenCalledOnce());
   const observed = withServerWorkDeletionExclusions("http://server/", async excluded => {
     await gate;
     return excluded.has("contents/source/book");
@@ -168,5 +198,14 @@ it("records no source download without a content server or for local works, and 
   await recordChapterSourceDownload({ pluginId: "local", sourceNovelId: "book", path: "/book" }, { id: 8, path: "/book/1", chapterNumber: "1" });
   expect(recordContentSourceDownload).not.toHaveBeenCalled();
   await setServerChapterDeletionExclusion("http://server", { pluginId: "source", novelId: "book", novelPath: "/book", chapterPath: "/book/1" }, "1", false);
-  expect(writeContentSyncCache).not.toHaveBeenCalled();
+  expect(writeChapterDeletionExclusionsCache).not.toHaveBeenCalled();
+});
+
+it("rejects malformed stored chapter and work deletion exclusion caches", async () => {
+  memory.set("norea-content-deletions:http://server", JSON.stringify({ not: "an-array" }));
+  await expect(readServerChapterDeletionExclusions("http://server")).rejects.toThrow("invalid");
+  memory.set("norea-content-deletions:http://server", JSON.stringify([123]));
+  await expect(readServerChapterDeletionExclusions("http://server")).rejects.toThrow("invalid");
+  memory.set("norea-content-work-deletions:http://server", JSON.stringify({ "contents/source/book": "bad" }));
+  await expect(readServerWorkDeletionExclusions("http://server")).rejects.toThrow("invalid");
 });

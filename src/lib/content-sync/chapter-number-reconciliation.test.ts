@@ -1,19 +1,14 @@
 import { beforeEach, expect, it, vi } from "vitest";
-vi.mock("../../db/queries/content-sync", () => ({ writeContentSyncCache: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async (command: string) => {
-    if (command === "db_content_sync_list_pending_renumber_reconciliations") {
-      return [...memory.values()].filter(payload => JSON.parse(payload).status === "pending");
-    }
-    throw new Error(`Unexpected command: ${command}`);
-  }),
+vi.mock("../../db/queries/content-sync", () => ({
+  listPendingServerChapterRenumberJobs: vi.fn(),
+  saveServerChapterRenumberJob: vi.fn(),
 }));
 vi.mock("./client", async original => ({ ...await original<typeof import("./client")>(), contentServerRequest: vi.fn() }));
 vi.mock("./works", () => ({ contentWorkId: async () => "work-id" }));
 vi.mock("./deletion-exclusions", () => ({ readServerWorkDeletionExclusions: vi.fn(async () => new Set<string>()), serverWorkDeletionKey: (identity: {pluginId:string;novelId:string}) => `contents/${identity.pluginId}/${identity.novelId}` }));
 import { readServerWorkDeletionExclusions } from "./deletion-exclusions";
 
-import { writeContentSyncCache } from "../../db/queries/content-sync";
+import { listPendingServerChapterRenumberJobs, saveServerChapterRenumberJob } from "../../db/queries/content-sync";
 import { ContentServerError, contentServerRequest } from "./client";
 import { reconcilePendingChapterNumbers } from "./chapter-number-reconciliation";
 import { SERVER_CHAPTER_RENUMBER_PREFIX, type ServerChapterRenumberJob } from "../source-chapter-renumber";
@@ -35,7 +30,12 @@ const receipt = { operationId, work: { id: "work-id", metadata: { identity } }, 
 beforeEach(() => {
   vi.clearAllMocks(); memory.clear(); memory.set(key, JSON.stringify(initial()));
   vi.mocked(readServerWorkDeletionExclusions).mockResolvedValue(new Set());
-  vi.mocked(writeContentSyncCache).mockImplementation(async (cacheKey, payload) => { memory.set(cacheKey, payload); });
+  vi.mocked(listPendingServerChapterRenumberJobs).mockImplementation(async () =>
+    [...memory.values()].map(payload => JSON.parse(payload) as ServerChapterRenumberJob).filter(job => job.status === "pending"),
+  );
+  vi.mocked(saveServerChapterRenumberJob).mockImplementation(async (job) => {
+    memory.set(SERVER_CHAPTER_RENUMBER_PREFIX + job.operationId, JSON.stringify(job));
+  });
   vi.mocked(contentServerRequest).mockImplementation(async (_server, path, _token, method, body) => {
     if (path === "/capabilities") return { chapterNumberReconciliationVersion: 1 };
     if (path.endsWith("/migration-snapshot")) return snapshot;

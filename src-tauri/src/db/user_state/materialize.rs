@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use serde_json::{json, Value as JsonValue};
+use serde_json::Value as JsonValue;
 use sqlx::{Row, SqliteConnection};
 
 use crate::db::chapter_composition::{
     get_chapter_composition_in_tx, materialize_chapter_composition_in_tx,
-    parse_chapter_composition, set_chapter_composition_in_tx, ChapterCompositionV1Dto,
+    set_chapter_composition_in_tx, ChapterCompositionV1Dto,
 };
 use crate::db::tx::TxContext;
 
@@ -16,10 +16,10 @@ use super::core::{
 };
 use super::stored_chapter::resolve_stored_chapter_reference_in_tx;
 use super::types::{
-    is_local_user_state_entity, merge_user_state_composition, parse_chapter_reference,
-    parse_portable_reader_anchor, parse_stored_chapter_path, parse_user_state_record,
-    parse_work_reference, user_state_entity_key, ParsedUserStateRecord, UserStateApplyEffectsDto,
-    UserStateChapterReferenceDto, UserStateResumeEffectDto, UserStateWorkReferenceDto,
+    is_local_user_state_entity, merge_user_state_composition, parse_stored_chapter_path,
+    parse_user_state_record, user_state_entity_key, ParsedUserStateRecord,
+    UserStateApplyEffectsDto, UserStateChapterReferenceDto, UserStateEntityDto,
+    UserStateResumeEffectDto, UserStateValueDto, UserStateWorkReferenceDto,
     USER_STATE_PRELINK_BASE_REVISION,
 };
 
@@ -233,10 +233,10 @@ pub async fn has_pending_user_state_for_record_in_tx(
     if direct.is_some() {
         return Ok(true);
     }
-    if record.entity.get("categoryId").is_none() {
+    if record.entity.category_id().is_none() {
         return Ok(false);
     }
-    let kind = record.entity["kind"].as_str().unwrap_or("");
+    let kind = record.entity.kind();
     let rows = sqlx::query(
         "SELECT i.sequence, i.entity_key, i.entity_json, i.value_json, i.seed \
          FROM user_state_intent i \
@@ -535,12 +535,16 @@ pub fn materialize_user_state_record_with_options_in_tx<'a>(
         if is_local_user_state_entity(&record.entity, Some(&record.value)) {
             return Ok((effects, None));
         }
-        let kind = record.entity["kind"].as_str().unwrap_or("");
-        if kind == "category" {
-            let raw_cat_id = record.entity["categoryId"].as_str().unwrap_or("");
-            let name = record.value["name"].as_str().unwrap_or("");
-            let sort = record.value["sort"].as_i64().unwrap_or(0);
-            let deleted = record.value["deleted"].as_bool().unwrap_or(false);
+        if let UserStateEntityDto::Category {
+            category_id: raw_cat_id,
+        } = &record.entity
+        {
+            let UserStateValueDto::Category(cat_val) = &record.value else {
+                return Ok((effects, None));
+            };
+            let name = cat_val.name.as_str();
+            let sort = cat_val.sort;
+            let deleted = cat_val.deleted;
             let category_id = resolve_category_alias_in_tx(conn, namespace, raw_cat_id).await?;
             let mapped_id = category_local_id_in_tx(conn, namespace, &category_id).await?;
             if deleted {
@@ -634,29 +638,36 @@ pub fn materialize_user_state_record_with_options_in_tx<'a>(
             return Ok((effects, None));
         }
 
-        let work_ref = parse_work_reference(&record.entity["work"])?;
-        let Some(work) = find_user_state_work_in_tx(conn, &work_ref).await? else {
+        let Some(work_ref) = record.entity.work() else {
+            return Ok((effects, None));
+        };
+        let Some(work) = find_user_state_work_in_tx(conn, work_ref).await? else {
             return Err(MaterializeError::Deferred(DeferredUserStateError::new(
                 "missing-work",
                 None,
             )));
         };
 
-        match kind {
-            "library" => {
+        match (&record.entity, &record.value) {
+            (UserStateEntityDto::Library { .. }, _) => {
                 // Library membership is strictly device-local; historical remote library records
                 // must never add or remove works on this device.
             }
-            "membership" => {
-                let included = record.value["included"].as_bool().unwrap_or(false);
-                let raw_cat_id = record.entity["categoryId"].as_str().unwrap_or("");
+            (
+                UserStateEntityDto::Membership {
+                    category_id: raw_cat_id,
+                    ..
+                },
+                UserStateValueDto::Membership(membership_val),
+            ) => {
+                let included = membership_val.included;
                 let category_id =
                     resolve_category_alias_in_tx(conn, namespace, raw_cat_id).await?;
                 let category_local_id =
                     category_local_id_in_tx(conn, namespace, &category_id).await?;
-                let cat_key = user_state_entity_key(
-                    &json!({ "kind": "category", "categoryId": category_id }),
-                )?;
+                let cat_key = user_state_entity_key(&UserStateEntityDto::Category {
+                    category_id: category_id.clone(),
+                })?;
                 let cat_state = sqlx::query(
                     "SELECT payload, deletion_revision FROM user_state_record \
                      WHERE namespace = ?1 AND entity_key = ?2",
@@ -672,7 +683,10 @@ pub fn materialize_user_state_record_with_options_in_tx<'a>(
                     let raw_cat_rec: JsonValue = serde_json::from_str(&payload)
                         .map_err(|err| format!("db user state: parse category state: {err}"))?;
                     let cat_rec = parse_user_state_record(&raw_cat_rec)?;
-                    let deleted = cat_rec.value["deleted"].as_bool().unwrap_or(false);
+                    let deleted = matches!(
+                        cat_rec.value,
+                        UserStateValueDto::Category(ref v) if v.deleted
+                    );
                     if included && (deleted || del_rev >= record.revision) {
                         return Err(MaterializeError::Deferred(DeferredUserStateError::new(
                             "category-deleted",
@@ -709,19 +723,18 @@ pub fn materialize_user_state_record_with_options_in_tx<'a>(
                     .map_err(|err| format!("db user state: delete membership: {err}"))?;
                 }
             }
-            "reading" => {
-                let ch_ref = parse_chapter_reference(&record.entity["chapter"])?;
+            (UserStateEntityDto::Reading { chapter, .. }, UserStateValueDto::Reading(reading_val)) => {
                 let chapter_id = find_chapter_in_tx(
                     root,
                     conn,
                     work.id,
-                    &ch_ref,
+                    chapter,
                     skipped_chapter_ids,
                     composition_entries.as_deref_mut(),
                 )
                 .await?;
-                let progress = record.value["progress"].as_f64().unwrap_or(0.0);
-                let read_at = record.value.get("readAt").and_then(JsonValue::as_i64);
+                let progress = reading_val.progress;
+                let read_at = reading_val.read_at;
                 sqlx::query("UPDATE chapter SET progress = ?2, read_at = ?3 WHERE id = ?1")
                     .bind(chapter_id)
                     .bind(progress)
@@ -744,57 +757,52 @@ pub fn materialize_user_state_record_with_options_in_tx<'a>(
                 .await
                 .map_err(|err| format!("db user state: update novel last_read_at: {err}"))?;
             }
-            "bookmark" => {
-                let ch_ref = parse_chapter_reference(&record.entity["chapter"])?;
+            (
+                UserStateEntityDto::Bookmark { chapter, .. },
+                UserStateValueDto::Bookmark(bookmark_val),
+            ) => {
                 let chapter_id = find_chapter_in_tx(
                     root,
                     conn,
                     work.id,
-                    &ch_ref,
+                    chapter,
                     skipped_chapter_ids,
                     composition_entries.as_deref_mut(),
                 )
                 .await?;
-                let bookmarked = record.value["bookmarked"].as_bool().unwrap_or(false);
                 sqlx::query("UPDATE chapter SET bookmark = ?2 WHERE id = ?1")
                     .bind(chapter_id)
-                    .bind(if bookmarked { 1_i64 } else { 0_i64 })
+                    .bind(if bookmark_val.bookmarked { 1_i64 } else { 0_i64 })
                     .execute(&mut *conn)
                     .await
                     .map_err(|err| format!("db user state: project bookmark: {err}"))?;
             }
-            "resume" => {
-                let chapter_id = match record.value.get("chapter").filter(|v| !v.is_null()) {
-                    Some(raw_ch) => {
-                        let ch_ref = parse_chapter_reference(raw_ch)?;
-                        Some(
-                            find_chapter_in_tx(
-                                root,
-                                conn,
-                                work.id,
-                                &ch_ref,
-                                skipped_chapter_ids,
-                                composition_entries.as_deref_mut(),
-                            )
-                            .await?,
+            (UserStateEntityDto::Resume { .. }, UserStateValueDto::Resume(resume_val)) => {
+                let chapter_id = match &resume_val.chapter {
+                    Some(ch_ref) => Some(
+                        find_chapter_in_tx(
+                            root,
+                            conn,
+                            work.id,
+                            ch_ref,
+                            skipped_chapter_ids,
+                            composition_entries.as_deref_mut(),
                         )
-                    }
+                        .await?,
+                    ),
                     None => None,
                 };
-                let anchor = match record.value.get("anchor").filter(|v| !v.is_null()) {
-                    Some(raw_anchor) => Some(parse_portable_reader_anchor(raw_anchor)?),
-                    None => None,
-                };
-                let opened_at = record.value.get("openedAt").and_then(JsonValue::as_i64);
                 effects.resumes.push(UserStateResumeEffectDto {
                     novel_id: work.id,
                     chapter_id,
-                    anchor,
-                    opened_at,
+                    anchor: resume_val.anchor.clone(),
+                    opened_at: resume_val.opened_at,
                 });
             }
-            "composition" => {
-                let comp = parse_chapter_composition(&record.value["composition"])?;
+            (
+                UserStateEntityDto::Composition { .. },
+                UserStateValueDto::Composition(comp_val),
+            ) => {
                 if let Some(cache) = composition_entries.as_deref_mut() {
                     cache.forget(work.id);
                 }
@@ -802,7 +810,7 @@ pub fn materialize_user_state_record_with_options_in_tx<'a>(
                     root,
                     conn,
                     work.id,
-                    &comp,
+                    &comp_val.composition,
                     namespace,
                     skipped_chapter_ids,
                 )
@@ -855,10 +863,9 @@ pub async fn refresh_unattempted_user_state_identities_in_tx(
             seed: r.get("seed"),
         };
         let (mut entity, _) = intent_from_row(&intent_row)?;
-        let Some(work_obj) = entity.get("work") else {
+        let Some(work_ref) = entity.work().cloned() else {
             continue;
         };
-        let work_ref = parse_work_reference(work_obj)?;
         let cache_key = (work_ref.plugin_id.clone(), work_ref.novel_path.clone());
         let resolved = if let Some(cached) = works.get(&cache_key) {
             cached.clone()
@@ -896,8 +903,10 @@ pub async fn refresh_unattempted_user_state_identities_in_tx(
         if has_attempt.is_some() {
             continue;
         }
-        entity["work"]["sourceNovelId"] = JsonValue::String(source_novel_id);
-        entity["work"]["name"] = JsonValue::String(name);
+        if let Some(work_mut) = entity.work_mut() {
+            work_mut.source_novel_id = Some(source_novel_id);
+            work_mut.name = name;
+        }
         let next_key = user_state_entity_key(&entity)?;
         let next_entity_json = serde_json::to_string(&entity)
             .map_err(|err| format!("db user state: serialize upgraded intent: {err}"))?;

@@ -1,6 +1,10 @@
 import { isAbortError } from "../abort";
 import { readWorkMetadataSyncFile } from "../../db/work-metadata";
-import { isNovelMigrationSourceHeld, readContentSyncCache, writeContentSyncCache } from "../../db/queries/content-sync";
+import {
+  isNovelMigrationSourceHeld,
+  readIncomingCoverRepairCache,
+  writeIncomingCoverRepairCache,
+} from "../../db/queries/content-sync";
 import { listChaptersByNovel, upsertSourceChapters, type ChapterListRow, type InsertChapterInput } from "../../db/queries/chapter";
 import { completeIncomingNovelMigration, type IncomingMigrationCommit } from "../../db/queries/novel-merge";
 import { findNovelBySource } from "../../db/queries/novel";
@@ -138,8 +142,6 @@ async function resolveTargetCoverBytes(
   return downloaded.bytes;
 }
 
-const COVER_REPAIR_CACHE_PREFIX = "norea-content-incoming-cover-repair:v1:";
-
 /** Backfill missing local covers for targets migrated before incoming replay fetched server covers. */
 export async function repairCompletedIncomingMigrationCovers(
   serverUrl: string,
@@ -151,19 +153,12 @@ export async function repairCompletedIncomingMigrationCovers(
   const completed = records.filter(record => record.status === "completed" && record.lineage.active);
   if (!completed.length) return 0;
   const server = normalizeContentServerUrl(serverUrl);
-  const cacheKey = `${COVER_REPAIR_CACHE_PREFIX}${server}`;
-  const rawCache = await readContentSyncCache(cacheKey);
-  let checkedSet = new Set<string>();
-  if (rawCache) {
-    try {
-      const parsed = JSON.parse(rawCache) as { checked?: unknown };
-      if (Array.isArray(parsed.checked)) {
-        checkedSet = new Set(parsed.checked.filter((item): item is string => typeof item === "string" && item.length > 0));
-      }
-    } catch {
-      checkedSet = new Set();
-    }
-  }
+  const savedCache = await readIncomingCoverRepairCache(server);
+  const checkedSet = new Set<string>(
+    Array.isArray(savedCache?.checked)
+      ? savedCache.checked.filter((item): item is string => typeof item === "string" && item.length > 0)
+      : [],
+  );
   const unchecked = completed.filter(record => !checkedSet.has(record.operationId));
   if (!unchecked.length) return 0;
 
@@ -263,7 +258,7 @@ export async function repairCompletedIncomingMigrationCovers(
       }
     } finally {
       if (dirty) {
-        await writeContentSyncCache(cacheKey, JSON.stringify({ checked: [...checkedSet] }));
+        await writeIncomingCoverRepairCache(server, { checked: [...checkedSet] });
       }
     }
     return repaired;

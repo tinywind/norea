@@ -4,9 +4,10 @@ use super::chapter_media_blocking;
 use super::content::content_chapter_dir_from_context;
 use super::manifest::{
     expected_stored_media_by_name, is_safe_manifest_media_file_name,
-    read_chapter_media_archive_manifest, ChapterMediaArchiveManifestState,
-    ChapterMediaArtifactState, ChapterMediaFinalization, ExpectedStoredChapterMedia,
-    ValidChapterMediaArchiveManifest,
+    read_chapter_media_archive_manifest, validate_chapter_media_manifest_files,
+    ChapterMediaArchiveManifestState, ChapterMediaArtifactState, ChapterMediaFinalization,
+    ChapterMediaManifestDto, ChapterMediaManifestFileDto, ChapterMediaManifestMediaDto,
+    ExpectedStoredChapterMedia, ValidChapterMediaArchiveManifest,
 };
 use super::media::{
     open_archive_reader, regular_file_len, ArchiveReaderOpenError, MAX_CHAPTER_MEDIA_ARCHIVE_BYTES,
@@ -505,22 +506,13 @@ fn write_finalized_chapter_media_manifest(
     chapter_dir: &Path,
     manifest: &mut ValidChapterMediaArchiveManifest,
 ) -> Result<(), String> {
-    let Some(manifest_object) = manifest.raw.as_object_mut() else {
-        return Err("chapter media: media manifest root is not an object".to_string());
-    };
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0);
-    manifest_object.insert(
-        "complete".to_string(),
-        serde_json::Value::Bool(manifest.all_files_stored),
-    );
-    manifest_object.insert(
-        "updatedAt".to_string(),
-        serde_json::Value::Number(now.into()),
-    );
-    write_chapter_media_manifest(&chapter_media_manifest_path(chapter_dir), &manifest.raw)
+    manifest.manifest.complete = manifest.all_files_stored;
+    manifest.manifest.updated_at = now;
+    write_chapter_media_manifest(&chapter_media_manifest_path(chapter_dir), &manifest.manifest)
 }
 
 fn chapter_media_finalization_lock(chapter_dir: &Path) -> Result<Arc<Mutex<()>>, String> {
@@ -907,7 +899,7 @@ pub async fn chapter_media_write_manifest(
     app: AppHandle,
     chapter_id: i64,
     complete: Option<bool>,
-    files: serde_json::Value,
+    files: Vec<ChapterMediaManifestFileDto>,
     novel_id: Option<i64>,
     source_id: Option<String>,
     novel_name: Option<String>,
@@ -916,6 +908,7 @@ pub async fn chapter_media_write_manifest(
     chapter_name: Option<String>,
     chapter_position: Option<i64>,
 ) -> Result<(), String> {
+    validate_chapter_media_manifest_files(&files)?;
     chapter_media_blocking("write manifest", move || {
         let chapter_dir = required_content_chapter_dir(
             &app,
@@ -928,22 +921,16 @@ pub async fn chapter_media_write_manifest(
             chapter_name.as_deref(),
             chapter_position,
         )?;
-        let files = match files {
-            serde_json::Value::Array(files) => files,
-            _ => Vec::new(),
-        };
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_millis() as u64)
             .unwrap_or(0);
-        let manifest = serde_json::json!({
-            "version": 1,
-            "complete": complete.unwrap_or(false),
-            "updatedAt": now,
-            "media": {
-                "files": files
-            }
-        });
+        let manifest = ChapterMediaManifestDto {
+            version: 1,
+            complete: complete.unwrap_or(false),
+            updated_at: now,
+            media: ChapterMediaManifestMediaDto { files },
+        };
         write_chapter_media_manifest(&chapter_media_manifest_path(&chapter_dir), &manifest)
     })
     .await

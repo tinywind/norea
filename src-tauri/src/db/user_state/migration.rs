@@ -2,13 +2,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value as JsonValue};
+use serde_json::Value as JsonValue;
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
 use crate::db::tx::TxContext;
 
 use super::core::{
-    chapter_reference_json, chapter_work_json, has_user_state_schema_in_tx, intent_from_row,
+    chapter_reference_dto, chapter_work_dto, has_user_state_schema_in_tx, intent_from_row,
     load_user_chapter_rows_by_ids_in_tx, map_user_chapter_row,
     populate_user_chapter_composition_ids_in_tx, record_resume_cleared_in_tx,
     record_user_state_changes_in_tx, work_reference_in_tx, IntentRow, UserChapterRow,
@@ -16,9 +16,10 @@ use super::core::{
 };
 use super::materialize::{materialize_user_state_record_in_tx, MaterializeError};
 use super::types::{
-    merge_user_state_resume, parse_user_state_record, parse_user_state_value,
-    parse_work_reference, user_state_entity_key, user_state_work_key, ParsedUserStateRecord,
-    UserStateApplyEffectsDto, UserStateResumeEffectDto,
+    merge_user_state_resume, parse_user_state_record, user_state_entity_key, user_state_work_key,
+    validate_user_state_value, ParsedUserStateRecord, UserStateApplyEffectsDto,
+    UserStateBookmarkValueDto, UserStateChapterReferenceDto, UserStateEntityDto,
+    UserStateReadingValueDto, UserStateResumeEffectDto, UserStateResumeValueDto, UserStateValueDto,
 };
 
 const MAX_SAFE_INT_I64: i64 = 9_007_199_254_740_991;
@@ -168,7 +169,6 @@ pub async fn remap_pending_user_state_in_tx(
     let Some(target) = work_reference_in_tx(conn, target_novel_id).await? else {
         return Ok(effects);
     };
-    let target_work_json = serde_json::to_value(&target).unwrap();
 
     let ch_sql = format!("{USER_CHAPTER_SELECT} WHERE c.novel_id IN (?1, ?2)");
     let mut chapters: Vec<UserChapterRow> = sqlx::query(AssertSqlSafe(ch_sql))
@@ -203,16 +203,14 @@ pub async fn remap_pending_user_state_in_tx(
         let (Some(&from), Some(&to)) = (by_id.get(&src_id), by_id.get(&tgt_id)) else {
             continue;
         };
-        let from_key = user_state_entity_key(&json!({
-            "kind": "reading",
-            "work": chapter_work_json(from),
-            "chapter": chapter_reference_json(from),
-        }))?;
-        let to_key = user_state_entity_key(&json!({
-            "kind": "reading",
-            "work": chapter_work_json(to),
-            "chapter": chapter_reference_json(to),
-        }))?;
+        let from_key = user_state_entity_key(&UserStateEntityDto::Reading {
+            work: chapter_work_dto(from),
+            chapter: chapter_reference_dto(from),
+        })?;
+        let to_key = user_state_entity_key(&UserStateEntityDto::Reading {
+            work: chapter_work_dto(to),
+            chapter: chapter_reference_dto(to),
+        })?;
         sqlx::query(
             "INSERT OR IGNORE INTO user_state_private(entity_key, public_value_json) \
              SELECT ?2, public_value_json FROM user_state_private WHERE entity_key = ?1",
@@ -235,16 +233,18 @@ pub async fn remap_pending_user_state_in_tx(
             return Err("The approved target chapter mapping no longer exists.".to_string());
         };
         target_paths_by_old_path.insert(old_path.clone(), next_path.clone());
-        let old_key = user_state_entity_key(&json!({
-            "kind": "reading",
-            "work": target_work_json,
-            "chapter": { "chapterPath": old_path },
-        }))?;
-        let new_key = user_state_entity_key(&json!({
-            "kind": "reading",
-            "work": target_work_json,
-            "chapter": chapter_reference_json(next_ch),
-        }))?;
+        let old_key = user_state_entity_key(&UserStateEntityDto::Reading {
+            work: target.clone(),
+            chapter: UserStateChapterReferenceDto {
+                chapter_path: old_path.clone(),
+                composition_entry_id: None,
+                name: None,
+            },
+        })?;
+        let new_key = user_state_entity_key(&UserStateEntityDto::Reading {
+            work: target.clone(),
+            chapter: chapter_reference_dto(next_ch),
+        })?;
         sqlx::query(
             "INSERT OR IGNORE INTO user_state_private(entity_key, public_value_json) \
              SELECT ?2, public_value_json FROM user_state_private WHERE entity_key = ?1",
@@ -260,8 +260,8 @@ pub async fn remap_pending_user_state_in_tx(
     let target_key = user_state_work_key(&target);
 
     struct PendingRemap {
-        entity: JsonValue,
-        value: JsonValue,
+        entity: UserStateEntityDto,
+        value: UserStateValueDto,
         sequence: i64,
         from_source: bool,
         from_keys: Vec<String>,
@@ -273,15 +273,14 @@ pub async fn remap_pending_user_state_in_tx(
 
     for row in pending_intents_for_works_in_tx(conn, &[&source_key, &target_key]).await? {
         let (entity, value) = intent_from_row(&row)?;
-        let Some(work_obj) = entity.get("work") else {
+        let Some(work_ref) = entity.work() else {
             continue;
         };
-        let work_key = user_state_work_key(&parse_work_reference(work_obj)?);
+        let work_key = user_state_work_key(work_ref);
         if work_key != source_key && work_key != target_key {
             continue;
         }
-        let kind = entity["kind"].as_str().unwrap_or("");
-        if kind == "composition" {
+        if matches!(entity, UserStateEntityDto::Composition { .. }) {
             continue;
         }
         let from_source = work_key == source_key;
@@ -290,53 +289,64 @@ pub async fn remap_pending_user_state_in_tx(
         let mut did_remap = false;
 
         if from_source {
-            if matches!(kind, "reading" | "bookmark") {
-                let ch_path = entity["chapter"]["chapterPath"].as_str().unwrap_or("");
-                let Some(ch) = remap_chapter(ch_path) else {
-                    continue;
-                };
-                mapped_ent["work"] = target_work_json.clone();
-                mapped_ent["chapter"] = chapter_reference_json(ch);
-                did_remap = true;
-            } else if kind == "resume" {
-                let ch = match value.get("chapter").filter(|v| !v.is_null()) {
-                    Some(raw_ch) => {
-                        let ch_path = raw_ch["chapterPath"].as_str().unwrap_or("");
-                        let Some(found) = remap_chapter(ch_path) else {
-                            continue;
-                        };
-                        Some(found)
+            match &entity {
+                UserStateEntityDto::Reading { chapter, .. }
+                | UserStateEntityDto::Bookmark { chapter, .. } => {
+                    let Some(ch) = remap_chapter(&chapter.chapter_path) else {
+                        continue;
+                    };
+                    if let Some(work_mut) = mapped_ent.work_mut() {
+                        *work_mut = target.clone();
                     }
-                    None => None,
-                };
-                mapped_ent = json!({ "kind": "resume", "work": target_work_json });
-                mapped_val["chapter"] = match ch {
-                    Some(c) => chapter_reference_json(c),
-                    None => JsonValue::Null,
-                };
-                mapped_val["anchor"] = JsonValue::Null;
-                did_remap = true;
-            } else {
-                mapped_ent["work"] = target_work_json.clone();
-                did_remap = true;
-            }
-        } else if matches!(kind, "reading" | "bookmark") {
-            let ch_path = entity["chapter"]["chapterPath"].as_str().unwrap_or("");
-            if let Some(new_path) = target_paths_by_old_path.get(ch_path) {
-                if let Some(&next_ch) = target_by_path.get(new_path.as_str()) {
-                    mapped_ent["chapter"] = chapter_reference_json(next_ch);
+                    if let Some(ch_mut) = mapped_ent.chapter_mut() {
+                        *ch_mut = chapter_reference_dto(ch);
+                    }
+                    did_remap = true;
+                }
+                UserStateEntityDto::Resume { .. } => {
+                    let UserStateValueDto::Resume(ref resume_val) = value else {
+                        continue;
+                    };
+                    let ch = match &resume_val.chapter {
+                        Some(raw_ch) => {
+                            let Some(found) = remap_chapter(&raw_ch.chapter_path) else {
+                                continue;
+                            };
+                            Some(chapter_reference_dto(found))
+                        }
+                        None => None,
+                    };
+                    mapped_ent = UserStateEntityDto::Resume {
+                        work: target.clone(),
+                    };
+                    mapped_val = UserStateValueDto::Resume(UserStateResumeValueDto {
+                        chapter: ch,
+                        anchor: None,
+                        opened_at: resume_val.opened_at,
+                    });
+                    did_remap = true;
+                }
+                _ => {
+                    if let Some(work_mut) = mapped_ent.work_mut() {
+                        *work_mut = target.clone();
+                    }
                     did_remap = true;
                 }
             }
-        } else if kind == "resume" {
-            if let Some(ch_path) = value
-                .get("chapter")
-                .and_then(|c| c.get("chapterPath"))
-                .and_then(JsonValue::as_str)
-            {
-                if let Some(new_path) = target_paths_by_old_path.get(ch_path) {
+        } else if let Some(ch_ref) = entity.chapter() {
+            if let Some(new_path) = target_paths_by_old_path.get(&ch_ref.chapter_path) {
+                if let Some(&next_ch) = target_by_path.get(new_path.as_str()) {
+                    if let Some(ch_mut) = mapped_ent.chapter_mut() {
+                        *ch_mut = chapter_reference_dto(next_ch);
+                    }
+                    did_remap = true;
+                }
+            }
+        } else if let UserStateValueDto::Resume(ref mut resume_val) = mapped_val {
+            if let Some(ref current_ch) = resume_val.chapter {
+                if let Some(new_path) = target_paths_by_old_path.get(&current_ch.chapter_path) {
                     if let Some(&next_ch) = target_by_path.get(new_path.as_str()) {
-                        mapped_val["chapter"] = chapter_reference_json(next_ch);
+                        resume_val.chapter = Some(chapter_reference_dto(next_ch));
                         did_remap = true;
                     }
                 }
@@ -358,32 +368,43 @@ pub async fn remap_pending_user_state_in_tx(
         if let Some(prev) = latest.get(&key) {
             if prev.from_source && from_source {
                 let mut merged_val = mapped_val.clone();
-                if kind == "reading" {
-                    let lp = prev.value["progress"].as_f64().unwrap_or(0.0);
-                    let rp = mapped_val["progress"].as_f64().unwrap_or(0.0);
-                    let lr = prev.value.get("readAt").and_then(JsonValue::as_i64);
-                    let rr = mapped_val.get("readAt").and_then(JsonValue::as_i64);
-                    let any_positive = lp > 0.0 || lr.is_some() || rp > 0.0 || rr.is_some();
-                    merged_val = if any_positive {
-                        let max_read = match (lr, rr) {
-                            (None, r) => r,
-                            (l, None) => l,
-                            (Some(l), Some(r)) => Some(l.max(r)),
+                match (&prev.value, &mapped_val) {
+                    (
+                        UserStateValueDto::Reading(left),
+                        UserStateValueDto::Reading(right),
+                    ) => {
+                        let any_positive = left.progress > 0.0
+                            || left.read_at.is_some()
+                            || right.progress > 0.0
+                            || right.read_at.is_some();
+                        merged_val = if any_positive {
+                            let max_read = match (left.read_at, right.read_at) {
+                                (None, r) => r,
+                                (l, None) => l,
+                                (Some(l), Some(r)) => Some(l.max(r)),
+                            };
+                            let val = UserStateValueDto::Reading(UserStateReadingValueDto {
+                                progress: left.progress.max(right.progress),
+                                read_at: max_read,
+                            });
+                            validate_user_state_value("reading", &val)?;
+                            val
+                        } else {
+                            UserStateValueDto::Reading(UserStateReadingValueDto {
+                                progress: 0.0,
+                                read_at: None,
+                            })
                         };
-                        parse_user_state_value(
-                            "reading",
-                            &json!({
-                                "progress": lp.max(rp),
-                                "readAt": max_read,
-                            }),
-                        )?
-                    } else {
-                        json!({ "progress": 0, "readAt": null })
-                    };
-                } else if kind == "bookmark" {
-                    let lb = prev.value["bookmarked"].as_bool().unwrap_or(false);
-                    let rb = mapped_val["bookmarked"].as_bool().unwrap_or(false);
-                    merged_val = json!({ "bookmarked": lb || rb });
+                    }
+                    (
+                        UserStateValueDto::Bookmark(left),
+                        UserStateValueDto::Bookmark(right),
+                    ) => {
+                        merged_val = UserStateValueDto::Bookmark(UserStateBookmarkValueDto {
+                            bookmarked: left.bookmarked || right.bookmarked,
+                        });
+                    }
+                    _ => {}
                 }
                 let seq = prev.sequence.max(row.sequence);
                 latest.insert(
@@ -452,7 +473,7 @@ pub async fn remap_pending_user_state_in_tx(
             Err(MaterializeError::Deferred(_)) => {}
             Err(MaterializeError::Fatal(err)) => return Err(err),
         }
-        if item.entity["kind"].as_str() == Some("reading") {
+        if matches!(item.entity, UserStateEntityDto::Reading { .. }) {
             let ek = user_state_entity_key(&item.entity)?;
             sqlx::query("DELETE FROM user_state_private WHERE entity_key = ?1")
                 .bind(&ek)
@@ -492,19 +513,17 @@ pub async fn transfer_settled_novel_merge_resume_in_tx(
     let Some(target) = work_reference_in_tx(conn, target_novel_id).await? else {
         return Ok(None);
     };
-    let source_resume_key = user_state_entity_key(&json!({
-        "kind": "resume",
-        "work": serde_json::to_value(&source).unwrap(),
-    }))?;
-    let target_resume_key = user_state_entity_key(&json!({
-        "kind": "resume",
-        "work": serde_json::to_value(&target).unwrap(),
-    }))?;
+    let source_resume_key = user_state_entity_key(&UserStateEntityDto::Resume {
+        work: source.clone(),
+    })?;
+    let target_resume_key = user_state_entity_key(&UserStateEntityDto::Resume {
+        work: target.clone(),
+    })?;
 
     async fn read_latest_resume(
         conn: &mut SqliteConnection,
         resume_key: &str,
-    ) -> Result<Option<JsonValue>, String> {
+    ) -> Result<Option<UserStateResumeValueDto>, String> {
         let intent_row = sqlx::query(
             "SELECT sequence, entity_key, entity_json, value_json, seed \
              FROM user_state_intent WHERE entity_key = ?1",
@@ -524,7 +543,9 @@ pub async fn transfer_settled_novel_merge_resume_in_tx(
         if let Some(ref ir) = intent_row {
             if ir.seed == 0 {
                 let (_, val) = intent_from_row(ir)?;
-                return Ok(Some(val));
+                if let UserStateValueDto::Resume(resume) = val {
+                    return Ok(Some(resume));
+                }
             }
         }
         let rec_payloads: Vec<String> = sqlx::query_scalar(
@@ -538,22 +559,23 @@ pub async fn transfer_settled_novel_merge_resume_in_tx(
             let raw: JsonValue = serde_json::from_str(&payload)
                 .map_err(|err| format!("db user state migration: parse resume record: {err}"))?;
             let parsed = parse_user_state_record(&raw)?;
-            if parsed.entity["kind"].as_str() == Some("resume") {
-                return Ok(Some(parsed.value));
+            if let (UserStateEntityDto::Resume { .. }, UserStateValueDto::Resume(resume)) =
+                (parsed.entity, parsed.value)
+            {
+                return Ok(Some(resume));
             }
         }
         if let Some(ref ir) = intent_row {
             let (_, val) = intent_from_row(ir)?;
-            return Ok(Some(val));
+            if let UserStateValueDto::Resume(resume) = val {
+                return Ok(Some(resume));
+            }
         }
         Ok(None)
     }
 
     let source_resume = read_latest_resume(conn, &source_resume_key).await?;
-    let has_source_chapter = source_resume
-        .as_ref()
-        .and_then(|v| v.get("chapter"))
-        .is_some_and(|c| !c.is_null());
+    let has_source_chapter = source_resume.as_ref().is_some_and(|v| v.chapter.is_some());
     if has_source_chapter {
         record_resume_cleared_in_tx(conn, ctx, Some(&[source_novel_id])).await?;
     }
@@ -561,12 +583,11 @@ pub async fn transfer_settled_novel_merge_resume_in_tx(
         return Ok(None);
     }
     let source_resume = source_resume.unwrap();
-    let src_ch_path = source_resume["chapter"]["chapterPath"]
-        .as_str()
-        .unwrap_or("");
-    let src_entry_id = source_resume["chapter"]
-        .get("compositionEntryId")
-        .and_then(JsonValue::as_str);
+    let Some(ref src_ch) = source_resume.chapter else {
+        return Ok(None);
+    };
+    let src_ch_path = src_ch.chapter_path.as_str();
+    let src_entry_id = src_ch.composition_entry_id.as_deref();
 
     let ch_sql = format!("{USER_CHAPTER_SELECT} WHERE c.novel_id IN (?1, ?2)");
     let mut chapters: Vec<UserChapterRow> = sqlx::query(AssertSqlSafe(ch_sql))
@@ -587,10 +608,8 @@ pub async fn transfer_settled_novel_merge_resume_in_tx(
     else {
         return Ok(None);
     };
-    let orig_ref = chapter_reference_json(original);
-    let orig_entry_id = orig_ref
-        .get("compositionEntryId")
-        .and_then(JsonValue::as_str);
+    let orig_ref = chapter_reference_dto(original);
+    let orig_entry_id = orig_ref.composition_entry_id.as_deref();
     if orig_entry_id.is_some() && orig_entry_id != src_entry_id {
         return Ok(None);
     }
@@ -601,14 +620,14 @@ pub async fn transfer_settled_novel_merge_resume_in_tx(
         return Ok(None);
     };
 
-    let opened_at = source_resume.get("openedAt").and_then(JsonValue::as_i64);
-    let next_val = json!({
-        "chapter": chapter_reference_json(mapped),
-        "anchor": null,
-        "openedAt": opened_at,
-    });
+    let opened_at = source_resume.opened_at;
+    let next_val = UserStateResumeValueDto {
+        chapter: Some(chapter_reference_dto(mapped)),
+        anchor: None,
+        opened_at,
+    };
     if let Some(target_resume) = read_latest_resume(conn, &target_resume_key).await? {
-        if target_resume.get("chapter").is_some_and(|c| !c.is_null())
+        if target_resume.chapter.is_some()
             && merge_user_state_resume(&target_resume, &next_val)? != next_val
         {
             return Ok(None);
@@ -619,8 +638,8 @@ pub async fn transfer_settled_novel_merge_resume_in_tx(
         conn,
         ctx,
         &[(
-            json!({ "kind": "resume", "work": serde_json::to_value(&target).unwrap() }),
-            next_val,
+            UserStateEntityDto::Resume { work: target },
+            UserStateValueDto::Resume(next_val),
         )],
         false,
     )
@@ -686,19 +705,20 @@ pub async fn remap_unattempted_chapter_paths_in_tx(
         if old_path == &chapter.chapter_path {
             continue;
         }
-        let work_json = chapter_work_json(&chapter);
-        let work_dto = parse_work_reference(&work_json)?;
+        let work_dto = chapter_work_dto(&chapter);
         let work_key = user_state_work_key(&work_dto);
-        let old_reading_key = user_state_entity_key(&json!({
-            "kind": "reading",
-            "work": work_json,
-            "chapter": { "chapterPath": old_path },
-        }))?;
-        let new_reading_key = user_state_entity_key(&json!({
-            "kind": "reading",
-            "work": work_json,
-            "chapter": chapter_reference_json(&chapter),
-        }))?;
+        let old_reading_key = user_state_entity_key(&UserStateEntityDto::Reading {
+            work: work_dto.clone(),
+            chapter: UserStateChapterReferenceDto {
+                chapter_path: old_path.clone(),
+                composition_entry_id: None,
+                name: None,
+            },
+        })?;
+        let new_reading_key = user_state_entity_key(&UserStateEntityDto::Reading {
+            work: work_dto,
+            chapter: chapter_reference_dto(&chapter),
+        })?;
         sqlx::query(
             "INSERT OR IGNORE INTO user_state_private(entity_key, public_value_json) \
              SELECT ?2, public_value_json FROM user_state_private WHERE entity_key = ?1",
@@ -711,30 +731,28 @@ pub async fn remap_unattempted_chapter_paths_in_tx(
 
         for row in &intents {
             let (ent, val) = intent_from_row(row)?;
-            let Some(ent_work) = ent.get("work") else {
+            let Some(ent_work) = ent.work() else {
                 continue;
             };
-            if user_state_work_key(&parse_work_reference(ent_work)?) != work_key {
+            if user_state_work_key(ent_work) != work_key {
                 continue;
             }
-            let kind = ent["kind"].as_str().unwrap_or("");
-            let mut next_pair: Option<(JsonValue, JsonValue)> = None;
-            if matches!(kind, "reading" | "bookmark")
-                && ent["chapter"]["chapterPath"].as_str() == Some(old_path.as_str())
-            {
+            let mut next_pair: Option<(UserStateEntityDto, UserStateValueDto)> = None;
+            if ent.chapter().is_some_and(|ch| ch.chapter_path == *old_path) {
                 let mut next_ent = ent.clone();
-                next_ent["chapter"] = chapter_reference_json(&chapter);
+                if let Some(ch_mut) = next_ent.chapter_mut() {
+                    *ch_mut = chapter_reference_dto(&chapter);
+                }
                 next_pair = Some((next_ent, val));
-            } else if kind == "resume"
-                && val
-                    .get("chapter")
-                    .and_then(|c| c.get("chapterPath"))
-                    .and_then(JsonValue::as_str)
-                    == Some(old_path.as_str())
-            {
-                let mut next_val = val.clone();
-                next_val["chapter"] = chapter_reference_json(&chapter);
-                next_pair = Some((ent, next_val));
+            } else if let UserStateValueDto::Resume(mut resume_val) = val {
+                if resume_val
+                    .chapter
+                    .as_ref()
+                    .is_some_and(|ch| ch.chapter_path == *old_path)
+                {
+                    resume_val.chapter = Some(chapter_reference_dto(&chapter));
+                    next_pair = Some((ent, UserStateValueDto::Resume(resume_val)));
+                }
             }
             let Some((next_ent, next_val)) = next_pair else {
                 continue;

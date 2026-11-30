@@ -3,7 +3,17 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import "./incoming-chapter-number-reconciliation";
 vi.mock("./migration-feed-state", () => ({ listIncomingMigrationSummaries: vi.fn(async () => []) }));
 vi.mock("./chapters", () => ({ fetchServerChapters: mocks.chapters }));
-vi.mock("../../db/queries/content-sync", () => ({ listNovelMigrations: vi.fn(async () => []), isNovelMigrationSourceHeld: vi.fn(async () => false), cacheServerChapters: mocks.cache, readContentSyncCache: vi.fn(async () => null), writeContentSyncCache: vi.fn() }));
+vi.mock("../../db/queries/content-sync", () => ({
+  listNovelMigrations: vi.fn(async () => []),
+  isNovelMigrationSourceHeld: vi.fn(async () => false),
+  cacheServerChapters: mocks.cache,
+  readWorkSyncCache: vi.fn(async () => null),
+  writeWorkSyncCache: vi.fn(),
+  readWorkDeletionExclusionsCache: vi.fn(async () => null),
+  writeWorkDeletionExclusionsCache: vi.fn(),
+  readChapterDeletionExclusionsCache: vi.fn(async () => null),
+  writeChapterDeletionExclusionsCache: vi.fn(),
+}));
 import type { NovelMetadataV1 } from "../work-metadata";
 
 const mocks = vi.hoisted(() => ({

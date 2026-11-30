@@ -2,13 +2,12 @@ use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sqlx::{AssertSqlSafe, FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use tauri::{AppHandle, State};
 
 use crate::database::AppDatabase;
 use crate::db::tx::{with_write_tx, TxOptions};
-use crate::db::vpn::{parse_job_value, parse_stored_chapter_download_job, ChapterDownloadJobDto};
+use crate::db::vpn::{parse_stored_chapter_download_job, ChapterDownloadJobDto};
 use crate::db::DbMutationEnvelope;
 
 const BYTES_PER_MIB: usize = 1024 * 1024;
@@ -164,37 +163,28 @@ pub async fn list_pending_vpn_queue_jobs_in_conn(
 pub async fn enqueue_pending_vpn_jobs_in_tx(
     conn: &mut SqliteConnection,
     batch_id: &str,
-    jobs: &[Value],
+    jobs: &[ChapterDownloadJobDto],
     now: i64,
 ) -> Result<(), String> {
     require_batch_id(batch_id)?;
     let mut captured: Vec<(ChapterDownloadJobDto, String)> = Vec::with_capacity(jobs.len());
     for raw_job in jobs {
-        let mut obj = raw_job
-            .as_object()
-            .cloned()
-            .ok_or_else(|| "Invalid VPN download queue payload.".to_string())?;
-        let job_id = obj.get("id").and_then(Value::as_i64).unwrap_or_default();
-        let has_plan = obj.get("vpnPlanId").is_some_and(|v| !v.is_null());
-        let has_range = obj.get("vpnRangeId").is_some_and(|v| !v.is_null());
-        let conflicting_batch = match obj.get("vpnBatchId") {
-            None | Some(Value::Null) => false,
-            Some(Value::String(existing)) => existing != batch_id,
-            Some(_) => true,
-        };
+        let mut job = raw_job.clone();
+        let has_plan = job.vpn_plan_id.is_some();
+        let has_range = job.vpn_range_id.is_some();
+        let conflicting_batch = job
+            .vpn_batch_id
+            .as_deref()
+            .is_some_and(|existing| existing != batch_id);
         if has_plan || has_range || conflicting_batch {
-            return Err(format!("Chapter {job_id} already has another VPN owner."));
+            return Err(format!("Chapter {} already has another VPN owner.", job.id()));
         }
-        obj.insert(
-            "vpnBatchId".to_string(),
-            Value::String(batch_id.to_string()),
-        );
-        let value = Value::Object(obj);
-        let job_json = serde_json::to_string(&value)
+        job.vpn_batch_id = Some(batch_id.to_string());
+        job.validate()?;
+        let job_json = serde_json::to_string(&job)
             .map_err(|err| format!("serialize pending VPN download job: {err}"))?;
         assert_inline_budget(&job_json, "Pending VPN download job")?;
-        let parsed = parse_job_value(&value)?;
-        let validated = parse_stored_chapter_download_job(parsed.id(), &job_json)?;
+        let validated = parse_stored_chapter_download_job(job.id(), &job_json)?;
         captured.push((validated, job_json));
     }
 
@@ -272,19 +262,12 @@ pub async fn adopt_ordinary_queue_jobs_in_tx(
                 parsed.id()
             ));
         }
-        let mut adopted_val = serde_json::to_value(&parsed)
-            .map_err(|err| format!("serialize ordinary queue job: {err}"))?;
-        adopted_val
-            .as_object_mut()
-            .expect("validated job object")
-            .insert(
-                "vpnBatchId".to_string(),
-                Value::String(batch_id.to_string()),
-            );
-        let adopted_json = serde_json::to_string(&adopted_val)
+        let mut adopted_job = parsed;
+        adopted_job.vpn_batch_id = Some(batch_id.to_string());
+        adopted_job.validate()?;
+        let adopted_json = serde_json::to_string(&adopted_job)
             .map_err(|err| format!("serialize adopted VPN download job: {err}"))?;
         assert_inline_budget(&adopted_json, "Pending VPN download job")?;
-        let adopted_job = parse_job_value(&adopted_val)?;
         captured.push((row.clone(), adopted_job, adopted_json));
     }
 
@@ -1246,7 +1229,7 @@ pub async fn db_download_queue_list_pending_vpn(
 pub async fn db_download_queue_enqueue_pending_vpn(
     db: State<'_, AppDatabase>,
     batch_id: String,
-    jobs: Vec<Value>,
+    jobs: Vec<ChapterDownloadJobDto>,
 ) -> Result<DbMutationEnvelope<()>, String> {
     let now = now_ms()?;
     with_write_tx(db.writer(), queue_tx_options(), |conn, _ctx| {
@@ -1459,8 +1442,8 @@ mod tests {
     use crate::db::test_support::open_test_db;
     use serde_json::json;
 
-    fn sample_job(id: i64) -> Value {
-        json!({
+    fn sample_job(id: i64) -> ChapterDownloadJobDto {
+        serde_json::from_value(json!({
             "id": id,
             "pluginId": "source",
             "novelId": 42,
@@ -1468,7 +1451,8 @@ mod tests {
             "chapterPath": format!("/{id}"),
             "title": format!("Chapter {id}"),
             "batchId": "ordinary-batch"
-        })
+        }))
+        .unwrap()
     }
 
     #[tokio::test]

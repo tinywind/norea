@@ -44,6 +44,7 @@ use super::user_state::{
 };
 use super::work_metadata::{
     canonical_json_value, decode_base64, encode_base64, flush_dirty_in_tx, parse_novel_metadata,
+    NovelMetadataV1Dto, WorkMetadataCoverDto, WorkMetadataIdentityDto, WorkMetadataNovelDto,
 };
 use super::{decode_sqlite_f64, decode_sqlite_opt_f64, DbMutationEnvelope, ReadMode};
 
@@ -91,66 +92,237 @@ fn is_valid_asset_key(key: &str) -> bool {
     bytes.all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
 }
 
-pub fn is_valid_chapter_payload_inventory(value: &JsonValue) -> bool {
-    let Some(obj) = value.as_object() else {
-        return false;
-    };
-    let valid_digest = |digest: &JsonValue| -> bool {
-        let Some(d) = digest.as_object() else {
-            return false;
-        };
-        let Some(sha) = d.get("sha256").and_then(JsonValue::as_str) else {
-            return false;
-        };
-        let Some(bytes) = d.get("bytes").and_then(JsonValue::as_i64) else {
-            return false;
-        };
-        is_valid_hex_sha256(sha) && (0..=MAX_SAFE_INT_I64).contains(&bytes)
-    };
-    match obj.get("body") {
-        Some(JsonValue::Null) => {}
-        Some(body) if valid_digest(body) => {}
-        _ => return false,
+fn deserialize_present_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+fn serialize_js_number<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    if !value.is_finite() {
+        return Err(serde::ser::Error::custom("number must be finite"));
     }
-    let Some(stored_assets) = obj.get("storedAssets").and_then(JsonValue::as_array) else {
-        return false;
+    if value.fract() == 0.0
+        && *value >= -(MAX_SAFE_INT_I64 as f64)
+        && *value <= (MAX_SAFE_INT_I64 as f64)
+    {
+        serializer.serialize_i64(if *value == 0.0 { 0 } else { *value as i64 })
+    } else {
+        serializer.serialize_f64(*value)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterPayloadDigestDto {
+    pub sha256: String,
+    pub bytes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterPayloadAssetDto {
+    pub key: String,
+    pub sha256: String,
+    pub bytes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterPayloadInventoryDto {
+    pub body: Option<ChapterPayloadDigestDto>,
+    pub expected_asset_keys: Option<Vec<String>>,
+    pub stored_assets: Vec<ChapterPayloadAssetDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplicitSourceContentDiscardDto {
+    pub approved_by_user: bool,
+    pub expected_source_inventory: ChapterPayloadInventoryDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NovelMigrationTargetMetadataDto {
+    pub novel: WorkMetadataNovelDto,
+    pub cover: Option<WorkMetadataCoverDto>,
+    #[serde(default)]
+    pub cover_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkMigrationSnapshotWorkDto {
+    pub id: String,
+    pub revision: String,
+    pub identity: WorkMetadataIdentityDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<NovelMetadataV1Dto>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present_nullable"
+    )]
+    pub cover_sha256: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkMigrationSnapshotChapterDto {
+    pub id: String,
+    pub revision: String,
+    pub chapter_path: String,
+    pub chapter_number: Option<String>,
+    pub complete: bool,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkMigrationSnapshotDto {
+    pub work: WorkMigrationSnapshotWorkDto,
+    pub chapters: Vec<WorkMigrationSnapshotChapterDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationLineageWorkDto {
+    pub id: String,
+    pub revision: String,
+    pub identity: WorkMetadataIdentityDto,
+    pub metadata: NovelMetadataV1Dto,
+    pub cover_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationLineageChapterDto {
+    pub id: String,
+    pub revision: String,
+    pub chapter_path: String,
+    pub chapter_number: Option<String>,
+    #[serde(serialize_with = "serialize_js_number")]
+    pub position: f64,
+    pub name: String,
+    pub complete: bool,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationLineageChapterDecisionDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discard_source_content: Option<bool>,
+    pub source_chapter_path: String,
+    pub source_chapter_number: Option<String>,
+    pub target_chapter_path: Option<String>,
+    pub target_chapter_number: Option<String>,
+    pub source_metadata_verified: bool,
+    pub target_metadata_verified: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MigrationLineageMappingDecisionDto {
+    #[serde(rename = "copy-source")]
+    CopySource,
+    #[serde(rename = "keep-target")]
+    KeepTarget,
+    #[serde(rename = "delete-source")]
+    DeleteSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationLineageMappingDto {
+    pub source: MigrationLineageChapterDto,
+    pub decision: MigrationLineageMappingDecisionDto,
+    pub target: Option<MigrationLineageChapterDto>,
+    pub target_inventory: Option<ChapterPayloadInventoryDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationLineageDeletedSourceDto {
+    pub revision: String,
+    pub sequence: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkMigrationLineageDto {
+    pub sequence: i64,
+    pub operation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_operation_id: Option<String>,
+    pub source_work: MigrationLineageWorkDto,
+    pub target_work: MigrationLineageWorkDto,
+    pub deleted_source: MigrationLineageDeletedSourceDto,
+    pub mappings: Vec<MigrationLineageMappingDto>,
+    pub chapter_decisions: Vec<MigrationLineageChapterDecisionDto>,
+    pub full_decision_coverage: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IncomingMigrationStatusDto {
+    Pending,
+    Failed,
+    Blocked,
+    Completed,
+    Inactive,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingMigrationRecordDto {
+    pub version: i64,
+    pub server_url: String,
+    pub operation_id: String,
+    pub sequence: i64,
+    pub source: WorkMetadataIdentityDto,
+    pub target: WorkMetadataIdentityDto,
+    pub status: IncomingMigrationStatusDto,
+    pub lineage: WorkMigrationLineageDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+pub fn is_valid_chapter_payload_inventory(inv: &ChapterPayloadInventoryDto) -> bool {
+    let valid_digest = |sha256: &str, bytes: i64| -> bool {
+        is_valid_hex_sha256(sha256) && (0..=MAX_SAFE_INT_I64).contains(&bytes)
     };
-    if stored_assets.len() > 100_000 {
+    if let Some(ref body) = inv.body {
+        if !valid_digest(&body.sha256, body.bytes) {
+            return false;
+        }
+    }
+    if inv.stored_assets.len() > 100_000 {
         return false;
     }
-    match obj.get("expectedAssetKeys") {
-        Some(JsonValue::Null) => {}
-        Some(JsonValue::Array(keys)) => {
-            if keys.len() > 100_000 {
+    if let Some(ref keys) = inv.expected_asset_keys {
+        if keys.len() > 100_000 {
+            return false;
+        }
+        let mut exact = HashSet::with_capacity(keys.len());
+        let mut lower = HashSet::with_capacity(keys.len());
+        for key in keys {
+            if !is_valid_asset_key(key)
+                || !exact.insert(key.as_str())
+                || !lower.insert(key.to_ascii_lowercase())
+            {
                 return false;
             }
-            let mut exact = HashSet::with_capacity(keys.len());
-            let mut lower = HashSet::with_capacity(keys.len());
-            for raw_key in keys {
-                let Some(k) = raw_key.as_str() else {
-                    return false;
-                };
-                if !is_valid_asset_key(k)
-                    || !exact.insert(k)
-                    || !lower.insert(k.to_ascii_lowercase())
-                {
-                    return false;
-                }
-            }
         }
-        _ => return false,
     }
-    let mut seen = HashSet::with_capacity(stored_assets.len());
-    for asset in stored_assets {
-        let Some(asset_obj) = asset.as_object() else {
-            return false;
-        };
-        let Some(key) = asset_obj.get("key").and_then(JsonValue::as_str) else {
-            return false;
-        };
-        if !is_valid_asset_key(key)
-            || !seen.insert(key.to_ascii_lowercase())
-            || !valid_digest(asset)
+    let mut seen = HashSet::with_capacity(inv.stored_assets.len());
+    for asset in &inv.stored_assets {
+        if !is_valid_asset_key(&asset.key)
+            || !seen.insert(asset.key.to_ascii_lowercase())
+            || !valid_digest(&asset.sha256, asset.bytes)
         {
             return false;
         }
@@ -840,7 +1012,7 @@ pub struct PreparedNovelMergeDownloadDto {
     #[serde(default)]
     pub media_complete: Option<bool>,
     #[serde(default)]
-    pub target_inventory: Option<JsonValue>,
+    pub target_inventory: Option<ChapterPayloadInventoryDto>,
     #[serde(default)]
     pub target_inventory_body_only: Option<bool>,
 }
@@ -859,7 +1031,7 @@ pub struct IncomingMigrationCommitDto {
     pub server_url: String,
     pub expected_operation_id: String,
     pub expected_sequence: i64,
-    pub chain: Vec<JsonValue>,
+    pub chain: Vec<WorkMigrationLineageDto>,
     #[serde(default)]
     pub release_target_work: Option<ReleaseMigratedTargetWorkDto>,
 }
@@ -882,9 +1054,9 @@ pub struct ApplyNovelMergeInputDto {
     #[serde(default)]
     pub content_sync_server_url: Option<String>,
     #[serde(default)]
-    pub content_sync_source_snapshot: Option<JsonValue>,
+    pub content_sync_source_snapshot: Option<WorkMigrationSnapshotDto>,
     #[serde(default)]
-    pub content_sync_target_metadata: Option<JsonValue>,
+    pub content_sync_target_metadata: Option<NovelMigrationTargetMetadataDto>,
     #[serde(default)]
     pub incoming_migration_commit: Option<IncomingMigrationCommitDto>,
     #[serde(default)]
@@ -906,7 +1078,7 @@ pub struct RecordPendingNovelMergeDownloadDto {
     pub source_chapter_id: i64,
     pub transferred_from_source: bool,
     #[serde(default)]
-    pub target_inventory: Option<JsonValue>,
+    pub target_inventory: Option<ChapterPayloadInventoryDto>,
     #[serde(default)]
     pub target_inventory_body_only: Option<bool>,
 }
@@ -921,11 +1093,11 @@ pub struct RecordPendingNovelMergeInputDto {
     #[serde(default)]
     pub skip_source_content_chapter_ids: Vec<i64>,
     #[serde(default)]
-    pub explicit_server_discard_by_source_id: HashMap<i64, JsonValue>,
+    pub explicit_server_discard_by_source_id: HashMap<i64, ExplicitSourceContentDiscardDto>,
     #[serde(default)]
-    pub source_snapshot: Option<JsonValue>,
+    pub source_snapshot: Option<WorkMigrationSnapshotDto>,
     #[serde(default)]
-    pub target_metadata: Option<JsonValue>,
+    pub target_metadata: Option<NovelMigrationTargetMetadataDto>,
     pub prepared_downloads: Vec<RecordPendingNovelMergeDownloadDto>,
 }
 
@@ -997,12 +1169,12 @@ pub async fn record_pending_novel_merge_in_tx(
     let tgt_novel_id = tgt_novel_id.unwrap();
 
     if let Some(ref expected) = input.target_metadata {
-        let Some(exp_obj) = expected.as_object() else {
-            return Err("The captured target metadata is invalid. No novels were merged.".to_string());
-        };
-        let exp_novel = exp_obj.get("novel").cloned().unwrap_or(JsonValue::Null);
-        let exp_cover = exp_obj.get("cover").cloned().unwrap_or(JsonValue::Null);
-        let exp_cover_sha = exp_obj.get("coverSha256");
+        let exp_novel = serde_json::to_value(&expected.novel).map_err(|_| {
+            "The captured target metadata is invalid. No novels were merged.".to_string()
+        })?;
+        let exp_cover = serde_json::to_value(&expected.cover).map_err(|_| {
+            "The captured target metadata is invalid. No novels were merged.".to_string()
+        })?;
 
         let candidate_doc = json!({
             "schemaVersion": 1,
@@ -1045,11 +1217,12 @@ pub async fn record_pending_novel_merge_in_tx(
             serde_json::to_string(&l).ok() == serde_json::to_string(&r).ok()
         };
 
-        let valid_sha = if exp_cover.is_null() {
-            matches!(exp_cover_sha, None | Some(JsonValue::Null))
+        let valid_sha = if expected.cover.is_none() {
+            expected.cover_sha256.is_none()
         } else {
-            exp_cover_sha
-                .and_then(JsonValue::as_str)
+            expected
+                .cover_sha256
+                .as_deref()
                 .is_some_and(is_valid_hex_sha256)
         };
 
@@ -1066,31 +1239,18 @@ pub async fn record_pending_novel_merge_in_tx(
         let target_has_cover = target_row
             .get::<Option<String>, _>("cover")
             .is_some_and(|c| !c.trim().is_empty());
-        let expected_has_cover = !exp_cover.is_null();
+        let expected_has_cover = expected.cover.is_some();
         if !same_json(&actual_novel, &exp_novel) || target_has_cover != expected_has_cover {
             return Err("The target metadata changed before the merge could commit.".to_string());
         }
     }
 
     if let Some(ref snap) = input.source_snapshot {
-        let valid_snap = snap
-            .as_object()
-            .and_then(|obj| {
-                let work = obj.get("work")?.as_object()?;
-                let ident = work.get("identity")?.as_object()?;
-                let rev = work.get("revision")?.as_str()?;
-                let chapters = obj.get("chapters")?.as_array()?;
-                Some(
-                    ident.get("pluginId").and_then(JsonValue::as_str) == Some(src_plugin.as_str())
-                        && ident.get("novelId").and_then(JsonValue::as_str)
-                            == Some(src_novel_id.as_str())
-                        && ident.get("novelPath").and_then(JsonValue::as_str)
-                            == Some(src_path.as_str())
-                        && !rev.is_empty()
-                        && chapters.len() <= 1_000_000,
-                )
-            })
-            .unwrap_or(false);
+        let valid_snap = snap.work.identity.plugin_id == src_plugin
+            && snap.work.identity.novel_id == src_novel_id
+            && snap.work.identity.novel_path == src_path
+            && !snap.work.revision.is_empty()
+            && snap.chapters.len() <= 1_000_000;
         if !valid_snap {
             return Err(
                 "The source server snapshot no longer matches the local work.".to_string(),
@@ -1188,22 +1348,18 @@ pub async fn record_pending_novel_merge_in_tx(
         }
 
         if let Some(explicit_discard) = input.explicit_server_discard_by_source_id.get(&row.id) {
-            let approved = explicit_discard
-                .get("approvedByUser")
-                .and_then(JsonValue::as_bool)
-                == Some(true);
-            let inv_valid = explicit_discard
-                .get("expectedSourceInventory")
-                .is_some_and(|inv| {
-                    is_valid_chapter_payload_inventory(inv)
-                        && inv.get("body").is_some_and(|b| !b.is_null())
-                });
+            let approved = explicit_discard.approved_by_user;
+            let inv_valid = is_valid_chapter_payload_inventory(
+                &explicit_discard.expected_source_inventory,
+            ) && explicit_discard.expected_source_inventory.body.is_some();
             if !approved || !inv_valid || artifact.is_some_and(|a| a.transferred_from_source) {
                 return Err(
                     "Explicit server content discard requires a verified source inventory without copying the source body."
                         .to_string(),
                 );
             }
+            let explicit_discard_json = serde_json::to_value(explicit_discard)
+                .map_err(|err| format!("db novel merge: encode explicit discard: {err}"))?;
             let mut item = serde_json::Map::new();
             item.insert("sourceChapterPath".to_string(), json!(row.path));
             item.insert("sourceChapterNumber".to_string(), json!(row.chapter_number));
@@ -1218,7 +1374,7 @@ pub async fn record_pending_novel_merge_in_tx(
             item.insert("decision".to_string(), JsonValue::Null);
             if let Some(dest) = destination {
                 item.insert("discardSourceContent".to_string(), json!(true));
-                item.insert("explicitSourceDiscard".to_string(), explicit_discard.clone());
+                item.insert("explicitSourceDiscard".to_string(), explicit_discard_json);
                 item.insert(
                     "targetChapter".to_string(),
                     json!({
@@ -1228,7 +1384,7 @@ pub async fn record_pending_novel_merge_in_tx(
                     }),
                 );
             } else {
-                item.insert("explicitSourceDiscard".to_string(), explicit_discard.clone());
+                item.insert("explicitSourceDiscard".to_string(), explicit_discard_json);
             }
             chapters_json.push(JsonValue::Object(item));
             continue;
@@ -1244,26 +1400,19 @@ pub async fn record_pending_novel_merge_in_tx(
         if decision == Some("keep-target") {
             let art = artifact.unwrap();
             let valid_keep = art.target_inventory.as_ref().is_some_and(|inv| {
-                if !is_valid_chapter_payload_inventory(inv)
-                    || inv.get("body").is_none_or(JsonValue::is_null)
-                {
+                if !is_valid_chapter_payload_inventory(inv) || inv.body.is_none() {
                     return false;
                 }
-                let stored_keys: HashSet<&str> = inv["storedAssets"]
-                    .as_array()
-                    .unwrap()
+                let stored_keys: HashSet<&str> = inv
+                    .stored_assets
                     .iter()
-                    .filter_map(|a| a.get("key").and_then(JsonValue::as_str))
+                    .map(|a| a.key.as_str())
                     .collect();
-                match inv.get("expectedAssetKeys") {
-                    Some(JsonValue::Null) => {
-                        art.target_inventory_body_only == Some(true) && stored_keys.is_empty()
-                    }
-                    Some(JsonValue::Array(expected_keys)) => expected_keys
+                match &inv.expected_asset_keys {
+                    None => art.target_inventory_body_only == Some(true) && stored_keys.is_empty(),
+                    Some(expected_keys) => expected_keys
                         .iter()
-                        .filter_map(JsonValue::as_str)
-                        .all(|k| stored_keys.contains(k)),
-                    _ => false,
+                        .all(|k| stored_keys.contains(k.as_str())),
                 }
             });
             if !valid_keep {
@@ -1301,7 +1450,9 @@ pub async fn record_pending_novel_merge_in_tx(
         }
         if decision == Some("keep-target") {
             if let Some(ref inv) = artifact.unwrap().target_inventory {
-                item.insert("expectedTargetInventory".to_string(), inv.clone());
+                let inv_json = serde_json::to_value(inv)
+                    .map_err(|err| format!("db novel merge: encode target inventory: {err}"))?;
+                item.insert("expectedTargetInventory".to_string(), inv_json);
             }
         }
         chapters_json.push(JsonValue::Object(item));
@@ -1332,10 +1483,14 @@ pub async fn record_pending_novel_merge_in_tx(
     job_obj.insert("targetLocalNovelId".to_string(), json!(input.target_novel_id));
     job_obj.insert("chapters".to_string(), JsonValue::Array(chapters_json));
     if let Some(ref snap) = input.source_snapshot {
-        job_obj.insert("sourceSnapshot".to_string(), snap.clone());
+        let snap_json = serde_json::to_value(snap)
+            .map_err(|err| format!("db novel merge: encode source snapshot: {err}"))?;
+        job_obj.insert("sourceSnapshot".to_string(), snap_json);
     }
     if let Some(ref meta) = input.target_metadata {
-        job_obj.insert("targetMetadata".to_string(), meta.clone());
+        let meta_json = serde_json::to_value(meta)
+            .map_err(|err| format!("db novel merge: encode target metadata: {err}"))?;
+        job_obj.insert("targetMetadata".to_string(), meta_json);
     }
     job_obj.insert(
         "status".to_string(),
@@ -1428,8 +1583,10 @@ impl Serialize for CanonicalLineageProof<'_> {
     }
 }
 
-pub fn immutable_lineage_proof(lineage: &JsonValue) -> Result<[u8; 32], String> {
-    let Some(obj) = lineage.as_object() else {
+pub fn immutable_lineage_proof(lineage: &WorkMigrationLineageDto) -> Result<[u8; 32], String> {
+    let raw = serde_json::to_value(lineage)
+        .map_err(|err| format!("db novel merge: encode lineage proof: {err}"))?;
+    let Some(obj) = raw.as_object() else {
         return Err(
             "Incoming work migration is invalid: expected an object. Synchronization was held."
                 .to_string(),
@@ -1496,14 +1653,13 @@ pub async fn commit_incoming_migration_in_tx(
     let server_url = normalize_content_server_url_strict(&commit.server_url, true)?;
     let mut required_ops: Vec<String> = Vec::with_capacity(commit.chain.len() + 1);
     for edge in &commit.chain {
-        let edge_op_id = edge
-            .get("operationId")
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| {
-                "The received work migration chain changed before its local commit.".to_string()
-            })?;
-        if !required_ops.iter().any(|existing| existing == edge_op_id) {
-            required_ops.push(edge_op_id.to_string());
+        if edge.operation_id.trim().is_empty() {
+            return Err(
+                "The received work migration chain changed before its local commit.".to_string(),
+            );
+        }
+        if !required_ops.iter().any(|existing| existing == &edge.operation_id) {
+            required_ops.push(edge.operation_id.clone());
         }
     }
     if !required_ops
@@ -1513,7 +1669,7 @@ pub async fn commit_incoming_migration_in_tx(
         required_ops.push(commit.expected_operation_id.clone());
     }
 
-    let mut saved_chain: HashMap<String, (String, JsonValue)> =
+    let mut saved_chain: HashMap<String, (String, IncomingMigrationRecordDto)> =
         HashMap::with_capacity(required_ops.len());
     for req_op in &required_ops {
         let expected_key = format!(
@@ -1530,70 +1686,45 @@ pub async fn commit_incoming_migration_in_tx(
         };
         let cache_key: String = row.get("cache_key");
         let payload: String = row.get("payload");
-        let parsed: JsonValue = serde_json::from_str(&payload).map_err(|_| {
+        let parsed: IncomingMigrationRecordDto = serde_json::from_str(&payload).map_err(|_| {
             "Incoming work migration is invalid: stored receipt. Synchronization was held."
                 .to_string()
         })?;
-        let op_id = parsed
-            .get("operationId")
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| {
-                "Incoming work migration is invalid: operation ID. Synchronization was held."
-                    .to_string()
-            })?
-            .to_string();
-        let stored_server = parsed
-            .get("serverUrl")
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| {
-                "Incoming work migration is invalid: server URL. Synchronization was held."
-                    .to_string()
-            })?;
-        if op_id != *req_op
+        if parsed.operation_id != *req_op
             || cache_key != expected_key
-            || normalize_content_server_url_strict(stored_server, true)? != server_url
+            || normalize_content_server_url_strict(&parsed.server_url, true)? != server_url
         {
             return Err(
                 "Incoming work migration is invalid: receipt cache identity. Synchronization was held."
                     .to_string(),
             );
         }
-        saved_chain.insert(op_id, (cache_key, parsed));
+        saved_chain.insert(parsed.operation_id.clone(), (cache_key, parsed));
     }
 
     for edge in &commit.chain {
-        let edge_op_id = edge
-            .get("operationId")
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| {
-                "The received work migration chain changed before its local commit.".to_string()
-            })?;
-        let edge_seq = edge.get("sequence").and_then(JsonValue::as_i64);
-        let edge_active = edge.get("active").and_then(JsonValue::as_bool);
-        let Some((_, saved_record)) = saved_chain.get(edge_op_id) else {
+        let Some((_, saved_record)) = saved_chain.get(&edge.operation_id) else {
             return Err(
                 "The received work migration chain changed before its local commit.".to_string(),
             );
         };
-        let saved_seq = saved_record.get("sequence").and_then(JsonValue::as_i64);
-        let saved_lineage = saved_record.get("lineage").unwrap_or(&JsonValue::Null);
-        let saved_active = saved_lineage.get("active").and_then(JsonValue::as_bool);
-        if saved_seq != edge_seq || saved_active != Some(true) || edge_active != Some(true) {
+        if saved_record.sequence != edge.sequence
+            || !saved_record.lineage.active
+            || !edge.active
+        {
             return Err(
                 "The received work migration chain changed before its local commit.".to_string(),
             );
         }
-        if immutable_lineage_proof(saved_lineage)? != immutable_lineage_proof(edge)? {
+        if immutable_lineage_proof(&saved_record.lineage)? != immutable_lineage_proof(edge)? {
             return Err(
                 "Incoming work migration is invalid: immutable lineage changed. Synchronization was held."
                     .to_string(),
             );
         }
-        let saved_legacy = saved_lineage
-            .get("legacyOperationId")
-            .and_then(JsonValue::as_str);
-        let edge_legacy = edge.get("legacyOperationId").and_then(JsonValue::as_str);
-        if saved_legacy.is_some() && saved_legacy != edge_legacy {
+        if saved_record.lineage.legacy_operation_id.is_some()
+            && saved_record.lineage.legacy_operation_id != edge.legacy_operation_id
+        {
             return Err(
                 "Incoming work migration is invalid: immutable lineage changed. Synchronization was held."
                     .to_string(),
@@ -1606,15 +1737,9 @@ pub async fn commit_incoming_migration_in_tx(
     else {
         return Err("The received work migration changed before its local commit.".to_string());
     };
-    let cur_seq = completed.get("sequence").and_then(JsonValue::as_i64);
-    let cur_status = completed.get("status").and_then(JsonValue::as_str);
-    let cur_active = completed
-        .get("lineage")
-        .and_then(|l| l.get("active"))
-        .and_then(JsonValue::as_bool);
-    if cur_seq != Some(commit.expected_sequence)
-        || cur_status != Some("pending")
-        || cur_active != Some(true)
+    if completed.sequence != commit.expected_sequence
+        || completed.status != IncomingMigrationStatusDto::Pending
+        || !completed.lineage.active
     {
         return Err("The received work migration changed before its local commit.".to_string());
     }
@@ -1623,10 +1748,8 @@ pub async fn commit_incoming_migration_in_tx(
         release_migrated_target_metadata_in_tx(conn, &server_url, target_work).await?;
     }
 
-    if let Some(obj) = completed.as_object_mut() {
-        obj.insert("status".to_string(), json!("completed"));
-        obj.remove("error");
-    }
+    completed.status = IncomingMigrationStatusDto::Completed;
+    completed.error = None;
     let encoded = serde_json::to_string(&completed)
         .map_err(|err| format!("db novel merge: encode completed incoming migration: {err}"))?;
     sqlx::query(
@@ -1907,8 +2030,7 @@ pub async fn apply_novel_merge_in_tx(
             && prepared
                 .target_inventory
                 .as_ref()
-                .and_then(|inv| inv.get("body"))
-                .is_some_and(|b| !b.is_null());
+                .is_some_and(|inv| inv.body.is_some());
         if prepared.transferred_from_source
             && !source.is_downloaded
             && source.content_bytes <= 0
@@ -2486,7 +2608,7 @@ pub async fn list_source_renumber_journals_in_conn(
 pub async fn create_source_chapter_renumber_journal_in_tx(
     conn: &mut SqliteConnection,
     input: &CreateSourceChapterRenumberJournalInputDto,
-) -> Result<JsonValue, String> {
+) -> Result<SourceChapterRenumberJournalDto, String> {
     assert_source_chapter_number_changes_supported(&input.changes)?;
     if !is_storage_id(&input.work.plugin_id) || !is_storage_id(&input.work.source_novel_id) {
         return Err(
@@ -2499,16 +2621,13 @@ pub async fn create_source_chapter_renumber_journal_in_tx(
             return Err("Chapter reconciliation supports one incoming cover target.".to_string());
         }
     }
-    let version = if input
+    let metadata_files = input
         .metadata_files
         .as_ref()
-        .is_some_and(|f| !f.is_empty())
-    {
-        2
-    } else {
-        1
-    };
-    validate_renumber_metadata_files(version, &input.work, input.metadata_files.as_deref())?;
+        .filter(|files| !files.is_empty())
+        .cloned();
+    let version = if metadata_files.is_some() { 2 } else { 1 };
+    validate_renumber_metadata_files(version, &input.work, metadata_files.as_deref())?;
 
     let cached_fp: Option<String> = sqlx::query_scalar(
         "SELECT fingerprint FROM work_metadata_file_cache WHERE novel_id = ?1",
@@ -2531,50 +2650,34 @@ pub async fn create_source_chapter_renumber_journal_in_tx(
         _ => random_uuid_v4()?,
     };
 
-    let mut job_obj = serde_json::Map::new();
-    job_obj.insert("version".to_string(), json!(version));
-    job_obj.insert("operationId".to_string(), json!(operation_id));
-    job_obj.insert("phase".to_string(), json!("preparing"));
-    job_obj.insert("work".to_string(), serde_json::to_value(&input.work).unwrap());
-    job_obj.insert(
-        "changes".to_string(),
-        serde_json::to_value(&input.changes).unwrap(),
-    );
-    job_obj.insert("metadataBody".to_string(), json!(input.metadata_body));
-    job_obj.insert("metadataFingerprint".to_string(), json!(cached_fp));
-    job_obj.insert("serverUrl".to_string(), json!(input.server_url));
-    if let Some(ref files) = input.metadata_files {
-        if !files.is_empty() {
-            job_obj.insert(
-                "metadataFiles".to_string(),
-                serde_json::to_value(files).unwrap(),
-            );
-        }
-    }
-    let job = JsonValue::Object(job_obj);
+    let job = SourceChapterRenumberJournalDto {
+        version,
+        operation_id,
+        phase: SourceChapterRenumberPhaseDto::Preparing,
+        work: input.work.clone(),
+        changes: input.changes.clone(),
+        metadata_body: input.metadata_body.clone(),
+        metadata_fingerprint: cached_fp,
+        server_url: input.server_url.clone(),
+        preparation: None,
+        metadata_files,
+    };
     save_source_chapter_renumber_journal_in_tx(conn, &job).await?;
     Ok(job)
 }
 
 pub async fn save_source_chapter_renumber_journal_in_tx(
     conn: &mut SqliteConnection,
-    job: &JsonValue,
+    job: &SourceChapterRenumberJournalDto,
 ) -> Result<(), String> {
-    let op_id = job
-        .get("operationId")
-        .and_then(JsonValue::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            "Stored chapter number reconciliation is invalid; existing files were retained."
-                .to_string()
-        })?;
+    validate_source_chapter_renumber_journal(job, false)?;
     let payload = serde_json::to_string(job)
         .map_err(|err| format!("db source renumber: encode journal: {err}"))?;
     sqlx::query(
         "INSERT INTO content_sync_cache(cache_key, payload) VALUES (?1, ?2) \
          ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload",
     )
-    .bind(format!("{SOURCE_CHAPTER_RENUMBER_PREFIX}{op_id}"))
+    .bind(format!("{SOURCE_CHAPTER_RENUMBER_PREFIX}{}", job.operation_id))
     .bind(payload)
     .execute(&mut *conn)
     .await
@@ -2582,12 +2685,19 @@ pub async fn save_source_chapter_renumber_journal_in_tx(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceChapterRenumberPhaseDto {
+    Preparing,
+    Committed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceChapterRenumberJournalDto {
     pub version: i64,
     pub operation_id: String,
-    pub phase: String,
+    pub phase: SourceChapterRenumberPhaseDto,
     pub work: RenumberWorkDto,
     pub changes: Vec<SourceChapterNumberChangeDto>,
     pub metadata_body: Option<String>,
@@ -2635,13 +2745,10 @@ fn validate_renumber_preparation(
     Ok(())
 }
 
-pub fn parse_source_chapter_renumber_journal(
-    payload: &str,
+pub fn validate_source_chapter_renumber_journal(
+    job: &SourceChapterRenumberJournalDto,
     require_committed_preparation: bool,
-) -> Result<SourceChapterRenumberJournalDto, String> {
-    let job: SourceChapterRenumberJournalDto = serde_json::from_str(payload).map_err(|_| {
-        "Stored chapter number reconciliation is invalid; existing files were retained.".to_string()
-    })?;
+) -> Result<(), String> {
     let valid_op_id = !job.operation_id.is_empty()
         && job.operation_id.len() <= 128
         && job
@@ -2650,7 +2757,6 @@ pub fn parse_source_chapter_renumber_journal(
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
     if !matches!(job.version, 1 | 2)
         || !valid_op_id
-        || !matches!(job.phase.as_str(), "preparing" | "committed")
         || job.work.id <= 0
         || job.work.id > MAX_SAFE_INT_I64
         || !is_storage_id(&job.work.plugin_id)
@@ -2695,11 +2801,25 @@ pub fn parse_source_chapter_renumber_journal(
         return Err("Stored chapter number mapping overlaps.".to_string());
     }
     if let Some(ref preparation) = job.preparation {
-        validate_renumber_preparation(&job, preparation)?;
+        validate_renumber_preparation(job, preparation)?;
     }
-    if job.phase == "committed" && require_committed_preparation && job.preparation.is_none() {
+    if job.phase == SourceChapterRenumberPhaseDto::Committed
+        && require_committed_preparation
+        && job.preparation.is_none()
+    {
         return Err("Committed chapter number reconciliation has no storage receipt.".to_string());
     }
+    Ok(())
+}
+
+pub fn parse_source_chapter_renumber_journal(
+    payload: &str,
+    require_committed_preparation: bool,
+) -> Result<SourceChapterRenumberJournalDto, String> {
+    let job: SourceChapterRenumberJournalDto = serde_json::from_str(payload).map_err(|_| {
+        "Stored chapter number reconciliation is invalid; existing files were retained.".to_string()
+    })?;
+    validate_source_chapter_renumber_journal(&job, require_committed_preparation)?;
     Ok(job)
 }
 
@@ -2716,7 +2836,7 @@ async fn verify_source_chapter_renumber_recovery_dto_in_conn(
     .map_err(|err| format!("db source renumber: verify work row: {err}"))?;
 
     let rows = read_renumber_chapters_in_conn(conn, job.work.id).await?;
-    let committed = job.phase == "committed";
+    let committed = job.phase == SourceChapterRenumberPhaseDto::Committed;
 
     let work_matches = row.as_ref().is_some_and(|r| {
         let cur_plugin: String = r.get("plugin_id");
@@ -2790,13 +2910,10 @@ async fn verify_source_chapter_renumber_recovery_dto_in_conn(
 
 pub async fn verify_source_chapter_renumber_recovery_in_conn(
     conn: &mut SqliteConnection,
-    raw_job: &JsonValue,
+    job: &SourceChapterRenumberJournalDto,
 ) -> Result<(), String> {
-    let payload = serde_json::to_string(raw_job).map_err(|_| {
-        "Stored chapter number reconciliation is invalid; existing files were retained.".to_string()
-    })?;
-    let job = parse_source_chapter_renumber_journal(&payload, false)?;
-    verify_source_chapter_renumber_recovery_dto_in_conn(conn, &job).await
+    validate_source_chapter_renumber_journal(job, false)?;
+    verify_source_chapter_renumber_recovery_dto_in_conn(conn, job).await
 }
 
 fn inspect_renumber_metadata_files_at_root(
@@ -2872,7 +2989,7 @@ fn finish_source_chapter_renumber_files_at_root(
     root: &Path,
     job: &SourceChapterRenumberJournalDto,
 ) -> Result<(), String> {
-    let committed = job.phase == "committed";
+    let committed = job.phase == SourceChapterRenumberPhaseDto::Committed;
     let metadata_files = inspect_renumber_metadata_files_at_root(root, job, committed)?;
     if committed {
         let prep_dto = job.preparation.as_ref().ok_or_else(|| {
@@ -3295,7 +3412,7 @@ pub async fn db_source_renumber_flush_and_read_work(
 pub async fn db_source_renumber_create_journal(
     db: State<'_, AppDatabase>,
     input: CreateSourceChapterRenumberJournalInputDto,
-) -> Result<DbMutationEnvelope<JsonValue>, String> {
+) -> Result<DbMutationEnvelope<SourceChapterRenumberJournalDto>, String> {
     with_write_tx(
         db.writer(),
         TxOptions {
@@ -3313,7 +3430,7 @@ pub async fn db_source_renumber_create_journal(
 #[tauri::command]
 pub async fn db_source_renumber_save_journal(
     db: State<'_, AppDatabase>,
-    job: JsonValue,
+    job: SourceChapterRenumberJournalDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
     with_write_tx(
         db.writer(),
@@ -3334,7 +3451,7 @@ pub async fn db_source_renumber_apply_changes(
     app: AppHandle,
     db: State<'_, AppDatabase>,
     novel_id: i64,
-    job: JsonValue,
+    job: SourceChapterRenumberJournalDto,
 ) -> Result<DbMutationEnvelope<Vec<String>>, String> {
     let metadata_root = MetadataRoot::App(app.clone());
     with_write_tx(
@@ -3360,7 +3477,7 @@ pub async fn db_source_renumber_apply_changes(
 #[tauri::command]
 pub async fn db_source_renumber_commit(
     db: State<'_, AppDatabase>,
-    job: JsonValue,
+    job: SourceChapterRenumberJournalDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
     with_write_tx(
         db.writer(),
@@ -4086,7 +4203,7 @@ mod tests {
         )
         .unwrap();
 
-        let job_value = serde_json::json!({
+        let job_value: SourceChapterRenumberJournalDto = serde_json::from_value(serde_json::json!({
             "version": 2,
             "operationId": op_id,
             "phase": "preparing",
@@ -4123,7 +4240,8 @@ mod tests {
                 "sha256": sha256_hex(old_cover),
                 "nextSha256": sha256_hex(next_cover)
             }]
-        });
+        }))
+        .unwrap();
         with_write_tx(pool, TxOptions::default(), {
             let job_value = job_value.clone();
             move |conn, _ctx| {
@@ -4179,7 +4297,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(root.join("contents/source/book/cover.png"), next_cover).unwrap();
-        let committed_job = serde_json::json!({
+        let committed_job: SourceChapterRenumberJournalDto = serde_json::from_value(serde_json::json!({
             "version": 2,
             "operationId": op_commit,
             "phase": "committed",
@@ -4216,7 +4334,8 @@ mod tests {
                 "sha256": sha256_hex(old_cover),
                 "nextSha256": sha256_hex(next_cover)
             }]
-        });
+        }))
+        .unwrap();
         with_write_tx(pool, TxOptions::default(), move |conn, _ctx| {
             Box::pin(async move {
                 sqlx::query("UPDATE chapter SET chapter_number = '1' WHERE id = 11")

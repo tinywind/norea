@@ -303,57 +303,70 @@ pub(super) fn content_chapter_dir_from_context(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterContentMirrorNovelMetadataDto {
+    pub id: i64,
+    pub plugin_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub source_novel_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterContentMirrorChapterMetadataDto {
+    #[serde(default)]
+    pub id: Option<i64>,
+    #[serde(default)]
+    pub chapter_number: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub position: Option<i64>,
+    #[serde(default)]
+    pub content_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterContentMirrorMetadataDto {
+    pub novel: ChapterContentMirrorNovelMetadataDto,
+    pub chapter: ChapterContentMirrorChapterMetadataDto,
+    #[serde(default)]
+    pub storage_dir: Option<String>,
+}
+
 #[tauri::command]
 pub async fn chapter_content_mirror_store(
     app: AppHandle,
     chapter_id: i64,
     content: String,
-    metadata: serde_json::Value,
+    metadata: ChapterContentMirrorMetadataDto,
 ) -> Result<(), String> {
     chapter_media_blocking("store content mirror", move || {
         let media_root = media_root(&app)?;
         ensure_contents_nomedia(&media_root)?;
-        let novel = metadata
-            .get("novel")
-            .cloned()
-            .ok_or_else(|| "chapter media: missing novel metadata".to_string())?;
-        let chapter = metadata
-            .get("chapter")
-            .cloned()
-            .ok_or_else(|| "chapter media: missing chapter metadata".to_string())?;
-        let novel_id = novel
-            .get("id")
-            .and_then(serde_json::Value::as_i64)
-            .ok_or_else(|| "chapter media: invalid novel metadata id".to_string())?;
-        let source_id = novel
-            .get("pluginId")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "chapter media: invalid novel metadata plugin id".to_string())?;
-        let novel_name = novel.get("name").and_then(serde_json::Value::as_str);
-        let source_novel_id = novel.get("sourceNovelId").and_then(serde_json::Value::as_str);
-        let chapter_number = chapter
-            .get("chapterNumber")
-            .and_then(serde_json::Value::as_str);
-        let chapter_name = chapter.get("name").and_then(serde_json::Value::as_str);
-        let position = chapter.get("position").and_then(serde_json::Value::as_i64);
-        let content_type = chapter
-            .get("contentType")
-            .and_then(serde_json::Value::as_str);
-        let extension = chapter_content_extension(content_type);
+        let extension = chapter_content_extension(metadata.chapter.content_type.as_deref());
         let content_file = chapter_content_relative_path(
-            source_id,
-            novel_id,
-            source_novel_id,
-            novel_name,
+            &metadata.novel.plugin_id,
+            metadata.novel.id,
+            metadata.novel.source_novel_id.as_deref(),
+            metadata.novel.name.as_deref(),
             chapter_id,
-            chapter_number,
-            chapter_name,
-            position,
+            metadata.chapter.chapter_number.as_deref(),
+            metadata.chapter.name.as_deref(),
+            metadata.chapter.position,
             extension,
         )?;
-        let content_path = if let Some(directory) = metadata.get("storageDir").and_then(serde_json::Value::as_str) {
-            media_root.join(safe_relative_storage_path(directory)?).join(format!("content.{extension}"))
-        } else { media_root.join(&content_file) };
+        let content_path = if let Some(directory) = metadata.storage_dir.as_deref() {
+            media_root
+                .join(safe_relative_storage_path(directory)?)
+                .join(format!("content.{extension}"))
+        } else {
+            media_root.join(&content_file)
+        };
 
         if let Some(parent) = content_path.parent() {
             fs::create_dir_all(parent)
@@ -386,45 +399,31 @@ pub async fn chapter_content_mirror_store(
 pub async fn chapter_content_mirror_store_partial(
     app: AppHandle,
     content: String,
-    metadata: serde_json::Value,
+    metadata: ChapterContentMirrorMetadataDto,
 ) -> Result<(), String> {
     chapter_media_blocking("store partial content mirror", move || {
         let media_root = media_root(&app)?;
         ensure_contents_nomedia(&media_root)?;
-        let novel = metadata
-            .get("novel")
-            .ok_or_else(|| "chapter media: missing novel metadata".to_string())?;
-        let chapter = metadata
-            .get("chapter")
-            .ok_or_else(|| "chapter media: missing chapter metadata".to_string())?;
-        let novel_id = novel
-            .get("id")
-            .and_then(serde_json::Value::as_i64)
-            .ok_or_else(|| "chapter media: invalid novel metadata id".to_string())?;
-        let source_id = novel
-            .get("pluginId")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "chapter media: invalid novel metadata plugin id".to_string())?;
-        let chapter_id = chapter
-            .get("id")
-            .and_then(serde_json::Value::as_i64)
+        let chapter_id = metadata
+            .chapter
+            .id
             .ok_or_else(|| "chapter media: invalid chapter metadata id".to_string())?;
         let chapter_dir = content_chapter_dir_at(
             &media_root,
-            source_id,
-            novel_id,
-            novel.get("sourceNovelId").and_then(serde_json::Value::as_str),
-            novel.get("name").and_then(serde_json::Value::as_str),
+            &metadata.novel.plugin_id,
+            metadata.novel.id,
+            metadata.novel.source_novel_id.as_deref(),
+            metadata.novel.name.as_deref(),
             chapter_id,
-            chapter
-                .get("chapterNumber")
-                .and_then(serde_json::Value::as_str),
-            chapter.get("name").and_then(serde_json::Value::as_str),
-            chapter.get("position").and_then(serde_json::Value::as_i64),
+            metadata.chapter.chapter_number.as_deref(),
+            metadata.chapter.name.as_deref(),
+            metadata.chapter.position,
         )?;
-        let chapter_dir = if let Some(directory) = metadata.get("storageDir").and_then(serde_json::Value::as_str) {
+        let chapter_dir = if let Some(directory) = metadata.storage_dir.as_deref() {
             media_root.join(safe_relative_storage_path(directory)?)
-        } else { chapter_dir };
+        } else {
+            chapter_dir
+        };
         fs::create_dir_all(&chapter_dir)
             .map_err(|err| format!("chapter media: create partial content dir: {err}"))?;
         let partial_path = chapter_dir.join(CHAPTER_PARTIAL_CONTENT_FILE);

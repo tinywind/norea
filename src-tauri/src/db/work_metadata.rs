@@ -606,7 +606,7 @@ pub struct ChapterNumberMappingInputDto {
 pub struct StoredNovelNumberReconciliationDto {
     pub mappings: Vec<ChapterNumberMappingInputDto>,
     #[serde(default)]
-    pub journal: Option<JsonValue>,
+    pub journal: Option<super::novel_merge::SourceChapterRenumberJournalDto>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -3062,37 +3062,27 @@ fn plan_server_chapter_number_reconciliation(
 
 fn verify_and_guard_renumber_metadata_files_at(
     root: &Path,
-    raw_journal: &JsonValue,
+    journal: &super::novel_merge::SourceChapterRenumberJournalDto,
     ctx: &mut TxContext,
 ) -> Result<(), String> {
-    let version = raw_journal.get("version").and_then(JsonValue::as_i64);
-    let metadata_files = raw_journal.get("metadataFiles");
-    if (version == Some(1) && metadata_files.is_some() && !metadata_files.unwrap().is_null())
-        || (version == Some(2)
-            && !metadata_files
-                .and_then(JsonValue::as_array)
+    if (journal.version == 1 && journal.metadata_files.is_some())
+        || (journal.version == 2
+            && !journal
+                .metadata_files
+                .as_ref()
                 .is_some_and(|arr| arr.len() == 1))
     {
         return Err("Stored chapter reconciliation metadata backup is invalid.".to_string());
     }
-    let Some(files) = metadata_files.and_then(JsonValue::as_array) else {
+    let Some(files) = journal.metadata_files.as_deref() else {
         return Ok(());
     };
     let max_cover_bytes: usize = 20 * 1024 * 1024;
     for file in files {
-        let path = file
-            .get("path")
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| "Stored chapter reconciliation cover identity is invalid.".to_string())?;
-        let next_sha256 = file
-            .get("nextSha256")
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| "Stored chapter reconciliation cover identity is invalid.".to_string())?;
-        let body = file.get("body").and_then(JsonValue::as_str);
-        let sha256 = file
-            .get("sha256")
-            .and_then(JsonValue::as_str)
-            .map(ToString::to_string);
+        let path = file.path.as_str();
+        let next_sha256 = file.next_sha256.as_str();
+        let body = file.body.as_deref();
+        let sha256 = file.sha256.clone();
         if let Some(body_b64) = body {
             let decoded = decode_base64(body_b64)
                 .map_err(|_| "Stored cover backup encoding is invalid.".to_string())?;
@@ -3478,24 +3468,17 @@ pub async fn install_stored_novel_metadata_at(
                             )?;
                         assert_superseded_placeholder_storage_empty(&root, &source_relative_dir)?;
                     }
-                    if let Some(ref raw_journal) = rec.journal {
-                        let journal_changes: Vec<super::chapter::SourceChapterNumberChangeDto> =
-                            serde_json::from_value(
-                                raw_journal
-                                    .get("changes")
-                                    .cloned()
-                                    .unwrap_or(JsonValue::Null),
-                            )
-                            .map_err(|_| {
-                                "Stored chapter number reconciliation is invalid.".to_string()
-                            })?;
-                        if plan.changes != journal_changes {
+                    if let Some(ref journal) = rec.journal {
+                        super::novel_merge::validate_source_chapter_renumber_journal(
+                            journal, false,
+                        )?;
+                        if plan.changes != journal.changes {
                             return Err(
                                 "Local chapter state changed while the server correction was prepared."
                                     .to_string(),
                             );
                         }
-                        verify_and_guard_renumber_metadata_files_at(&root, raw_journal, ctx)?;
+                        verify_and_guard_renumber_metadata_files_at(&root, journal, ctx)?;
                     } else if !plan.changes.is_empty() {
                         return Err(
                             "Incoming chapter numbers changed before their storage could be prepared."

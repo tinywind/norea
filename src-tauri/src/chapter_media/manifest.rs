@@ -13,39 +13,37 @@ use std::{
     path::{Component, Path},
 };
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ChapterMediaArchiveManifest {
-    complete: bool,
-    media: ChapterMediaArchiveManifestMedia,
-    #[serde(rename = "updatedAt")]
-    _updated_at: u64,
-    version: u64,
+pub struct ChapterMediaManifestDto {
+    pub complete: bool,
+    pub media: ChapterMediaManifestMediaDto,
+    pub updated_at: u64,
+    pub version: u64,
 }
 
-#[derive(Debug, serde::Deserialize)]
-struct ChapterMediaArchiveManifestMedia {
-    files: Vec<ChapterMediaArchiveManifestFile>,
-}
-
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ChapterMediaArchiveManifestFile {
-    bytes: u64,
-    #[serde(rename = "contentType")]
-    _content_type: Option<String>,
-    file_name: String,
-    path: String,
-    #[serde(rename = "sourceUrl")]
-    _source_url: String,
-    status: ChapterMediaArchiveManifestFileStatus,
-    #[serde(rename = "updatedAt")]
-    _updated_at: u64,
+pub struct ChapterMediaManifestMediaDto {
+    pub files: Vec<ChapterMediaManifestFileDto>,
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterMediaManifestFileDto {
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    pub file_name: String,
+    pub path: String,
+    pub source_url: String,
+    pub status: ChapterMediaManifestFileStatusDto,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum ChapterMediaArchiveManifestFileStatus {
+pub enum ChapterMediaManifestFileStatusDto {
     Remote,
     Stored,
 }
@@ -60,7 +58,7 @@ pub(super) struct ExpectedStoredChapterMedia {
 pub(super) struct ValidChapterMediaArchiveManifest {
     pub(super) complete: bool,
     pub(super) all_files_stored: bool,
-    pub(super) raw: serde_json::Value,
+    pub(super) manifest: ChapterMediaManifestDto,
     pub(super) stored_files: Vec<ExpectedStoredChapterMedia>,
 }
 
@@ -96,17 +94,31 @@ pub(super) fn is_safe_manifest_media_file_name(file_name: &str) -> bool {
         )
 }
 
-pub(super) fn parse_chapter_media_archive_manifest(
-    raw: &str,
+pub(super) fn validate_chapter_media_manifest_files(
+    files: &[ChapterMediaManifestFileDto],
+) -> Result<(), String> {
+    let mut file_names = HashSet::with_capacity(files.len());
+    for file in files {
+        if !is_safe_manifest_media_file_name(&file.file_name)
+            || file.file_name.starts_with('.')
+            || file.file_name.to_ascii_lowercase().ends_with(".part")
+            || file.path != format!("{MEDIA_DOWNLOAD_DIR}/{}", file.file_name)
+        {
+            return Err(format!("chapter media: invalid media manifest path '{}'", file.path));
+        }
+        if !file_names.insert(file.file_name.as_str()) {
+            return Err(format!(
+                "chapter media: duplicate media manifest file '{}'",
+                file.file_name
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_chapter_media_archive_manifest(
+    manifest: ChapterMediaManifestDto,
 ) -> Result<ValidChapterMediaArchiveManifest, String> {
-    let raw_value = match serde_json::from_str::<serde_json::Value>(&raw) {
-        Ok(value) => value,
-        Err(err) => return Err(format!("invalid manifest JSON: {err}")),
-    };
-    let manifest = match serde_json::from_value::<ChapterMediaArchiveManifest>(raw_value.clone()) {
-        Ok(manifest) => manifest,
-        Err(err) => return Err(format!("invalid manifest schema: {err}")),
-    };
     if manifest.version != 1 {
         return Err(format!("unsupported manifest version {}", manifest.version));
     }
@@ -115,11 +127,11 @@ pub(super) fn parse_chapter_media_archive_manifest(
         .media
         .files
         .iter()
-        .all(|file| matches!(file.status, ChapterMediaArchiveManifestFileStatus::Stored));
+        .all(|file| matches!(file.status, ChapterMediaManifestFileStatusDto::Stored));
     let mut stored_file_names = HashSet::new();
     let mut stored_files = Vec::new();
-    for file in manifest.media.files {
-        if !matches!(file.status, ChapterMediaArchiveManifestFileStatus::Stored) {
+    for file in &manifest.media.files {
+        if !matches!(file.status, ChapterMediaManifestFileStatusDto::Stored) {
             continue;
         }
         if !is_safe_manifest_media_file_name(&file.file_name)
@@ -133,7 +145,7 @@ pub(super) fn parse_chapter_media_archive_manifest(
         }
         stored_files.push(ExpectedStoredChapterMedia {
             bytes: file.bytes,
-            file_name: file.file_name,
+            file_name: file.file_name.clone(),
         });
     }
     stored_files.sort_by(|left, right| left.file_name.cmp(&right.file_name));
@@ -141,9 +153,19 @@ pub(super) fn parse_chapter_media_archive_manifest(
     Ok(ValidChapterMediaArchiveManifest {
         complete: manifest.complete && all_files_stored,
         all_files_stored,
-        raw: raw_value,
+        manifest,
         stored_files,
     })
+}
+
+pub(super) fn parse_chapter_media_archive_manifest(
+    raw: &str,
+) -> Result<ValidChapterMediaArchiveManifest, String> {
+    let manifest = match serde_json::from_str::<ChapterMediaManifestDto>(raw) {
+        Ok(manifest) => manifest,
+        Err(err) => return Err(format!("invalid manifest JSON/schema: {err}")),
+    };
+    validate_chapter_media_archive_manifest(manifest)
 }
 
 fn read_chapter_media_archive_manifest_at(
@@ -217,7 +239,7 @@ pub(super) fn read_chapter_media_archive_manifest(
             }
             ChapterMediaArchiveManifestState::Missing => {}
             ChapterMediaArchiveManifestState::Valid(manifest) => {
-                write_chapter_media_manifest(&manifest_path, &manifest.raw)?;
+                write_chapter_media_manifest(&manifest_path, &manifest.manifest)?;
                 return Ok(ChapterMediaArchiveManifestState::Valid(manifest));
             }
         }

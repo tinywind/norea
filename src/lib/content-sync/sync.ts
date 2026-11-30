@@ -1,6 +1,7 @@
 import {
   contentIdentity, importContentMetadata, listContentSyncChapters, listContentSyncWorkChapters, listUntrackedContentSyncChapters,
-  markContentInstalled, readContentSyncCache, writeContentSyncCache, type ContentSyncChapter,
+  markContentInstalled, readContentCatalogCache, writeContentCatalogCache,
+  type ContentCatalogCache, type ContentSyncChapter,
   contentJournalHead, readContentJournal, canUploadContentChapter, clearServerChapterDownloadProof, rememberServerChapterDownload,
 } from "../../db/queries/content-sync";
 import { hasStoredChapterContent } from "../../db/queries/chapter";
@@ -43,25 +44,85 @@ const LOCAL_CONTENT_DISCOVERY_VERSION = 1;
 /** Journal key prefix written by `recordContentSourceDownload`. */
 const SOURCE_DOWNLOAD_JOURNAL_PREFIX = "source-download:";
 
-interface CatalogCache {
-  cursor: number;
-  tombstones: Record<string, boolean>;
-  uploaded: Record<string, string>;
-  downloads: Record<string, boolean>;
-  excluded: string[];
-  pendingUploads: string[];
-  localCursor?: number;
-  uploadConflictPolicy?: UploadConflictPolicy;
-  includesIncompleteChapters?: boolean;
-  localDiscoveryVersion?: number;
-}
+type CatalogCache = ContentCatalogCache;
 interface CatalogChangesPage { items: { identity: ContentIdentity; deleted: boolean; complete: boolean; sequence: number }[]; cursor: number; hasMore: boolean }
-function saveCache(key: string, value: unknown): Promise<void> { return writeContentSyncCache(key, JSON.stringify(value)); }
-async function catalogCache(server: string): Promise<CatalogCache> {
-  const saved = await readContentSyncCache(`norea-content-catalog:${server}`);
-  return saved ? JSON.parse(saved) as CatalogCache : { cursor: 0, tombstones: {}, uploaded: {}, downloads: {}, excluded: [], pendingUploads: [] };
+const UPLOAD_CONFLICT_POLICIES = new Set<UploadConflictPolicy>(["prefer-complete", "keep-server", "replace-server"]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
-function saveCatalog(server: string, cache: CatalogCache): Promise<void> { return saveCache(`norea-content-catalog:${server}`, cache); }
+
+function parseBooleanRecord(value: unknown, field: string): Record<string, boolean> {
+  if (!isPlainObject(value)) throw new Error(`Stored content catalog cache ${field} is invalid.`);
+  const out: Record<string, boolean> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry !== "boolean") throw new Error(`Stored content catalog cache ${field} is invalid.`);
+    out[key] = entry;
+  }
+  return out;
+}
+
+function parseStringRecord(value: unknown, field: string): Record<string, string> {
+  if (!isPlainObject(value)) throw new Error(`Stored content catalog cache ${field} is invalid.`);
+  const out: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry !== "string") throw new Error(`Stored content catalog cache ${field} is invalid.`);
+    out[key] = entry;
+  }
+  return out;
+}
+
+function parseStringArray(value: unknown, field: string): string[] {
+  if (!Array.isArray(value) || value.some(entry => typeof entry !== "string")) {
+    throw new Error(`Stored content catalog cache ${field} is invalid.`);
+  }
+  return [...value];
+}
+
+export function parseContentCatalogCache(value: unknown): CatalogCache {
+  if (!isPlainObject(value) || typeof value.cursor !== "number" || !Number.isInteger(value.cursor)) {
+    throw new Error("Stored content catalog cache is invalid.");
+  }
+  const cache: CatalogCache = {
+    cursor: value.cursor,
+    tombstones: parseBooleanRecord(value.tombstones, "tombstones"),
+    uploaded: parseStringRecord(value.uploaded, "uploaded"),
+    downloads: value.downloads === undefined ? {} : parseBooleanRecord(value.downloads, "downloads"),
+    excluded: value.excluded === undefined ? [] : parseStringArray(value.excluded, "excluded"),
+    pendingUploads: parseStringArray(value.pendingUploads, "pendingUploads"),
+  };
+  if (value.localCursor !== undefined) {
+    if (typeof value.localCursor !== "number" || !Number.isInteger(value.localCursor)) {
+      throw new Error("Stored content catalog cache localCursor is invalid.");
+    }
+    cache.localCursor = value.localCursor;
+  }
+  if (value.uploadConflictPolicy !== undefined) {
+    if (typeof value.uploadConflictPolicy !== "string" || !UPLOAD_CONFLICT_POLICIES.has(value.uploadConflictPolicy as UploadConflictPolicy)) {
+      throw new Error("Stored content catalog cache uploadConflictPolicy is invalid.");
+    }
+    cache.uploadConflictPolicy = value.uploadConflictPolicy as UploadConflictPolicy;
+  }
+  if (value.includesIncompleteChapters !== undefined) {
+    if (typeof value.includesIncompleteChapters !== "boolean") {
+      throw new Error("Stored content catalog cache includesIncompleteChapters is invalid.");
+    }
+    cache.includesIncompleteChapters = value.includesIncompleteChapters;
+  }
+  if (value.localDiscoveryVersion !== undefined) {
+    if (typeof value.localDiscoveryVersion !== "number" || !Number.isInteger(value.localDiscoveryVersion)) {
+      throw new Error("Stored content catalog cache localDiscoveryVersion is invalid.");
+    }
+    cache.localDiscoveryVersion = value.localDiscoveryVersion;
+  }
+  return cache;
+}
+
+async function catalogCache(server: string): Promise<CatalogCache> {
+  const saved = await readContentCatalogCache(server);
+  return saved ? parseContentCatalogCache(saved) : { cursor: 0, tombstones: {}, uploaded: {}, downloads: {}, excluded: [], pendingUploads: [] };
+}
+function saveCatalog(server: string, cache: CatalogCache): Promise<void> { return writeContentCatalogCache(server, cache); }
 const UPLOADED_FINGERPRINT_DIGEST = /^[0-9a-f]{64}$/;
 async function digestHex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -225,7 +286,16 @@ async function uploadLocalContent(server: string, token: string, cache: CatalogC
     const discoveredRows = [...new Map([...changedRows, ...targetedRows].filter(row => !isLocalRow(row)).map(row => [identity(row), row])).values()];
     const deletedIds = Object.keys(cache.tombstones);
     // Deletion deltas omit chapter numbers, so recheck the work to resolve folder aliases.
-    const recheckWorks = [...new Set(deletedIds.map(id => JSON.stringify((JSON.parse(id) as string[]).slice(0, 2))))];
+    const recheckWorks = [...new Set(deletedIds.flatMap(id => {
+      try {
+        const parsed = JSON.parse(id) as unknown;
+        return Array.isArray(parsed) && parsed.length >= 2 && typeof parsed[0] === "string" && typeof parsed[1] === "string"
+          ? [JSON.stringify(parsed.slice(0, 2))]
+          : [];
+      } catch {
+        return [];
+      }
+    }))];
     const recheckRows = (recheckWorks.length ? await listContentSyncWorkChapters(recheckWorks) : []).filter(row => !isLocalRow(row));
     const rows = [...discoveredRows, ...recheckRows];
     const rowsByIdentity = new Map(rows.map(row => [identity(row), row]));
@@ -412,11 +482,11 @@ export async function hasPendingReplaceServerUpload(
     return false;
   }
   const normalizedServer = normalizeContentServerUrl(serverUrl);
-  const saved = await readContentSyncCache(`norea-content-catalog:${normalizedServer}`);
-  if (!saved) return true;
   let cache: CatalogCache;
   try {
-    cache = JSON.parse(saved) as CatalogCache;
+    const saved = await readContentCatalogCache(normalizedServer);
+    if (!saved) return true;
+    cache = parseContentCatalogCache(saved);
   } catch {
     return true;
   }

@@ -205,7 +205,7 @@ struct BackupRestoreNovel {
     library_added_at: Option<i64>,
     last_read_at: Option<i64>,
     #[serde(default)]
-    chapter_composition: Option<serde_json::Value>,
+    chapter_composition: Option<crate::db::chapter_composition::ChapterCompositionV1Dto>,
     #[serde(default, rename = "override")]
     work_override: Option<crate::db::novel_override::WorkOverridePayloadDto>,
 }
@@ -413,89 +413,135 @@ fn validate_restore_repositories(repositories: &[BackupRestoreRepository]) -> Re
 }
 
 fn validate_restore_chapter_compositions(manifest: &BackupRestoreManifest) -> Result<(), String> {
-    use serde_json::Value;
-    fn text(value: &Value) -> bool {
-        value.as_str().is_some_and(|value| !value.trim().is_empty() && value.chars().count() <= 4096)
+    use crate::db::chapter_composition::{
+        is_composition_storage_number, ChapterSourceSnapshotDto,
+    };
+    const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+    fn text(value: &str) -> bool {
+        !value.trim().is_empty() && value.chars().count() <= 4096
     }
-    fn nullable_text(value: &Value) -> bool { value.is_null() || text(value) }
-    fn natural(value: &Value) -> Option<u64> {
-        value.as_u64().filter(|value| *value <= 9_007_199_254_740_991)
+    fn nullable_text(value: &Option<String>) -> bool {
+        value.as_deref().is_none_or(text)
     }
-    fn storage_number(value: &str) -> bool {
-        value.parse::<f64>().is_ok_and(|number| number.is_finite() && number >= 0.0 && number.to_string() == value)
+    fn is_natural(value: i64) -> bool {
+        (0..=MAX_SAFE_INTEGER).contains(&value)
     }
-    fn storage_id(value: &Value) -> bool {
-        let Some(value) = value.as_str() else { return false };
-        let lower = value.to_ascii_lowercase();
-        let reserved = lower.split('.').next().unwrap_or("");
-        !value.is_empty() && value.len() <= 240 &&
-            !value.starts_with(['.', ' ']) && !value.ends_with(['.', ' ']) &&
-            !value.chars().any(|character| character <= '\u{001f}' || "<>:\"/\\|?*".contains(character)) &&
-            !["con", "prn", "aux", "nul"].contains(&reserved) &&
-            !(reserved.len() == 4 && (reserved.starts_with("com") || reserved.starts_with("lpt")) &&
-                reserved.as_bytes()[3].is_ascii_digit()) &&
-            ![".tmp", ".bak", ".part", ".partial", ".norea-sync-backup"].iter().any(|suffix| lower.ends_with(suffix))
-    }
-    fn source_valid(value: &Value) -> bool {
-        let fields = ["pluginId", "novelId", "novelPath", "chapterPath", "name", "page"];
-        fields.iter().all(|field| text(&value[*field])) &&
-            value.get("chapterNumber").is_some_and(nullable_text) && value.get("releaseTime").is_some_and(nullable_text) &&
-            storage_id(&value["pluginId"]) && storage_id(&value["novelId"]) &&
-            value["pluginId"].as_str().is_some_and(|plugin| plugin.split('-').all(|part| !part.is_empty() &&
-                part.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()))) &&
-            value["novelPath"].as_str().is_some_and(|path| !path.starts_with("norea-folder:") &&
-                !path.starts_with("//") && !path.to_ascii_lowercase().starts_with("http://") &&
-                !path.to_ascii_lowercase().starts_with("https://")) &&
-            natural(&value["position"]).is_some() &&
-            value.get("sourceChapterId").is_none_or(text) &&
-            matches!(value["contentType"].as_str(), Some("html" | "text" | "pdf" | "markdown" | "epub"))
+    fn source_valid(source: &ChapterSourceSnapshotDto) -> bool {
+        [
+            source.plugin_id.as_str(),
+            source.novel_id.as_str(),
+            source.novel_path.as_str(),
+            source.chapter_path.as_str(),
+            source.name.as_str(),
+            source.page.as_str(),
+        ]
+        .into_iter()
+        .all(text)
+            && nullable_text(&source.chapter_number)
+            && nullable_text(&source.release_time)
+            && nullable_text(&source.source_chapter_id)
+            && crate::chapter_media::is_plugin_storage_id(&source.plugin_id)
+            && crate::chapter_media::is_storage_id(&source.novel_id)
+            && !source.novel_path.starts_with("norea-folder:")
+            && !source.novel_path.starts_with("//")
+            && !source.novel_path.to_ascii_lowercase().starts_with("http://")
+            && !source.novel_path.to_ascii_lowercase().starts_with("https://")
+            && is_natural(source.position)
+            && matches!(
+                source.content_type.as_str(),
+                "html" | "text" | "pdf" | "markdown" | "epub"
+            )
     }
     for novel in &manifest.novels {
-        let Some(value) = &novel.chapter_composition else { continue };
-        let invalid = || format!("backup_restore_snapshot: invalid chapter composition for novel {}", novel.id);
-        if value["version"].as_u64() != Some(1) || natural(&value["updatedAt"]).is_none() ||
-            value.to_string().len() > 16 * 1024 * 1024 {
+        let Some(composition) = &novel.chapter_composition else {
+            continue;
+        };
+        let invalid = || {
+            format!(
+                "backup_restore_snapshot: invalid chapter composition for novel {}",
+                novel.id
+            )
+        };
+        let encoded_len = serde_json::to_vec(composition)
+            .map_err(|_| invalid())?
+            .len();
+        if composition.version != 1
+            || !is_natural(composition.updated_at)
+            || encoded_len > 16 * 1024 * 1024
+            || composition.entries.len() > 100_000
+        {
             return Err(invalid());
         }
-        let entries = value["entries"].as_array().ok_or_else(invalid)?;
-        if entries.len() > 100_000 { return Err(invalid()); }
         let mut by_path = std::collections::HashMap::new();
-        for chapter in manifest.chapters.iter().filter(|chapter| chapter.novel_id == novel.id) {
-            if by_path.insert(chapter.path.as_str(), chapter).is_some() { return Err(invalid()); }
+        for chapter in manifest
+            .chapters
+            .iter()
+            .filter(|chapter| chapter.novel_id == novel.id)
+        {
+            if by_path.insert(chapter.path.as_str(), chapter).is_some() {
+                return Err(invalid());
+            }
         }
         let mut ids = HashSet::new();
         let mut paths = HashSet::new();
         let mut numbers = HashSet::new();
         let mut orders = HashSet::new();
         let mut included_paths = HashSet::new();
-        for entry in entries {
-            let id = entry["id"].as_str().filter(|_| text(&entry["id"])).ok_or_else(invalid)?;
-            let path = entry["path"].as_str().filter(|_| text(&entry["path"])).ok_or_else(invalid)?;
-            let number = entry["storageChapterNumber"].as_str().filter(|value| storage_number(value)).ok_or_else(invalid)?;
-            if !ids.insert(id) || !paths.insert(path) || !numbers.insert(number) { return Err(invalid()); }
-            let sources = entry["sources"].as_array().ok_or_else(invalid)?;
-            let primary = natural(&entry["primarySource"]).ok_or_else(invalid)? as usize;
-            if sources.is_empty() || sources.len() > 1000 || primary >= sources.len() ||
-                sources.iter().any(|source| !source_valid(source)) { return Err(invalid()); }
-            let user = &entry["user"];
-            let included = user["included"].as_bool().ok_or_else(invalid)?;
-            let order = natural(&user["order"]).ok_or_else(invalid)?;
-            if !user.get("name").is_some_and(nullable_text) || !user.get("chapterNumber").is_some_and(nullable_text) { return Err(invalid()); }
-            if included {
-                if order == 0 || !orders.insert(order) { return Err(invalid()); }
-                included_paths.insert(path);
-                let source = &sources[primary];
-                let name = user["name"].as_str().or_else(|| source["name"].as_str()).ok_or_else(invalid)?;
-                let chapter = by_path.get(path).ok_or_else(invalid)?;
-                if chapter.chapter_number.as_deref() != Some(number) ||
-                    chapter.position != order as i64 || chapter.name != name ||
-                    chapter.source_content_type != source["contentType"].as_str().unwrap_or("") {
+        for entry in &composition.entries {
+            if !text(&entry.id)
+                || !text(&entry.path)
+                || !is_composition_storage_number(&entry.storage_chapter_number)
+            {
+                return Err(invalid());
+            }
+            if !ids.insert(entry.id.as_str())
+                || !paths.insert(entry.path.as_str())
+                || !numbers.insert(entry.storage_chapter_number.as_str())
+            {
+                return Err(invalid());
+            }
+            if entry.sources.is_empty()
+                || entry.sources.len() > 1000
+                || entry.primary_source >= entry.sources.len()
+                || entry.sources.iter().any(|source| !source_valid(source))
+            {
+                return Err(invalid());
+            }
+            if !is_natural(entry.user.order)
+                || !nullable_text(&entry.user.name)
+                || !nullable_text(&entry.user.chapter_number)
+            {
+                return Err(invalid());
+            }
+            if entry.user.included {
+                if entry.user.order == 0 || !orders.insert(entry.user.order) {
+                    return Err(invalid());
+                }
+                included_paths.insert(entry.path.as_str());
+                let source = &entry.sources[entry.primary_source];
+                let name = entry
+                    .user
+                    .name
+                    .as_deref()
+                    .unwrap_or(source.name.as_str());
+                let chapter = by_path.get(entry.path.as_str()).ok_or_else(invalid)?;
+                if chapter.chapter_number.as_deref() != Some(entry.storage_chapter_number.as_str())
+                    || chapter.position != entry.user.order
+                    || chapter.name != name
+                    || chapter.source_content_type != source.content_type
+                {
                     return Err(invalid());
                 }
             }
         }
-        if (1..=orders.len() as u64).any(|order| !orders.contains(&order)) ||
-            manifest.chapters.iter().any(|chapter| chapter.novel_id == novel.id && !included_paths.contains(chapter.path.as_str())) {
+        if (1..=orders.len() as i64).any(|order| !orders.contains(&order))
+            || manifest
+                .chapters
+                .iter()
+                .any(|chapter| {
+                    chapter.novel_id == novel.id && !included_paths.contains(chapter.path.as_str())
+                })
+        {
             return Err(invalid());
         }
     }
@@ -677,9 +723,11 @@ async fn execute_restore_snapshot(
         .await
         .map_err(|err| format!("backup_restore_snapshot: insert novel: {err}"))?;
         if let Some(composition) = &novel.chapter_composition {
+            let encoded = serde_json::to_string(composition)
+                .map_err(|err| format!("backup_restore_snapshot: encode chapter composition: {err}"))?;
             sqlx::query("INSERT INTO novel_chapter_composition(novel_id,payload) VALUES($1,$2)")
                 .bind(novel.id)
-                .bind(composition.to_string())
+                .bind(encoded)
                 .execute(&mut **tx)
                 .await
                 .map_err(|err| format!("backup_restore_snapshot: insert chapter composition: {err}"))?;

@@ -1,7 +1,17 @@
 import { beforeEach, expect, it, vi } from "vitest";
 vi.mock("./migration-feed-state", () => ({ listIncomingMigrationSummaries: vi.fn(async () => []) }));
 vi.mock("./chapters", () => ({ fetchServerChapters: vi.fn(async () => []) }));
-vi.mock("../../db/queries/content-sync", () => ({ listNovelMigrations: vi.fn(async () => []), isNovelMigrationSourceHeld: vi.fn(async () => false), cacheServerChapters: vi.fn(async () => 0), readContentSyncCache: vi.fn(async () => null), writeContentSyncCache: vi.fn() }));
+vi.mock("../../db/queries/content-sync", () => ({
+  listNovelMigrations: vi.fn(async () => []),
+  isNovelMigrationSourceHeld: vi.fn(async () => false),
+  cacheServerChapters: vi.fn(async () => 0),
+  readWorkSyncCache: vi.fn(async () => null),
+  writeWorkSyncCache: vi.fn(),
+  readWorkDeletionExclusionsCache: vi.fn(async () => null),
+  writeWorkDeletionExclusionsCache: vi.fn(),
+  readChapterDeletionExclusionsCache: vi.fn(async () => null),
+  writeChapterDeletionExclusionsCache: vi.fn(),
+}));
 vi.mock("./client", async original => ({ ...await original<typeof import("./client")>(), contentServerRequest: vi.fn() }));
 vi.mock("./device", () => ({ registerContentDevice: vi.fn(async () => "device") }));
 vi.mock("./novel-source", () => ({ rememberServerNovelSource: vi.fn() }));
@@ -26,7 +36,16 @@ import { contentWorkId, recordInstalledWorkMetadata } from "./works";
 import { findNovelBySource } from "../../db/queries/novel";
 import { reindexPreservedWorkMetadata } from "../../db/work-metadata";
 import { fetchServerChapters } from "./chapters";
-import { cacheServerChapters, listNovelMigrations, readContentSyncCache, writeContentSyncCache } from "../../db/queries/content-sync";
+import {
+  cacheServerChapters,
+  listNovelMigrations,
+  readChapterDeletionExclusionsCache,
+  readWorkDeletionExclusionsCache,
+  readWorkSyncCache,
+  writeChapterDeletionExclusionsCache,
+  writeWorkDeletionExclusionsCache,
+  writeWorkSyncCache,
+} from "../../db/queries/content-sync";
 import { listIncomingMigrationSummaries, type IncomingMigrationSummary } from "./migration-feed-state";
 import type { PendingNovelMigration } from "./novel-migration-types";
 import { chapterCompositionCatalog, type ChapterCompositionV1 } from "../chapter-composition";
@@ -45,8 +64,27 @@ const installed = {
 beforeEach(() => {
   vi.clearAllMocks(); vi.stubGlobal("window", new EventTarget());
   const cache = new Map<string, string>();
-  vi.mocked(readContentSyncCache).mockReset().mockImplementation(async key => cache.get(key) ?? null);
-  vi.mocked(writeContentSyncCache).mockReset().mockImplementation(async (key, value) => { cache.set(key, value); });
+  vi.mocked(readWorkSyncCache).mockReset().mockImplementation(async server => {
+    const raw = cache.get(`norea-content-works:${server}`);
+    return raw ? JSON.parse(raw) : null;
+  });
+  vi.mocked(writeWorkSyncCache).mockReset().mockImplementation(async (server, value) => {
+    cache.set(`norea-content-works:${server}`, JSON.stringify(value));
+  });
+  vi.mocked(readWorkDeletionExclusionsCache).mockReset().mockImplementation(async server => {
+    const raw = cache.get(`norea-content-work-deletions:${server}`);
+    return raw ? JSON.parse(raw) : null;
+  });
+  vi.mocked(writeWorkDeletionExclusionsCache).mockReset().mockImplementation(async (server, value) => {
+    cache.set(`norea-content-work-deletions:${server}`, JSON.stringify(value));
+  });
+  vi.mocked(readChapterDeletionExclusionsCache).mockReset().mockImplementation(async server => {
+    const raw = cache.get(`norea-content-deletions:${server}`);
+    return raw ? JSON.parse(raw) : null;
+  });
+  vi.mocked(writeChapterDeletionExclusionsCache).mockReset().mockImplementation(async (server, value) => {
+    cache.set(`norea-content-deletions:${server}`, JSON.stringify(value));
+  });
   vi.mocked(installStoredNovelMetadata).mockReset().mockResolvedValue(installed);
   vi.mocked(listNovelMigrations).mockReset().mockResolvedValue([]);
   vi.mocked(listIncomingMigrationSummaries).mockReset().mockResolvedValue([]);

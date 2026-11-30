@@ -11,7 +11,6 @@ mod tests;
 
 use std::collections::HashSet;
 
-use serde_json::{json, Value as JsonValue};
 use tauri::{AppHandle, State};
 
 use crate::database::AppDatabase;
@@ -20,7 +19,7 @@ use super::tx::{with_write_tx, MetadataRoot, TxOptions};
 use super::{DbMutationEnvelope, ReadMode};
 
 pub use core::{
-    assert_user_state_available_in_tx, chapter_reference_json, chapter_work_json,
+    assert_user_state_available_in_tx, chapter_reference_dto, chapter_work_dto,
     has_user_state_schema_in_tx, load_user_chapter_rows_by_ids_in_tx, record_resume_cleared_in_tx,
     record_user_state_changes_in_tx, user_state_restore_paused_in_tx, workspace_rows_in_tx,
 };
@@ -39,9 +38,12 @@ pub use materialize::{
 };
 pub use work_categories::{WorkCategoriesDto, WorkCategoryLookupDto};
 pub use types::{
-    anchor_to_json, parse_portable_reader_anchor, ResolveUserStateLedgerConflictInputDto,
-    UserStateApplyEffectsDto, UserStateBindingDto, UserStateConflictDto, UserStateCursorDto,
-    UserStateDeferredDto, UserStateLedgerStatusDto, UserStateRebindMode,
+    validate_portable_reader_anchor, PortableReaderAnchorDto,
+    ResolveUserStateLedgerConflictInputDto, UserStateApplyEffectsDto, UserStateBindingDto,
+    UserStateConflictDto, UserStateCursorDto, UserStateDeferredDto, UserStateEntityDto,
+    UserStateLedgerStatusDto, UserStateMergeResultDto, UserStateOperationDto,
+    UserStateReadResponseDto, UserStateRebindMode, UserStateRecordDto, UserStateResumeValueDto,
+    UserStateValueDto,
 };
 
 const USER_STATE_BUSY_RETRIES: u32 = 3;
@@ -161,7 +163,7 @@ pub async fn db_user_state_reconcile_snapshot(
     app: AppHandle,
     db: State<'_, AppDatabase>,
     binding: UserStateBindingDto,
-    records: Vec<JsonValue>,
+    records: Vec<UserStateRecordDto>,
     snapshot_revision: i64,
     seed_allowed: Option<bool>,
     seed_cutoff_ms: Option<i64>,
@@ -233,7 +235,7 @@ pub async fn db_user_state_prepare_operations(
     db: State<'_, AppDatabase>,
     binding: UserStateBindingDto,
     limits: Option<PrepareUserStateOperationsLimitsDto>,
-) -> Result<DbMutationEnvelope<Vec<JsonValue>>, String> {
+) -> Result<DbMutationEnvelope<Vec<UserStateOperationDto>>, String> {
     let resolved_root = crate::chapter_media::media_root(&app).ok();
     let limits = limits.unwrap_or_default();
     with_write_tx(
@@ -316,7 +318,7 @@ pub async fn db_user_state_list_deferred(
 pub async fn db_user_state_apply_read_page(
     db: State<'_, AppDatabase>,
     binding: UserStateBindingDto,
-    page: JsonValue,
+    page: UserStateReadResponseDto,
 ) -> Result<DbMutationEnvelope<UserStateApplyEffectsDto>, String> {
     with_write_tx(
         db.pool_for(ReadMode::Queued),
@@ -335,7 +337,7 @@ pub async fn db_user_state_apply_read_page(
 pub async fn db_user_state_acknowledge_operations(
     db: State<'_, AppDatabase>,
     binding: UserStateBindingDto,
-    results: Vec<JsonValue>,
+    results: Vec<UserStateMergeResultDto>,
 ) -> Result<DbMutationEnvelope<UserStateApplyEffectsDto>, String> {
     with_write_tx(
         db.pool_for(ReadMode::Queued),
@@ -434,19 +436,15 @@ pub async fn db_user_state_project_pending(
 pub async fn db_user_state_record_resume(
     db: State<'_, AppDatabase>,
     chapter_id: i64,
-    anchor: Option<JsonValue>,
+    anchor: Option<PortableReaderAnchorDto>,
     opened_at: i64,
 ) -> Result<DbMutationEnvelope<()>, String> {
     if !(0..=MAX_SAFE_INT_I64).contains(&opened_at) {
         return Err("Reader opened time must be in whole seconds.".to_string());
     }
-    let anchor_json = match anchor {
-        None | Some(JsonValue::Null) => JsonValue::Null,
-        Some(ref raw) => {
-            let parsed = parse_portable_reader_anchor(raw)?;
-            anchor_to_json(&parsed)?
-        }
-    };
+    if let Some(ref parsed) = anchor {
+        validate_portable_reader_anchor(parsed)?;
+    }
     with_write_tx(
         db.pool_for(ReadMode::Queued),
         ledger_tx_options(),
@@ -461,11 +459,13 @@ pub async fn db_user_state_record_resume(
                         conn,
                         ctx,
                         &[(
-                            json!({ "kind": "resume", "work": chapter_work_json(row) }),
-                            json!({
-                                "chapter": chapter_reference_json(row),
-                                "anchor": anchor_json,
-                                "openedAt": opened_at,
+                            UserStateEntityDto::Resume {
+                                work: chapter_work_dto(row),
+                            },
+                            UserStateValueDto::Resume(UserStateResumeValueDto {
+                                chapter: Some(chapter_reference_dto(row)),
+                                anchor,
+                                opened_at: Some(opened_at),
                             }),
                         )],
                         false,

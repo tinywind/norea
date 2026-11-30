@@ -1,13 +1,11 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use serde_json::{json, Value as JsonValue};
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
 use super::types::{
-    parse_chapter_reference, parse_stored_chapter_path, parse_work_reference, stored_chapter_digest,
-    stored_chapter_number, stored_chapter_path, UserStateChapterReferenceDto,
-    UserStateWorkReferenceDto,
+    parse_stored_chapter_path, stored_chapter_digest, stored_chapter_number, stored_chapter_path,
+    UserStateChapterReferenceDto, UserStateEntityDto, UserStateValueDto, UserStateWorkReferenceDto,
 };
 
 #[derive(Debug, Clone)]
@@ -207,47 +205,71 @@ pub async fn portable_stored_chapter_reference_in_tx(
 pub async fn portable_stored_user_state_intent_in_tx(
     root: Option<&Path>,
     conn: &mut SqliteConnection,
-    entity: &JsonValue,
-    value: &JsonValue,
+    entity: &UserStateEntityDto,
+    value: &UserStateValueDto,
     skipped_chapter_ids: &HashSet<i64>,
-) -> Result<(JsonValue, JsonValue), String> {
-    let kind = entity.get("kind").and_then(JsonValue::as_str).unwrap_or("");
-    if matches!(kind, "reading" | "bookmark") {
-        let work = parse_work_reference(&entity["work"])?;
-        let chapter = parse_chapter_reference(&entity["chapter"])?;
-        let next_ch = portable_stored_chapter_reference_in_tx(
-            root,
-            conn,
-            &work,
-            &chapter,
-            skipped_chapter_ids,
-        )
-        .await?;
-        if next_ch.chapter_path == chapter.chapter_path {
-            return Ok((entity.clone(), value.clone()));
-        }
-        let mut next_ent = entity.clone();
-        next_ent["chapter"] = serde_json::to_value(next_ch).unwrap();
-        return Ok((next_ent, value.clone()));
-    }
-    if kind == "resume" {
-        if let Some(raw_ch) = value.get("chapter").filter(|v| !v.is_null()) {
-            let work = parse_work_reference(&entity["work"])?;
-            let chapter = parse_chapter_reference(raw_ch)?;
+) -> Result<(UserStateEntityDto, UserStateValueDto), String> {
+    match entity {
+        UserStateEntityDto::Reading { work, chapter } => {
             let next_ch = portable_stored_chapter_reference_in_tx(
                 root,
                 conn,
-                &work,
-                &chapter,
+                work,
+                chapter,
                 skipped_chapter_ids,
             )
             .await?;
-            if next_ch.chapter_path != chapter.chapter_path {
-                let mut next_val = value.clone();
-                next_val["chapter"] = serde_json::to_value(next_ch).unwrap();
-                return Ok((entity.clone(), next_val));
+            if next_ch.chapter_path == chapter.chapter_path {
+                return Ok((entity.clone(), value.clone()));
+            }
+            return Ok((
+                UserStateEntityDto::Reading {
+                    work: work.clone(),
+                    chapter: next_ch,
+                },
+                value.clone(),
+            ));
+        }
+        UserStateEntityDto::Bookmark { work, chapter } => {
+            let next_ch = portable_stored_chapter_reference_in_tx(
+                root,
+                conn,
+                work,
+                chapter,
+                skipped_chapter_ids,
+            )
+            .await?;
+            if next_ch.chapter_path == chapter.chapter_path {
+                return Ok((entity.clone(), value.clone()));
+            }
+            return Ok((
+                UserStateEntityDto::Bookmark {
+                    work: work.clone(),
+                    chapter: next_ch,
+                },
+                value.clone(),
+            ));
+        }
+        UserStateEntityDto::Resume { work } => {
+            if let UserStateValueDto::Resume(resume) = value {
+                if let Some(ref chapter) = resume.chapter {
+                    let next_ch = portable_stored_chapter_reference_in_tx(
+                        root,
+                        conn,
+                        work,
+                        chapter,
+                        skipped_chapter_ids,
+                    )
+                    .await?;
+                    if next_ch.chapter_path != chapter.chapter_path {
+                        let mut next_resume = resume.clone();
+                        next_resume.chapter = Some(next_ch);
+                        return Ok((entity.clone(), UserStateValueDto::Resume(next_resume)));
+                    }
+                }
             }
         }
+        _ => {}
     }
     Ok((entity.clone(), value.clone()))
 }
@@ -322,20 +344,4 @@ pub async fn resolve_stored_chapter_reference_in_tx(
         return Ok(Some(candidate.id));
     }
     Ok(None)
-}
-
-pub fn make_chapter_ref_json(
-    chapter_path: &str,
-    name: Option<&str>,
-    composition_entry_id: Option<&str>,
-) -> JsonValue {
-    let mut map = serde_json::Map::new();
-    map.insert("chapterPath".into(), json!(chapter_path));
-    if let Some(id) = composition_entry_id {
-        map.insert("compositionEntryId".into(), json!(id));
-    }
-    if let Some(n) = name {
-        map.insert("name".into(), json!(n));
-    }
-    JsonValue::Object(map)
 }

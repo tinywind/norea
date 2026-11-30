@@ -31,6 +31,111 @@ pub enum UploadConflictPolicy {
     ReplaceServer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentPackageIdentityDto {
+    pub plugin_id: String,
+    pub novel_id: String,
+    pub novel_path: String,
+    pub chapter_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentPackageNovelDto {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub is_local: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContentPackageChapterContentTypeDto {
+    Html,
+    Text,
+    Markdown,
+    Pdf,
+    Epub,
+}
+
+impl ContentPackageChapterContentTypeDto {
+    fn body_file_name(self) -> &'static str {
+        match self {
+            Self::Pdf => "content.pdf",
+            Self::Html | Self::Text | Self::Markdown | Self::Epub => "content.html",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentPackageChapterDto {
+    pub name: String,
+    pub position: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_number: Option<String>,
+    pub content_type: ContentPackageChapterContentTypeDto,
+    pub page: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentPackageFileRecordDto {
+    pub path: String,
+    pub size: u64,
+    pub modified_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadPackageManifestInputDto {
+    pub package_version: u32,
+    pub identity: ContentPackageIdentityDto,
+    pub novel: ContentPackageNovelDto,
+    pub chapter: ContentPackageChapterDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageManifestDto {
+    pub package_version: u32,
+    pub layout: String,
+    pub identity: ContentPackageIdentityDto,
+    pub novel: ContentPackageNovelDto,
+    pub chapter: ContentPackageChapterDto,
+    pub body_path: String,
+    pub files: Vec<ContentPackageFileRecordDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogEntryDto {
+    pub id: String,
+    pub revision: String,
+    pub file_bytes: u64,
+    #[serde(default)]
+    pub complete: bool,
+    pub manifest: PackageManifestDto,
+    pub deleted: bool,
+    pub sequence: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentChapterDownloadResultDto {
+    pub media_complete: bool,
+    pub content_bytes: u64,
+    pub media_bytes: u64,
+}
+
+#[derive(serde::Deserialize)]
+struct ServerErrorResponseDto {
+    message: Option<String>,
+}
+
 fn failure(error: impl std::fmt::Display) -> String {
     format!("content sync: {error}")
 }
@@ -680,9 +785,9 @@ pub async fn content_sync_upload(
     token: String,
     storage_dir: String,
     stage_path: String,
-    manifest: Value,
+    manifest: UploadPackageManifestInputDto,
     conflict_policy: UploadConflictPolicy,
-) -> Result<Value, String> {
+) -> Result<CatalogEntryDto, String> {
     let stage = checked_stage(&app, &stage_path)?;
     safe_path(&storage_dir)?;
     let source = stage.join("source");
@@ -693,30 +798,45 @@ pub async fn content_sync_upload(
     .map_err(failure)?
 }
 
-fn chapter_file_manifest(source: &Path, mut manifest: Value) -> Result<Value, String> {
-    if manifest["identity"]["pluginId"] == "local" || manifest["novel"]["isLocal"] == true {
+fn chapter_file_manifest(
+    source: &Path,
+    manifest: UploadPackageManifestInputDto,
+) -> Result<PackageManifestDto, String> {
+    if manifest.package_version != 1 {
+        return Err(failure("unsupported chapter package version"));
+    }
+    if manifest.identity.plugin_id == "local" || manifest.novel.is_local {
         return Err(failure("local files cannot be uploaded to the content server"));
     }
-    let body = if manifest["chapter"]["contentType"] == "pdf" { "content.pdf" } else { "content.html" };
+    let body = manifest.chapter.content_type.body_file_name();
     let mut records = Vec::new();
     for path in chapter_files(source)? {
         if path != body && path != "manifest.json" && path != "media.zip" {
             return Err(failure("chapter file transfer requires the current downloaded file layout"));
         }
         let (size, modified_at) = file_size_and_modified_at(&source.join(&path))?;
-        records.push(json!({"path":path,"size":size,"modifiedAt":modified_at}));
+        records.push(ContentPackageFileRecordDto {
+            path,
+            size,
+            modified_at,
+        });
     }
-    let Some(body_record) = records.iter().find(|record| record["path"] == body) else {
+    let Some(body_record) = records.iter().find(|record| record.path == body) else {
         return Err(failure("chapter body is missing"));
     };
-    if body_record["size"].as_u64().unwrap_or(0) == 0 {
+    if body_record.size == 0 {
         return Err(failure("chapter body must not be empty"));
     }
     inspect_chapter_media(source)?;
-    manifest["layout"] = json!("chapter-files");
-    manifest["bodyPath"] = json!(body);
-    manifest["files"] = json!(records);
-    Ok(manifest)
+    Ok(PackageManifestDto {
+        package_version: manifest.package_version,
+        layout: "chapter-files".to_string(),
+        identity: manifest.identity,
+        novel: manifest.novel,
+        chapter: manifest.chapter,
+        body_path: body.to_string(),
+        files: records,
+    })
 }
 
 fn checked_response(mut response: reqwest::blocking::Response) -> Result<reqwest::blocking::Response, String> {
@@ -726,8 +846,9 @@ fn checked_response(mut response: reqwest::blocking::Response) -> Result<reqwest
     }
     let mut bytes = Vec::new();
     let _ = response.by_ref().take(4096).read_to_end(&mut bytes);
-    let detail = serde_json::from_slice::<Value>(&bytes).ok()
-        .and_then(|value| value["message"].as_str().map(str::to_owned))
+    let detail = serde_json::from_slice::<ServerErrorResponseDto>(&bytes)
+        .ok()
+        .and_then(|value| value.message)
         .unwrap_or_else(|| status.canonical_reason().unwrap_or("Request failed").to_string());
     Err(failure(format!("server returned {}: {detail}", status.as_u16())))
 }
@@ -760,11 +881,16 @@ fn error_chain(error: &dyn std::error::Error) -> String {
     text
 }
 
-fn upload_chapter_files(source: &Path, metadata: Value, server_url: &str, token: &str, conflict_policy: UploadConflictPolicy) -> Result<Value, String> {
+fn upload_chapter_files(
+    source: &Path,
+    metadata: UploadPackageManifestInputDto,
+    server_url: &str,
+    token: &str,
+    conflict_policy: UploadConflictPolicy,
+) -> Result<CatalogEntryDto, String> {
     let manifest = chapter_file_manifest(source, metadata)?;
     let metadata = serde_json::to_string(&manifest).map_err(failure)?;
-    let records = manifest["files"].as_array().unwrap();
-    let total: u64 = records.iter().map(|record| record["size"].as_u64().unwrap()).sum();
+    let total: u64 = manifest.files.iter().map(|record| record.size).sum();
     let mut url = endpoint(server_url, "chapter-files")?;
     url.query_pairs_mut().append_pair("conflictPolicy", match conflict_policy {
         UploadConflictPolicy::PreferComplete => "prefer-complete",
@@ -776,10 +902,10 @@ fn upload_chapter_files(source: &Path, metadata: Value, server_url: &str, token:
     loop {
         let sent = Arc::new(AtomicU64::new(0));
         let mut form = reqwest::blocking::multipart::Form::new().text("metadata", metadata.clone());
-        for record in records {
-            let path = record["path"].as_str().unwrap();
+        for record in &manifest.files {
+            let path = record.path.as_str();
             let reader = CountingReader { file: File::open(source.join(path)).map_err(failure)?, sent: sent.clone() };
-            let part = reqwest::blocking::multipart::Part::reader_with_length(reader, record["size"].as_u64().unwrap())
+            let part = reqwest::blocking::multipart::Part::reader_with_length(reader, record.size)
                 .file_name(path.to_string());
             form = form.part(path.to_string(), part);
         }
@@ -811,8 +937,8 @@ pub async fn content_sync_download(
     token: Option<String>,
     storage_dir: String,
     stage_path: String,
-    entry: Value,
-) -> Result<Value, String> {
+    entry: CatalogEntryDto,
+) -> Result<ContentChapterDownloadResultDto, String> {
     let stage = checked_stage_with_io_failure(&app, &stage_path, &|error|
         chapter_storage_failure("resolve content download stage", error))?;
     safe_path(&storage_dir)?;
@@ -823,29 +949,38 @@ pub async fn content_sync_download(
     .map_err(failure)?
 }
 
-fn download_chapter_files(server_url: &str, token: Option<&str>, entry: &Value, destination: &Path) -> Result<Value, String> {
-    if entry["deleted"] != false {
+fn download_chapter_files(
+    server_url: &str,
+    token: Option<&str>,
+    entry: &CatalogEntryDto,
+    destination: &Path,
+) -> Result<ContentChapterDownloadResultDto, String> {
+    if entry.deleted {
         return Err(failure("server chapter is deleted"));
     }
-    let manifest = &entry["manifest"];
-    let body = if manifest["chapter"]["contentType"] == "pdf" { "content.pdf" } else { "content.html" };
-    let id = entry["id"].as_str().ok_or_else(|| failure("missing chapter id"))?;
+    let manifest = &entry.manifest;
+    let body = manifest.chapter.content_type.body_file_name();
+    let id = entry.id.as_str();
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
         return Err(failure("invalid chapter id"));
     }
-    let revision = entry["revision"].as_str().ok_or_else(|| failure("missing chapter revision"))?;
-    let file_bytes = entry["fileBytes"].as_u64().ok_or_else(|| failure("missing chapter file size"))?;
-    let files = manifest["files"].as_array().ok_or_else(|| failure("missing chapter files"))?;
-    if manifest["packageVersion"] != 1 || manifest["layout"] != "chapter-files"
-        || manifest["bodyPath"] != body || files.is_empty() || files.len() > 3 {
+    let revision = entry.revision.as_str();
+    let file_bytes = entry.file_bytes;
+    let files = &manifest.files;
+    if manifest.package_version != 1
+        || manifest.layout != "chapter-files"
+        || manifest.body_path != body
+        || files.is_empty()
+        || files.len() > 3
+    {
         return Err(failure("invalid chapter file manifest"));
     }
     let mut names = HashSet::new();
     let mut declared = Vec::new();
     let mut total = 0;
     for file in files {
-        let name = file["path"].as_str().ok_or_else(|| failure("missing chapter file path"))?;
-        let size = file["size"].as_u64().ok_or_else(|| failure("invalid chapter file size"))?;
+        let name = file.path.as_str();
+        let size = file.size;
         let limit = match name {
             "media.zip" => MAX_MEDIA_ZIP_BYTES,
             "manifest.json" => 16 * 1024 * 1024,
@@ -856,9 +991,11 @@ fn download_chapter_files(server_url: &str, token: Option<&str>, entry: &Value, 
             return Err(failure("duplicate or oversized chapter file"));
         }
         total += size;
-        let millis = file["modifiedAt"].as_u64().filter(|value| *value <= 9_007_199_254_740_991)
-            .ok_or_else(|| failure("invalid chapter file modification time"))?;
-        let modified = UNIX_EPOCH.checked_add(Duration::from_millis(millis))
+        if file.modified_at > 9_007_199_254_740_991 {
+            return Err(failure("invalid chapter file modification time"));
+        }
+        let modified = UNIX_EPOCH
+            .checked_add(Duration::from_millis(file.modified_at))
             .ok_or_else(|| failure("invalid chapter file modification time"))?;
         declared.push((name, size, modified));
     }
@@ -906,7 +1043,11 @@ fn download_chapter_files(server_url: &str, token: Option<&str>, entry: &Value, 
             "chapter-storage-failed: inspect downloaded media size",
         )?
     } else { 0 };
-    Ok(json!({"mediaComplete": media_complete, "contentBytes": content_bytes, "mediaBytes": media_bytes}))
+    Ok(ContentChapterDownloadResultDto {
+        media_complete,
+        content_bytes,
+        media_bytes,
+    })
 }
 
 #[tauri::command]
@@ -949,8 +1090,53 @@ mod tests {
         tempfile::tempdir_in(root).unwrap()
     }
 
-    fn metadata() -> Value {
-        json!({"packageVersion":1,"identity":{"pluginId":"fixture","novelPath":"/novel","chapterPath":"/chapter"},"novel":{"name":"Work","isLocal":false},"chapter":{"name":"Chapter","position":1,"contentType":"html","page":"/chapter"}})
+    fn metadata() -> UploadPackageManifestInputDto {
+        UploadPackageManifestInputDto {
+            package_version: 1,
+            identity: ContentPackageIdentityDto {
+                plugin_id: "fixture".to_string(),
+                novel_id: "work-1".to_string(),
+                novel_path: "/novel".to_string(),
+                chapter_path: "/chapter".to_string(),
+            },
+            novel: ContentPackageNovelDto {
+                name: "Work".to_string(),
+                author: None,
+                summary: None,
+                is_local: false,
+            },
+            chapter: ContentPackageChapterDto {
+                name: "Chapter".to_string(),
+                position: 1,
+                chapter_number: None,
+                content_type: ContentPackageChapterContentTypeDto::Html,
+                page: "/chapter".to_string(),
+            },
+        }
+    }
+
+    fn catalog_entry_with_files(
+        files: Vec<ContentPackageFileRecordDto>,
+        file_bytes: u64,
+    ) -> CatalogEntryDto {
+        let input = metadata();
+        CatalogEntryDto {
+            id: "chapter".to_string(),
+            revision: "upload".to_string(),
+            file_bytes,
+            complete: true,
+            manifest: PackageManifestDto {
+                package_version: input.package_version,
+                layout: "chapter-files".to_string(),
+                identity: input.identity,
+                novel: input.novel,
+                chapter: input.chapter,
+                body_path: "content.html".to_string(),
+                files,
+            },
+            deleted: false,
+            sequence: 1,
+        }
     }
 
     fn original_media_archive() -> Vec<u8> {
@@ -1021,9 +1207,14 @@ mod tests {
         let destination = root.path().join("existing");
         fs::create_dir(&destination).unwrap();
         fs::write(destination.join("content.html"), "previous").unwrap();
-        let entry = json!({"id":"chapter","revision":"upload","fileBytes":1,"deleted":false,
-            "manifest":{"packageVersion":1,"layout":"chapter-files","chapter":{"contentType":"html"},
-                "bodyPath":"content.html","files":[{"path":"content.html","size":1,"modifiedAt":1}]}});
+        let entry = catalog_entry_with_files(
+            vec![ContentPackageFileRecordDto {
+                path: "content.html".to_string(),
+                size: 1,
+                modified_at: 1,
+            }],
+            1,
+        );
         let error = download_chapter_files("http://127.0.0.1:1", None, &entry, &destination).unwrap_err();
         assert!(error.starts_with("chapter-storage-failed: create content download directory:"), "{error}");
         assert_eq!(fs::read_to_string(destination.join("content.html")).unwrap(), "previous");
@@ -1047,10 +1238,21 @@ mod tests {
     fn download_http_not_found_remains_a_source_error() {
         use std::net::TcpListener;
         let root = workspace();
-        let entry = json!({"id":"chapter","revision":"upload","fileBytes":2,"deleted":false,
-            "manifest":{"packageVersion":1,"layout":"chapter-files","chapter":{"contentType":"html"},
-                "bodyPath":"content.html","files":[{"path":"content.html","size":1,"modifiedAt":1},
-                    {"path":"manifest.json","size":1,"modifiedAt":1}]}});
+        let entry = catalog_entry_with_files(
+            vec![
+                ContentPackageFileRecordDto {
+                    path: "content.html".to_string(),
+                    size: 1,
+                    modified_at: 1,
+                },
+                ContentPackageFileRecordDto {
+                    path: "manifest.json".to_string(),
+                    size: 1,
+                    modified_at: 1,
+                },
+            ],
+            2,
+        );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
         let receiver = std::thread::spawn(move || {
@@ -1075,22 +1277,35 @@ mod tests {
     #[test]
     fn download_requires_current_layout_and_file_metadata_before_creating_stage() {
         let root = workspace();
-        let mut entry = json!({"id":"chapter","revision":"upload","fileBytes":1,"deleted":false,"sequence":1,
-            "manifest":{"packageVersion":1,"layout":"chapter-files","chapter":{"contentType":"html"},
-                "bodyPath":"content.html","files":[{"path":"content.html","size":1,"modifiedAt":1}]}});
+        let mut entry = catalog_entry_with_files(
+            vec![ContentPackageFileRecordDto {
+                path: "content.html".to_string(),
+                size: 1,
+                modified_at: 1,
+            }],
+            1,
+        );
+        let raw_entry = serde_json::to_value(&entry).unwrap();
         for field in ["layout", "modifiedAt", "fileBytes"] {
-            let mut incomplete = entry.clone();
+            let mut incomplete = raw_entry.clone();
             match field {
                 "layout" => { incomplete["manifest"].as_object_mut().unwrap().remove(field); }
                 "modifiedAt" => { incomplete["manifest"]["files"][0].as_object_mut().unwrap().remove(field); }
                 _ => { incomplete.as_object_mut().unwrap().remove(field); }
             }
-            let destination = root.path().join(field);
-            let error = download_chapter_files("http://127.0.0.1:1", None, &incomplete, &destination).unwrap_err();
-            assert!(!error.starts_with("chapter-storage-failed:"), "{error}");
-            assert!(!destination.exists(), "invalid {field} reached the download stage");
+            assert!(
+                serde_json::from_value::<CatalogEntryDto>(incomplete).is_err(),
+                "missing {field} should fail CatalogEntryDto deserialization"
+            );
         }
-        entry["fileBytes"] = json!(2);
+        let mut bad_layout = entry.clone();
+        bad_layout.manifest.layout = "legacy".to_string();
+        let destination = root.path().join("bad-layout");
+        let error = download_chapter_files("http://127.0.0.1:1", None, &bad_layout, &destination).unwrap_err();
+        assert!(!error.starts_with("chapter-storage-failed:"), "{error}");
+        assert!(!destination.exists());
+
+        entry.file_bytes = 2;
         let destination = root.path().join("wrong-total");
         assert!(download_chapter_files("http://127.0.0.1:1", None, &entry, &destination).is_err());
         assert!(!destination.exists());
@@ -1100,9 +1315,14 @@ mod tests {
     fn download_rejects_unlisted_and_nested_files_before_creating_stage() {
         let root = workspace();
         for (index, path) in ["../escaped.html", "media/page.png", "media-manifest.json"].iter().enumerate() {
-            let entry = json!({"id":"chapter","revision":"upload","fileBytes":1,"deleted":false,"sequence":1,
-                "manifest":{"packageVersion":1,"layout":"chapter-files","chapter":{"contentType":"html"},
-                    "bodyPath":"content.html","files":[{"path":path,"size":1,"modifiedAt":1}]}});
+            let entry = catalog_entry_with_files(
+                vec![ContentPackageFileRecordDto {
+                    path: (*path).to_string(),
+                    size: 1,
+                    modified_at: 1,
+                }],
+                1,
+            );
             let destination = root.path().join(index.to_string());
             let result = download_chapter_files("http://127.0.0.1:1", None, &entry, &destination);
             assert!(result.unwrap_err().contains("unexpected chapter file"));
@@ -1126,7 +1346,7 @@ mod tests {
         let staged = stage.join("source");
         assert!(!staged.join("media").exists());
         let manifest = chapter_file_manifest(&staged, metadata()).unwrap();
-        let paths: Vec<_> = manifest["files"].as_array().unwrap().iter().map(|file| file["path"].as_str().unwrap()).collect();
+        let paths: Vec<_> = manifest.files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(paths, ["content.html", "manifest.json"]);
         assert!(!inspect_chapter_media(&staged).unwrap());
         assert_eq!(fs::read(source.join("media/page.png")).unwrap(), b"image");
@@ -1143,20 +1363,20 @@ mod tests {
         fs::write(root.path().join("media.zip"), &media).unwrap();
         let original = fingerprint_directory(root.path()).unwrap();
         let description = chapter_file_manifest(root.path(), metadata()).unwrap();
-        assert_eq!(description["layout"], "chapter-files");
-        assert_eq!(description["bodyPath"], "content.html");
-        assert_eq!(description["files"].as_array().unwrap().len(), 3);
-        for record in description["files"].as_array().unwrap() {
-            let name = record["path"].as_str().unwrap();
-            let expected: &[u8] = match name {
+        assert_eq!(description.layout, "chapter-files");
+        assert_eq!(description.body_path, "content.html");
+        assert_eq!(description.files.len(), 3);
+        for record in &description.files {
+            let expected: &[u8] = match record.path.as_str() {
                 "content.html" => body,
                 "manifest.json" => manifest,
                 "media.zip" => &media,
                 _ => panic!("unexpected transfer file"),
             };
-            assert_eq!(record["size"], expected.len());
-            assert!(record.get("sha256").is_none());
-            assert!(record["modifiedAt"].as_u64().is_some());
+            assert_eq!(record.size, expected.len() as u64);
+            let encoded = serde_json::to_value(record).unwrap();
+            assert!(encoded.get("sha256").is_none());
+            assert!(encoded["modifiedAt"].as_u64().is_some());
         }
         assert_eq!(fingerprint_directory(root.path()).unwrap(), original);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
@@ -1250,8 +1470,8 @@ mod tests {
         fs::create_dir(root.path().join("media")).unwrap();
         fs::write(root.path().join("media/page.png"), b"image").unwrap();
         let manifest = chapter_file_manifest(root.path(), metadata()).unwrap();
-        assert_eq!(manifest["files"].as_array().unwrap().len(), 1);
-        assert_eq!(manifest["files"][0]["path"], "content.html");
+        assert_eq!(manifest.files.len(), 1);
+        assert_eq!(manifest.files[0].path, "content.html");
     }
 
     #[test]
@@ -1296,6 +1516,18 @@ mod tests {
         use std::net::TcpListener;
         let root = workspace();
         let source = large_upload_source(root.path());
+        let expected_entry = CatalogEntryDto {
+            id: "uploaded".to_string(),
+            ..catalog_entry_with_files(
+                vec![ContentPackageFileRecordDto {
+                    path: "content.html".to_string(),
+                    size: 8 * 1024 * 1024,
+                    modified_at: 1,
+                }],
+                8 * 1024 * 1024,
+            )
+        };
+        let reply = serde_json::to_vec(&expected_entry).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
         let receiver = std::thread::spawn(move || {
@@ -1304,13 +1536,12 @@ mod tests {
             drop(dropped);
             let (mut connection, _) = listener.accept().unwrap();
             read_request_body(&mut connection);
-            let reply = br#"{"id":"uploaded"}"#;
             write!(connection, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len()).unwrap();
-            connection.write_all(reply).unwrap();
+            connection.write_all(&reply).unwrap();
         });
         let uploaded = upload_chapter_files(&source, metadata(), &server, "device", UploadConflictPolicy::PreferComplete).unwrap();
         receiver.join().unwrap();
-        assert_eq!(uploaded, json!({"id":"uploaded"}));
+        assert_eq!(uploaded, expected_entry);
     }
 
     #[test]
@@ -1364,12 +1595,12 @@ mod tests {
         let body = b"%PDF-1.7\noriginal pdf bytes";
         fs::write(root.path().join("content.pdf"), body).unwrap();
         let mut metadata = metadata();
-        metadata["chapter"]["contentType"] = json!("pdf");
+        metadata.chapter.content_type = ContentPackageChapterContentTypeDto::Pdf;
         let manifest = chapter_file_manifest(root.path(), metadata).unwrap();
-        assert_eq!(manifest["bodyPath"], "content.pdf");
-        assert_eq!(manifest["files"].as_array().unwrap().len(), 1);
-        assert_eq!(manifest["files"][0]["path"], "content.pdf");
-        assert_eq!(manifest["files"][0]["size"], body.len());
+        assert_eq!(manifest.body_path, "content.pdf");
+        assert_eq!(manifest.files.len(), 1);
+        assert_eq!(manifest.files[0].path, "content.pdf");
+        assert_eq!(manifest.files[0].size, body.len() as u64);
         assert_eq!(fs::read(root.path().join("content.pdf")).unwrap(), body);
     }
 
@@ -1447,8 +1678,16 @@ mod tests {
         if !archive_present { files.pop(); }
         for (name, bytes) in &files { fs::write(source.join(name), bytes).unwrap(); }
         let manifest = chapter_file_manifest(&source, metadata()).unwrap();
-        let file_bytes: usize = files.iter().map(|(_, bytes)| bytes.len()).sum();
-        let entry = json!({"id":"a".repeat(64),"revision":"b".repeat(64),"fileBytes":file_bytes,"manifest":manifest,"deleted":false,"sequence":1});
+        let file_bytes: u64 = files.iter().map(|(_, bytes)| bytes.len() as u64).sum();
+        let entry = CatalogEntryDto {
+            id: "a".repeat(64),
+            revision: "b".repeat(64),
+            file_bytes,
+            complete,
+            manifest,
+            deleted: false,
+            sequence: 1,
+        };
         let reply = serde_json::to_vec(&entry).unwrap();
         let expected = files.clone();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1498,9 +1737,9 @@ mod tests {
         receiver.join().unwrap();
         assert_eq!(fs::read_to_string(installed.join("content.html")).unwrap(), "previous body");
         install_directory(&destination, &installed).unwrap();
-        assert_eq!(sizes["contentBytes"], files[0].1.len());
-        assert_eq!(sizes["mediaBytes"], files.get(2).map_or(0, |file| file.1.len()));
-        assert_eq!(sizes["mediaComplete"], complete);
+        assert_eq!(sizes.content_bytes, files[0].1.len() as u64);
+        assert_eq!(sizes.media_bytes, files.get(2).map_or(0, |file| file.1.len() as u64));
+        assert_eq!(sizes.media_complete, complete);
         let file_count = files.len();
         for (name, bytes) in files {
             assert_eq!(fs::read(source.join(name)).unwrap(), bytes);
@@ -1691,9 +1930,14 @@ mod tests {
         let installed = root.path().join("contents/fixture/Work/1-Chapter");
         fs::create_dir_all(&installed).unwrap();
         fs::write(installed.join("content.html"), "previous body").unwrap();
-        let entry = json!({"id":"chapter","revision":"upload","fileBytes":18,"deleted":false,"sequence":1,
-            "manifest":{"packageVersion":1,"layout":"chapter-files","chapter":{"contentType":"html"},
-                "bodyPath":"content.html","files":[{"path":"content.html","size":18,"modifiedAt":1}]}});
+        let entry = catalog_entry_with_files(
+            vec![ContentPackageFileRecordDto {
+                path: "content.html".to_string(),
+                size: 18,
+                modified_at: 1,
+            }],
+            18,
+        );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
         let receiver = std::thread::spawn(move || {

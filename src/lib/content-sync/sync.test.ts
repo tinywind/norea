@@ -2,11 +2,27 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 const native = vi.hoisted(() => ({ download: vi.fn(), install: vi.fn(), stage: vi.fn() }));
 
-vi.mock("../../db/queries/content-sync", () => ({ listNovelMigrations: vi.fn(async () => []), isNovelMigrationSourceHeld: vi.fn(async () => false),
-  listContentSyncChapters: vi.fn(), listContentSyncWorkChapters: vi.fn(), listUntrackedContentSyncChapters: vi.fn(), importContentMetadata: vi.fn(), markContentInstalled: vi.fn(),
-  readContentSyncCache: vi.fn(), writeContentSyncCache: vi.fn(),
-  contentJournalHead: vi.fn(), readContentJournal: vi.fn(), canUploadContentChapter: vi.fn(),
-  clearServerChapterDownloadProof: vi.fn(), rememberServerChapterDownload: vi.fn(),
+vi.mock("../../db/queries/content-sync", () => ({
+  listNovelMigrations: vi.fn(async () => []),
+  isNovelMigrationSourceHeld: vi.fn(async () => false),
+  listContentSyncChapters: vi.fn(),
+  listContentSyncWorkChapters: vi.fn(),
+  listUntrackedContentSyncChapters: vi.fn(),
+  importContentMetadata: vi.fn(),
+  markContentInstalled: vi.fn(),
+  readContentCatalogCache: vi.fn(),
+  writeContentCatalogCache: vi.fn(),
+  readWorkDeletionExclusionsCache: vi.fn(),
+  writeWorkDeletionExclusionsCache: vi.fn(),
+  readChapterDeletionExclusionsCache: vi.fn(),
+  writeChapterDeletionExclusionsCache: vi.fn(),
+  readWorkOverrideSyncCache: vi.fn(async () => null),
+  writeWorkOverrideSyncCache: vi.fn(),
+  contentJournalHead: vi.fn(),
+  readContentJournal: vi.fn(),
+  canUploadContentChapter: vi.fn(),
+  clearServerChapterDownloadProof: vi.fn(),
+  rememberServerChapterDownload: vi.fn(),
   contentIdentity: (plugin: string, novel: string, chapter = "") => JSON.stringify([plugin, novel, chapter]),
 }));
 vi.mock("./completed-novel-migration", () => ({ reconcileCompletedNovelMigrations: vi.fn(async () => 0) }));
@@ -30,10 +46,27 @@ vi.mock("./works", () => ({ WorkMetadataChangedOutsideCacheError: class extends 
 vi.mock("@tauri-apps/plugin-http", () => ({ fetch: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => "Test device") }));
 import { fetch as appFetch } from "@tauri-apps/plugin-http";
-import { contentJournalHead, readContentJournal, listContentSyncChapters, listContentSyncWorkChapters, listUntrackedContentSyncChapters, importContentMetadata, readContentSyncCache, writeContentSyncCache, markContentInstalled, canUploadContentChapter, clearServerChapterDownloadProof, rememberServerChapterDownload } from "../../db/queries/content-sync";
+import {
+  contentJournalHead,
+  readContentJournal,
+  listContentSyncChapters,
+  listContentSyncWorkChapters,
+  listUntrackedContentSyncChapters,
+  importContentMetadata,
+  readContentCatalogCache,
+  writeContentCatalogCache,
+  readWorkDeletionExclusionsCache,
+  writeWorkDeletionExclusionsCache,
+  readChapterDeletionExclusionsCache,
+  writeChapterDeletionExclusionsCache,
+  markContentInstalled,
+  canUploadContentChapter,
+  clearServerChapterDownloadProof,
+  rememberServerChapterDownload,
+} from "../../db/queries/content-sync";
 import { uploadContentChapter, fingerprintContentChapter, type CatalogEntry } from "./native";
 import { useContentSyncStore } from "../../store/content-sync";
-import { hasPendingReplaceServerUpload, runContentSyncOperation, syncContentServer, syncReceivedWorkMigrations, downloadServerChapter, downloadServerChapterFromServer, deleteServerChapter, restoreServerChapter } from "./sync";
+import { hasPendingReplaceServerUpload, parseContentCatalogCache, runContentSyncOperation, syncContentServer, syncReceivedWorkMigrations, downloadServerChapter, downloadServerChapterFromServer, deleteServerChapter, restoreServerChapter } from "./sync";
 import { readServerChapterDeletionExclusions, recordServerWorkDeletionExclusion, setServerChapterDeletionExclusion } from "./deletion-exclusions";
 import { syncWorkMetadata } from "./works";
 import { finalizePendingNovelMigrations } from "./novel-migration";
@@ -58,8 +91,27 @@ beforeEach(() => {
   vi.mocked(readContentJournal).mockImplementation(async (after, through) => journal.filter((entry) => entry.sequence > after && entry.sequence <= through));
   vi.stubGlobal("localStorage", { getItem: (key: string) => memory.get(key) ?? null, setItem: (key: string, value: string) => memory.set(key, value), removeItem: (key: string) => memory.delete(key) });
   vi.stubGlobal("window", new EventTarget());
-  vi.mocked(readContentSyncCache).mockImplementation(async (key) => memory.get(key) ?? null);
-  vi.mocked(writeContentSyncCache).mockImplementation(async (key, payload) => { memory.set(key, payload); });
+  vi.mocked(readContentCatalogCache).mockImplementation(async (server) => {
+    const raw = memory.get(`norea-content-catalog:${server}`);
+    return raw ? JSON.parse(raw) : null;
+  });
+  vi.mocked(writeContentCatalogCache).mockImplementation(async (server, payload) => {
+    memory.set(`norea-content-catalog:${server}`, JSON.stringify(payload));
+  });
+  vi.mocked(readWorkDeletionExclusionsCache).mockImplementation(async (server) => {
+    const raw = memory.get(`norea-content-work-deletions:${server}`);
+    return raw ? JSON.parse(raw) : null;
+  });
+  vi.mocked(writeWorkDeletionExclusionsCache).mockImplementation(async (server, payload) => {
+    memory.set(`norea-content-work-deletions:${server}`, JSON.stringify(payload));
+  });
+  vi.mocked(readChapterDeletionExclusionsCache).mockImplementation(async (server) => {
+    const raw = memory.get(`norea-content-deletions:${server}`);
+    return raw ? JSON.parse(raw) : null;
+  });
+  vi.mocked(writeChapterDeletionExclusionsCache).mockImplementation(async (server, payload) => {
+    memory.set(`norea-content-deletions:${server}`, JSON.stringify(payload));
+  });
   useContentSyncStore.setState({ ...useContentSyncStore.getInitialState(), serverUrl: "http://localhost:7788" });
   vi.mocked(listContentSyncChapters).mockResolvedValue([]);
   vi.mocked(listContentSyncWorkChapters).mockReset().mockResolvedValue([]);
@@ -887,8 +939,8 @@ it("downloads a selected origin chapter without full catalogs or foreground sync
   await expect(downloadServerChapterFromServer(entry, "http://origin-server")).resolves.toEqual({ novelId: 90, chapterId: 91 });
   expect(native.download).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: "http://origin-server" }));
   expect(syncWorkMetadata).not.toHaveBeenCalled();
-  expect(readContentSyncCache).not.toHaveBeenCalled();
-  expect(writeContentSyncCache).not.toHaveBeenCalled();
+  expect(readContentCatalogCache).not.toHaveBeenCalled();
+  expect(writeContentCatalogCache).not.toHaveBeenCalled();
   expect(useContentSyncStore.getState().status).toBe("syncing");
   expect(useContentSyncStore.getState().deviceKey).toBeNull();
 });
@@ -1019,7 +1071,7 @@ it("checkpoints a large catalog instead of persisting its growing snapshot on ev
     return Promise.resolve(Response.json({ items: Array.from({ length: 100 }, (_, index) => ({ identity: { pluginId: "source", novelId: "book", novelPath: "/book", chapterPath: `/chapter-${cursor + index}` }, deleted: false, sequence: cursor + index + 1 })), cursor: cursor + 100, hasMore: cursor < 900 }));
   });
   await syncContentServer(false);
-  expect(writeContentSyncCache).toHaveBeenCalledTimes(1);
+  expect(writeContentCatalogCache).toHaveBeenCalledTimes(1);
   const saved = memory.get("norea-content-catalog:http://localhost:7788")!;
   expect(JSON.parse(saved)).toMatchObject({ cursor: 1000, tombstones: {} });
   expect(saved).not.toContain("entries");
@@ -1051,9 +1103,9 @@ it("keeps selected downloads usable while the background work catalog is still t
 
 it("does not rewrite unchanged catalog snapshots on subsequent background polls", async () => {
   await syncContentServer();
-  vi.mocked(writeContentSyncCache).mockClear();
+  vi.mocked(writeContentCatalogCache).mockClear();
   await syncContentServer();
-  expect(writeContentSyncCache).not.toHaveBeenCalled();
+  expect(writeContentCatalogCache).not.toHaveBeenCalled();
 });
 
 it("runs a fresh metadata pass when another request arrives during chapter upload", async () => {
@@ -1548,4 +1600,19 @@ it("defers auto-cleanup under replace-server only while local chapter changes re
     localCursor: 1,
   }));
   expect(await hasPendingReplaceServerUpload(serverUrl, identity)).toBe(false);
+
+  // Malformed stored catalog caches fail safe (defer cleanup) and are rejected by parseContentCatalogCache.
+  memory.set(cacheKey, JSON.stringify({
+    cursor: "bad",
+    tombstones: {},
+    uploaded: {},
+    pendingUploads: [],
+    uploadConflictPolicy: "replace-server",
+    localCursor: 1,
+  }));
+  expect(await hasPendingReplaceServerUpload(serverUrl, identity)).toBe(true);
+  expect(() => parseContentCatalogCache({ cursor: "bad", tombstones: {}, uploaded: {}, pendingUploads: [] })).toThrow("invalid");
+  expect(() => parseContentCatalogCache({ cursor: 1, tombstones: { a: "yes" }, uploaded: {}, pendingUploads: [] })).toThrow("invalid");
+  expect(() => parseContentCatalogCache({ cursor: 1, tombstones: {}, uploaded: {}, pendingUploads: [1] })).toThrow("invalid");
+  expect(() => parseContentCatalogCache({ cursor: 1, tombstones: {}, uploaded: {}, pendingUploads: [], uploadConflictPolicy: "unknown" })).toThrow("invalid");
 });

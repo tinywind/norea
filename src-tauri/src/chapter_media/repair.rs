@@ -1,8 +1,9 @@
 //! Preserve validated local assets while preparing an incomplete chapter for repair.
 
 use super::manifest::{
-    parse_chapter_media_archive_manifest, read_chapter_media_archive_manifest,
-    ChapterMediaArchiveManifestState, ExpectedStoredChapterMedia,
+    read_chapter_media_archive_manifest, validate_chapter_media_archive_manifest,
+    ChapterMediaArchiveManifestState, ChapterMediaManifestFileStatusDto,
+    ExpectedStoredChapterMedia,
 };
 use super::media::{open_archive_reader, regular_file_len, ArchiveReaderOpenError};
 use super::paths::{MEDIA_ARCHIVE_FILE, MEDIA_DOWNLOAD_DIR};
@@ -32,13 +33,13 @@ pub(super) fn prepare_chapter_media_repair(chapter_dir: &Path) -> Result<HashMap
         .iter().map(|name| chapter_dir.join(name)).filter(|path| path.exists()).collect();
     let mut manifest = match read_chapter_media_archive_manifest(chapter_dir)? {
         ChapterMediaArchiveManifestState::Missing if archives.is_empty() => return Ok(HashMap::new()),
-        ChapterMediaArchiveManifestState::Valid(manifest) => manifest.raw,
+        ChapterMediaArchiveManifestState::Valid(manifest) => manifest.manifest,
         _ => return Err("chapter media: a valid manifest is required for repair".into()),
     };
-    for file in manifest["media"]["files"].as_array_mut().ok_or("chapter media: missing manifest files")? {
-        file["status"] = "stored".into();
+    for file in &mut manifest.media.files {
+        file.status = ChapterMediaManifestFileStatusDto::Stored;
     }
-    let expected = parse_chapter_media_archive_manifest(&manifest.to_string())?.stored_files;
+    let expected = validate_chapter_media_archive_manifest(manifest)?.stored_files;
     if expected.len() > MAX_ENTRIES { return Err("chapter media: too many repair manifest entries".into()); }
     let mut declared = 0;
     for file in &expected {

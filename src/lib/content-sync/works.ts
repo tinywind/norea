@@ -2,7 +2,12 @@ import { isNovelStatus, normalizeNovelStatus } from "../plugins/types";
 import { canonicalMetadataValue } from "../work-metadata/schema";
 import { mergeIncomingNovelMetadata } from "../work-metadata/merge";
 import { fetch as nativeFetch } from "@tauri-apps/plugin-http";
-import { isNovelMigrationSourceHeld, readContentSyncCache, writeContentSyncCache } from "../../db/queries/content-sync";
+import {
+  isNovelMigrationSourceHeld,
+  readWorkSyncCache,
+  writeWorkSyncCache,
+  type WorkSyncCache,
+} from "../../db/queries/content-sync";
 import { readWorkMetadataSyncFile, readWorkMetadataSyncFiles, storedNovelMetadataFingerprint, type WorkMetadataSyncFile } from "../../db/work-metadata";
 import {
   installStoredNovelMetadata,
@@ -25,10 +30,8 @@ import {
 
 export interface WorkCatalogEntry { id: string; sequence: number; metadata: NovelMetadataV1; hasCover: boolean; deleted?: boolean }
 interface WorkCatalogPage { items: WorkCatalogEntry[]; cursor: number; hasMore: boolean }
-interface WorkSyncCache { cursor: number; fingerprints: Record<string, string>; fileVersions: Record<string, string>; deleted: Record<string, boolean> }
 const MAX_COVER_BYTES = 10 * 1024 * 1024;
 const workSyncQueues = new Map<string, Promise<unknown>>();
-const cacheKey = (server: string) => `norea-content-works:${normalizeContentServerUrl(server)}`;
 const identityKey = (identity: Pick<NovelMetadataV1["identity"], "pluginId" | "novelPath">) => JSON.stringify([identity.pluginId, identity.novelPath]);
 export const workMetadataFileVersion = (file: WorkMetadataSyncFile | null | undefined): string | null => file ? JSON.stringify([file.directory, file.fingerprint, file.revision]) : null;
 
@@ -82,12 +85,47 @@ export async function workResponseETag(metadata: NovelMetadataV1, cover: Uint8Ar
   const fingerprint = await hash(new TextEncoder().encode(canonicalWorkJson(metadata) + "\n" + coverDigest));
   return `"${fingerprint}"`;
 }
+export function parseWorkSyncCache(value: unknown): WorkSyncCache {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Stored work sync cache is invalid.");
+  }
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.cursor !== "number" || !Number.isInteger(candidate.cursor)) {
+    throw new Error("Stored work sync cache cursor is invalid.");
+  }
+  const readStringMap = (raw: unknown, field: string): Record<string, string> => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error(`Stored work sync cache ${field} is invalid.`);
+    }
+    const out: Record<string, string> = {};
+    for (const [key, entry] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof entry !== "string") throw new Error(`Stored work sync cache ${field} is invalid.`);
+      out[key] = entry;
+    }
+    return out;
+  };
+  if (!candidate.deleted || typeof candidate.deleted !== "object" || Array.isArray(candidate.deleted)) {
+    throw new Error("Stored work sync cache deleted map is invalid.");
+  }
+  const deleted: Record<string, boolean> = {};
+  for (const [key, entry] of Object.entries(candidate.deleted as Record<string, unknown>)) {
+    if (typeof entry !== "boolean") throw new Error("Stored work sync cache deleted map is invalid.");
+    deleted[key] = entry;
+  }
+  return {
+    cursor: candidate.cursor,
+    fingerprints: readStringMap(candidate.fingerprints, "fingerprints"),
+    fileVersions: readStringMap(candidate.fileVersions, "fileVersions"),
+    deleted,
+  };
+}
+
 async function readCache(server: string): Promise<WorkSyncCache> {
-  const saved = await readContentSyncCache(cacheKey(server));
-  return saved ? JSON.parse(saved) as WorkSyncCache : { cursor: 0, fingerprints: {}, fileVersions: {}, deleted: {} };
+  const saved = await readWorkSyncCache(normalizeContentServerUrl(server));
+  return saved ? parseWorkSyncCache(saved) : { cursor: 0, fingerprints: {}, fileVersions: {}, deleted: {} };
 }
 async function saveCache(server: string, cache: WorkSyncCache): Promise<void> {
-  await writeContentSyncCache(cacheKey(server), JSON.stringify(cache));
+  await writeWorkSyncCache(normalizeContentServerUrl(server), cache);
 }
 export async function getWorkSyncCursor(server: string): Promise<number> { return (await readCache(server)).cursor; }
 

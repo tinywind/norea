@@ -1,7 +1,7 @@
 import { invokeDbMutation, invokeDbQuery } from "../ipc";
-import type { ContentSyncCacheRow } from "../schema";
 import { isChapterPayloadInventory, type ChapterPayloadInventory } from "../../lib/chapter-content/inventory";
 import type {
+  CompletedNovelMigrationReconciliation,
   ExplicitSourceContentDiscard,
   MigrationWorkIdentity,
   NovelMigrationTargetMetadata,
@@ -9,8 +9,43 @@ import type {
   WorkMigrationSnapshot,
 } from "../../lib/content-sync/novel-migration-types";
 import { normalizeContentServerUrl } from "../../lib/content-sync/client";
-import type { PackageManifest } from "../../lib/content-sync/native";
+import type { PackageManifest, UploadConflictPolicy } from "../../lib/content-sync/native";
 import type { ServerChapterSummary } from "../../lib/content-sync/chapters";
+import type { ServerChapterRenumberJob } from "../../lib/source-chapter-renumber";
+
+export interface ContentCatalogCache {
+  cursor: number;
+  tombstones: Record<string, boolean>;
+  uploaded: Record<string, string>;
+  downloads: Record<string, boolean>;
+  excluded: string[];
+  pendingUploads: string[];
+  localCursor?: number;
+  uploadConflictPolicy?: UploadConflictPolicy;
+  includesIncompleteChapters?: boolean;
+  localDiscoveryVersion?: number;
+}
+
+export interface WorkSyncCache {
+  cursor: number;
+  fingerprints: Record<string, string>;
+  fileVersions: Record<string, string>;
+  deleted: Record<string, boolean>;
+}
+
+export interface WorkOverrideSyncCache {
+  cursor: number;
+  synced: Record<string, string>;
+}
+
+export interface ServerNovelSourceCache {
+  serverUrl: string;
+  workId: string;
+}
+
+export interface IncomingCoverRepairCache {
+  checked: string[];
+}
 
 export async function cacheServerChapters(
   novelId: number,
@@ -34,15 +69,175 @@ export async function cacheServerChapters(
   return rowsAffected;
 }
 
-export async function readContentSyncCache(key: string): Promise<string | null> {
-  return invokeDbQuery<string | null>("db_content_sync_read_cache", {
-    key,
-    readMode: "queued",
+export async function readContentCatalogCache(
+  serverUrl: string,
+): Promise<ContentCatalogCache | null> {
+  return invokeDbQuery<ContentCatalogCache | null>(
+    "db_content_sync_read_catalog_cache",
+    { serverUrl, readMode: "queued" },
+  );
+}
+
+export async function writeContentCatalogCache(
+  serverUrl: string,
+  cache: ContentCatalogCache,
+): Promise<void> {
+  await invokeDbMutation("db_content_sync_write_catalog_cache", {
+    serverUrl,
+    cache,
   });
 }
 
-export async function writeContentSyncCache(key: string, payload: string): Promise<void> {
-  await invokeDbMutation("db_content_sync_write_cache", { key, payload });
+export async function readWorkSyncCache(
+  serverUrl: string,
+): Promise<WorkSyncCache | null> {
+  return invokeDbQuery<WorkSyncCache | null>(
+    "db_content_sync_read_work_cache",
+    { serverUrl, readMode: "queued" },
+  );
+}
+
+export async function writeWorkSyncCache(
+  serverUrl: string,
+  cache: WorkSyncCache,
+): Promise<void> {
+  await invokeDbMutation("db_content_sync_write_work_cache", {
+    serverUrl,
+    cache,
+  });
+}
+
+export async function readWorkOverrideSyncCache(
+  serverUrl: string,
+): Promise<WorkOverrideSyncCache | null> {
+  return invokeDbQuery<WorkOverrideSyncCache | null>(
+    "db_content_sync_read_override_cache",
+    { serverUrl, readMode: "queued" },
+  );
+}
+
+export async function writeWorkOverrideSyncCache(
+  serverUrl: string,
+  cache: WorkOverrideSyncCache,
+): Promise<void> {
+  await invokeDbMutation("db_content_sync_write_override_cache", {
+    serverUrl,
+    cache,
+  });
+}
+
+export async function readWorkDeletionExclusionsCache(
+  serverUrl: string,
+): Promise<Record<string, number | null> | null> {
+  return invokeDbQuery<Record<string, number | null> | null>(
+    "db_content_sync_read_work_deletion_exclusions",
+    { serverUrl, readMode: "queued" },
+  );
+}
+
+export async function writeWorkDeletionExclusionsCache(
+  serverUrl: string,
+  exclusions: Readonly<Record<string, number | null>>,
+): Promise<void> {
+  await invokeDbMutation("db_content_sync_write_work_deletion_exclusions", {
+    serverUrl,
+    exclusions,
+  });
+}
+
+export async function readChapterDeletionExclusionsCache(
+  serverUrl: string,
+): Promise<string[] | null> {
+  return invokeDbQuery<string[] | null>(
+    "db_content_sync_read_chapter_deletion_exclusions",
+    { serverUrl, readMode: "queued" },
+  );
+}
+
+export async function writeChapterDeletionExclusionsCache(
+  serverUrl: string,
+  exclusions: readonly string[],
+): Promise<void> {
+  await invokeDbMutation("db_content_sync_write_chapter_deletion_exclusions", {
+    serverUrl,
+    exclusions,
+  });
+}
+
+export async function readServerNovelSourceCache(
+  novelId: number,
+): Promise<ServerNovelSourceCache | null> {
+  return invokeDbQuery<ServerNovelSourceCache | null>(
+    "db_content_sync_read_novel_source",
+    { novelId, readMode: "queued" },
+  );
+}
+
+export async function writeServerNovelSourceCache(
+  novelId: number,
+  source: ServerNovelSourceCache,
+): Promise<void> {
+  await invokeDbMutation("db_content_sync_write_novel_source", {
+    novelId,
+    source,
+  });
+}
+
+export async function readCompletedMigrationReconciliationCache(
+  serverUrl: string,
+  operationId: string,
+): Promise<CompletedNovelMigrationReconciliation | null> {
+  return invokeDbQuery<CompletedNovelMigrationReconciliation | null>(
+    "db_content_sync_read_completed_migration_reconciliation",
+    { serverUrl, operationId, readMode: "queued" },
+  );
+}
+
+export async function writeCompletedMigrationReconciliationCache(
+  serverUrl: string,
+  operationId: string,
+  record: CompletedNovelMigrationReconciliation,
+): Promise<void> {
+  await invokeDbMutation(
+    "db_content_sync_write_completed_migration_reconciliation",
+    { serverUrl, operationId, record },
+  );
+}
+
+export async function readIncomingCoverRepairCache(
+  serverUrl: string,
+): Promise<IncomingCoverRepairCache | null> {
+  return invokeDbQuery<IncomingCoverRepairCache | null>(
+    "db_content_sync_read_incoming_cover_repair_cache",
+    { serverUrl, readMode: "queued" },
+  );
+}
+
+export async function writeIncomingCoverRepairCache(
+  serverUrl: string,
+  cache: IncomingCoverRepairCache,
+): Promise<void> {
+  await invokeDbMutation("db_content_sync_write_incoming_cover_repair_cache", {
+    serverUrl,
+    cache,
+  });
+}
+
+export async function listPendingServerChapterRenumberJobs(): Promise<
+  ServerChapterRenumberJob[]
+> {
+  return invokeDbQuery<ServerChapterRenumberJob[]>(
+    "db_content_sync_list_pending_renumber_reconciliations",
+    { readMode: "queued" },
+  );
+}
+
+export async function saveServerChapterRenumberJob(
+  job: ServerChapterRenumberJob,
+): Promise<void> {
+  await invokeDbMutation("db_content_sync_save_renumber_reconciliation", {
+    job,
+  });
 }
 
 export async function clearServerChapterDownloadProof(chapterId: number): Promise<void> {
@@ -54,9 +249,8 @@ export async function rememberServerChapterDownload(
   serverUrl: string,
   fingerprint: string,
 ): Promise<void> {
-  await writeContentSyncCache(
-    `norea-content-chapter-source:${row.chapterId}`,
-    JSON.stringify({
+  await invokeDbMutation("db_content_sync_remember_download_proof", {
+    proof: {
       chapterId: row.chapterId,
       novelId: row.novelId,
       pluginId: row.pluginId,
@@ -67,8 +261,8 @@ export async function rememberServerChapterDownload(
       position: row.position,
       serverUrl,
       fingerprint,
-    }),
-  );
+    },
+  });
 }
 
 export interface ContentSyncChapter {
@@ -216,25 +410,23 @@ export async function recordContentSourceDownload(chapterId: number): Promise<nu
   return invokeDbMutation<number>("db_content_sync_record_source_download", { chapterId });
 }
 
-const NOVEL_MIGRATION_CACHE_PREFIX = "norea-content-novel-migration:";
-
-function migrationCacheKey(operationId: string): string {
-  return `${NOVEL_MIGRATION_CACHE_PREFIX}${operationId}`;
-}
-
 function validMigrationIdentity(
-  value: MigrationWorkIdentity | undefined,
+  value: unknown,
 ): value is MigrationWorkIdentity {
-  return (
-    !!value &&
-    [value.pluginId, value.novelId, value.novelPath].every(
-      (part) => typeof part === "string" && part.trim().length > 0,
-    )
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return [candidate.pluginId, candidate.novelId, candidate.novelPath].every(
+    (part) => typeof part === "string" && part.trim().length > 0,
   );
 }
 
-function parseNovelMigration(payload: string): PendingNovelMigration {
-  const job = JSON.parse(payload) as PendingNovelMigration;
+function validateNovelMigration(value: unknown): PendingNovelMigration {
+  if (!value || typeof value !== "object") {
+    throw new Error(
+      "Stored novel migration is invalid. The source work remains protected.",
+    );
+  }
+  const job = value as PendingNovelMigration;
   if (
     job.version !== 1 ||
     typeof job.operationId !== "string" ||
@@ -245,6 +437,8 @@ function parseNovelMigration(payload: string): PendingNovelMigration {
     !Array.isArray(job.chapters) ||
     job.chapters.some(
       (chapter) =>
+        !chapter ||
+        typeof chapter !== "object" ||
         (chapter.discardSourceContent !== undefined &&
           (chapter.discardSourceContent !== true ||
             chapter.decision !== null ||
@@ -307,16 +501,16 @@ export async function listNovelMigrations(
 ): Promise<PendingNovelMigration[]> {
   if (!serverUrl.trim()) return [];
   const normalizedServerUrl = normalizeContentServerUrl(serverUrl);
-  const rows = await invokeDbQuery<ContentSyncCacheRow[]>(
-    "db_content_sync_list_cache_entries",
+  const rows = await invokeDbQuery<PendingNovelMigration[]>(
+    "db_content_sync_list_novel_migrations",
     {
-      prefix: NOVEL_MIGRATION_CACHE_PREFIX,
-      exactSubstr: false,
+      serverUrl: normalizedServerUrl,
+      includeCompleted,
       readMode: "queued",
     },
   );
   return rows
-    .map((row) => parseNovelMigration(row.payload))
+    .map((row) => validateNovelMigration(row))
     .filter(
       (job) =>
         normalizeContentServerUrl(job.serverUrl) === normalizedServerUrl &&
@@ -327,13 +521,12 @@ export async function listNovelMigrations(
 export async function saveNovelMigration(
   job: PendingNovelMigration,
 ): Promise<void> {
-  await writeContentSyncCache(
-    migrationCacheKey(job.operationId),
-    JSON.stringify({
+  await invokeDbMutation("db_content_sync_save_novel_migration", {
+    job: {
       ...job,
       serverUrl: normalizeContentServerUrl(job.serverUrl),
-    }),
-  );
+    },
+  });
 }
 
 export async function isNovelMigrationSourceHeld(

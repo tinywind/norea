@@ -868,25 +868,111 @@ export function createContentSyncIpcHandler(
         };
       }
 
-      if (command === "db_content_sync_read_cache") {
-        const db = await selectDb(args.readMode as string | undefined);
+      const readCachePayload = async (
+        readMode: string | undefined,
+        key: string,
+      ): Promise<string | null> => {
+        const db = await selectDb(readMode);
         const rows = await db.select<{ payload: string }[]>(
           "SELECT payload FROM content_sync_cache WHERE cache_key=$1",
-          [args.key],
+          [key],
         );
-        return { handled: true, result: rows[0]?.payload ?? null };
-      }
+        return rows[0]?.payload ?? null;
+      };
 
-      if (command === "db_content_sync_write_cache") {
+      const writeCachePayload = async (key: string, payload: string) => {
         const db = await options.getDb();
         await db.execute(
           "INSERT INTO content_sync_cache(cache_key,payload) VALUES($1,$2) ON CONFLICT(cache_key) DO UPDATE SET payload=excluded.payload",
-          [args.key, args.payload],
+          [key, payload],
         );
         return {
-          handled: true,
+          handled: true as const,
           result: { value: null, effects: {} } satisfies DbMutationEnvelope<null>,
         };
+      };
+
+      if (command === "db_content_sync_read_catalog_cache") {
+        const key = `norea-content-catalog:${normalizeContentServerUrl(args.serverUrl as string)}`;
+        const raw = await readCachePayload(args.readMode as string | undefined, key);
+        return { handled: true, result: raw ? JSON.parse(raw) : null };
+      }
+
+      if (command === "db_content_sync_write_catalog_cache") {
+        const key = `norea-content-catalog:${normalizeContentServerUrl(args.serverUrl as string)}`;
+        return writeCachePayload(key, JSON.stringify(args.cache));
+      }
+
+      if (command === "db_content_sync_read_work_cache") {
+        const key = `norea-content-works:${normalizeContentServerUrl(args.serverUrl as string)}`;
+        const raw = await readCachePayload(args.readMode as string | undefined, key);
+        return { handled: true, result: raw ? JSON.parse(raw) : null };
+      }
+
+      if (command === "db_content_sync_write_work_cache") {
+        const key = `norea-content-works:${normalizeContentServerUrl(args.serverUrl as string)}`;
+        return writeCachePayload(key, JSON.stringify(args.cache));
+      }
+
+      if (command === "db_content_sync_read_override_cache") {
+        const key = `norea-content-overrides:${normalizeContentServerUrl(args.serverUrl as string)}`;
+        const raw = await readCachePayload(args.readMode as string | undefined, key);
+        return { handled: true, result: raw ? JSON.parse(raw) : null };
+      }
+
+      if (command === "db_content_sync_write_override_cache") {
+        const key = `norea-content-overrides:${normalizeContentServerUrl(args.serverUrl as string)}`;
+        return writeCachePayload(key, JSON.stringify(args.cache));
+      }
+
+      if (command === "db_content_sync_read_work_deletion_exclusions") {
+        const key = `norea-content-work-deletions:${normalizeContentServerUrl(args.serverUrl as string)}`;
+        const raw = await readCachePayload(args.readMode as string | undefined, key);
+        if (!raw) return { handled: true, result: null };
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          const out: Record<string, number | null> = {};
+          for (const item of parsed) {
+            if (typeof item === "string" && item) out[item] = null;
+          }
+          return { handled: true, result: out };
+        }
+        return { handled: true, result: parsed };
+      }
+
+      if (command === "db_content_sync_write_work_deletion_exclusions") {
+        const key = `norea-content-work-deletions:${normalizeContentServerUrl(args.serverUrl as string)}`;
+        return writeCachePayload(key, JSON.stringify(args.exclusions));
+      }
+
+      if (command === "db_content_sync_read_chapter_deletion_exclusions") {
+        const key = `norea-content-deletions:${normalizeContentServerUrl(args.serverUrl as string)}`;
+        const raw = await readCachePayload(args.readMode as string | undefined, key);
+        return { handled: true, result: raw ? JSON.parse(raw) : null };
+      }
+
+      if (command === "db_content_sync_write_chapter_deletion_exclusions") {
+        const key = `norea-content-deletions:${normalizeContentServerUrl(args.serverUrl as string)}`;
+        return writeCachePayload(key, JSON.stringify(args.exclusions));
+      }
+
+      if (command === "db_content_sync_read_novel_source") {
+        const key = `norea-content-source:${args.novelId as number}`;
+        const raw = await readCachePayload(args.readMode as string | undefined, key);
+        return { handled: true, result: raw ? JSON.parse(raw) : null };
+      }
+
+      if (command === "db_content_sync_write_novel_source") {
+        const key = `norea-content-source:${args.novelId as number}`;
+        return writeCachePayload(key, JSON.stringify(args.source));
+      }
+
+      if (command === "db_content_sync_remember_download_proof") {
+        const proof = args.proof as { chapterId: number };
+        return writeCachePayload(
+          `norea-content-chapter-source:${proof.chapterId}`,
+          JSON.stringify(proof),
+        );
       }
 
       if (command === "db_content_sync_clear_download_proof") {
@@ -901,20 +987,82 @@ export function createContentSyncIpcHandler(
         };
       }
 
-      if (command === "db_content_sync_list_cache_entries") {
+      if (command === "db_content_sync_list_novel_migrations") {
+        const serverUrl = (args.serverUrl as string).trim();
+        if (!serverUrl) return { handled: true, result: [] };
+        const normalizedServerUrl = normalizeContentServerUrl(serverUrl);
+        const includeCompleted = Boolean(args.includeCompleted);
         const db = await selectDb(args.readMode as string | undefined);
-        const prefix = args.prefix as string;
-        const exactSubstr = args.exactSubstr !== false;
-        const rows = exactSubstr
-          ? await db.select<{ cacheKey: string; payload: string }[]>(
-              "SELECT cache_key AS cacheKey,payload FROM content_sync_cache WHERE substr(cache_key,1,length($1))=$1 ORDER BY cache_key",
-              [prefix],
-            )
-          : await db.select<{ cacheKey: string; payload: string }[]>(
-              "SELECT cache_key AS cacheKey,payload FROM content_sync_cache WHERE cache_key LIKE $1 ORDER BY cache_key",
-              [`${prefix}%`],
-            );
-        return { handled: true, result: rows };
+        const rows = await db.select<{ payload: string }[]>(
+          "SELECT payload FROM content_sync_cache WHERE cache_key LIKE $1 ORDER BY cache_key",
+          ["norea-content-novel-migration:%"],
+        );
+        const items = rows
+          .map((row) => JSON.parse(row.payload) as { serverUrl: string; status: string })
+          .filter(
+            (job) =>
+              normalizeContentServerUrl(job.serverUrl) === normalizedServerUrl &&
+              (includeCompleted || job.status !== "completed"),
+          );
+        return { handled: true, result: items };
+      }
+
+      if (command === "db_content_sync_save_novel_migration") {
+        const job = args.job as { operationId: string; serverUrl: string };
+        return writeCachePayload(
+          `norea-content-novel-migration:${job.operationId}`,
+          JSON.stringify({
+            ...job,
+            serverUrl: normalizeContentServerUrl(job.serverUrl),
+          }),
+        );
+      }
+
+      if (command === "db_content_sync_read_completed_migration_reconciliation") {
+        const key =
+          "norea-completed-migration:" +
+          JSON.stringify([
+            normalizeContentServerUrl(args.serverUrl as string),
+            args.operationId as string,
+          ]);
+        const raw = await readCachePayload(args.readMode as string | undefined, key);
+        return { handled: true, result: raw ? JSON.parse(raw) : null };
+      }
+
+      if (command === "db_content_sync_write_completed_migration_reconciliation") {
+        const key =
+          "norea-completed-migration:" +
+          JSON.stringify([
+            normalizeContentServerUrl(args.serverUrl as string),
+            args.operationId as string,
+          ]);
+        return writeCachePayload(key, JSON.stringify(args.record));
+      }
+
+      if (command === "db_content_sync_read_incoming_cover_repair_cache") {
+        const key = `norea-content-incoming-cover-repair:v1:${normalizeContentServerUrl(args.serverUrl as string)}`;
+        const raw = await readCachePayload(args.readMode as string | undefined, key);
+        if (!raw) return { handled: true, result: null };
+        try {
+          const parsed = JSON.parse(raw) as { checked?: unknown };
+          return {
+            handled: true,
+            result: {
+              checked: Array.isArray(parsed.checked)
+                ? parsed.checked.filter(
+                    (item): item is string => typeof item === "string" && item.length > 0,
+                  )
+                : [],
+            },
+          };
+        } catch {
+          return { handled: true, result: { checked: [] } };
+        }
+      }
+
+      if (command === "db_content_sync_write_incoming_cover_repair_cache") {
+        const key = `norea-content-incoming-cover-repair:v1:${normalizeContentServerUrl(args.serverUrl as string)}`;
+        return writeCachePayload(key, JSON.stringify(args.cache));
       }
 
       if (command === "db_content_sync_list_pending_renumber_reconciliations") {
@@ -924,7 +1072,15 @@ export function createContentSyncIpcHandler(
             "ORDER BY json_extract(payload,'$.createdAt'),cache_key",
           [SERVER_CHAPTER_RENUMBER_PREFIX + "%"],
         );
-        return { handled: true, result: rows.map((row) => row.payload) };
+        return { handled: true, result: rows.map((row) => JSON.parse(row.payload)) };
+      }
+
+      if (command === "db_content_sync_save_renumber_reconciliation") {
+        const job = args.job as { operationId: string };
+        return writeCachePayload(
+          `${SERVER_CHAPTER_RENUMBER_PREFIX}${job.operationId}`,
+          JSON.stringify(job),
+        );
       }
 
       if (command === "db_content_sync_list_chapters") {
@@ -1271,10 +1427,7 @@ export function createContentSyncIpcHandler(
       }
 
       if (command === "db_content_sync_save_incoming_migration") {
-        const record =
-          typeof args.recordJson === "string"
-            ? (JSON.parse(args.recordJson) as IncomingMigration)
-            : (args.record as IncomingMigration);
+        const record = args.record as IncomingMigration;
         await options.runTransaction((db) =>
           saveIncomingMigrationInTestDb(db, record),
         );
@@ -1309,11 +1462,7 @@ export function createContentSyncIpcHandler(
 
       if (command === "db_content_sync_remember_incoming_migration_page") {
         const server = args.serverUrl as string;
-        const items = Array.isArray(args.itemsJson)
-          ? (args.itemsJson as string[]).map(
-              (raw) => JSON.parse(raw) as WorkMigrationLineage,
-            )
-          : ((args.items ?? []) as WorkMigrationLineage[]);
+        const items = (args.items ?? []) as WorkMigrationLineage[];
         const cursor = args.cursor as number;
         await options.runTransaction(async (db) => {
           const serverUrl = normalizeContentServerUrl(server);

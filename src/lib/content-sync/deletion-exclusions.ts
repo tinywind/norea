@@ -1,5 +1,12 @@
 import type { ChapterRow } from "../../db/queries/chapter";
-import { listNovelMigrations, readContentSyncCache, recordContentSourceDownload, writeContentSyncCache } from "../../db/queries/content-sync";
+import {
+  listNovelMigrations,
+  readChapterDeletionExclusionsCache,
+  readWorkDeletionExclusionsCache,
+  recordContentSourceDownload,
+  writeChapterDeletionExclusionsCache,
+  writeWorkDeletionExclusionsCache,
+} from "../../db/queries/content-sync";
 import type { NovelDetailRecord } from "../../db/queries/novel";
 import { useContentSyncStore } from "../../store/content-sync";
 import { novelStorageRelativeDir } from "../chapter-storage-path";
@@ -37,27 +44,41 @@ const workDeletionObservers = new Map<string, Set<WorkDeletionObserver>>();
 const workDeletionWrites = new Map<string, Promise<void>>();
 const workDeletionRequests = new Map<string, Map<string, Promise<unknown>>>();
 
-function parseWorkDeletionExclusions(saved: string | null): Map<string, number | null> {
-  if (!saved) return new Map();
-  const parsed = JSON.parse(saved) as unknown;
+function parseWorkDeletionExclusions(saved: unknown): Map<string, number | null> {
+  if (saved === null || saved === undefined) return new Map();
   const exclusions = new Map<string, number | null>();
-  if (Array.isArray(parsed)) {
-    for (const item of parsed) {
-      if (typeof item === "string" && item) exclusions.set(item, null);
+  if (Array.isArray(saved)) {
+    for (const item of saved) {
+      if (typeof item !== "string") {
+        throw new Error("Stored content server work deletion exclusions are invalid.");
+      }
+      if (item) exclusions.set(item, null);
     }
     return exclusions;
   }
-  if (parsed && typeof parsed === "object") {
-    for (const [directory, value] of Object.entries(parsed as Record<string, unknown>)) {
+  if (typeof saved === "object") {
+    for (const [directory, value] of Object.entries(saved as Record<string, unknown>)) {
       if (!directory) continue;
-      exclusions.set(directory, typeof value === "number" && Number.isFinite(value) ? value : null);
+      if (value !== null && (typeof value !== "number" || !Number.isFinite(value))) {
+        throw new Error("Stored content server work deletion exclusions are invalid.");
+      }
+      exclusions.set(directory, value);
     }
+    return exclusions;
   }
-  return exclusions;
+  throw new Error("Stored content server work deletion exclusions are invalid.");
 }
 
-function serializeWorkDeletionExclusions(exclusions: ReadonlyMap<string, number | null>): string {
-  return JSON.stringify(Object.fromEntries(exclusions));
+export function parseChapterDeletionExclusions(saved: unknown): Set<string> {
+  if (saved === null || saved === undefined) return new Set();
+  if (!Array.isArray(saved) || saved.some(item => typeof item !== "string")) {
+    throw new Error("Stored content server chapter deletion exclusions are invalid.");
+  }
+  return new Set(saved);
+}
+
+function serializeWorkDeletionExclusions(exclusions: ReadonlyMap<string, number | null>): Record<string, number | null> {
+  return Object.fromEntries(exclusions);
 }
 
 async function readMigrationWorkHolds(server: string): Promise<Set<string>> {
@@ -107,11 +128,12 @@ export function serverWorkDeletionKey(identity: Pick<PackageManifest["identity"]
 }
 
 export async function readServerWorkDeletionExclusions(server: string): Promise<Set<string>> {
-  const key = workCacheKey(server);
+  const normalizedServer = normalizeContentServerUrl(server);
+  const key = workCacheKey(normalizedServer);
   await workDeletionWrites.get(key);
-  const saved = await readContentSyncCache(key);
+  const saved = await readWorkDeletionExclusionsCache(normalizedServer);
   const excluded = new Set(parseWorkDeletionExclusions(saved).keys());
-  for (const directory of await readMigrationWorkHolds(server)) excluded.add(directory);
+  for (const directory of await readMigrationWorkHolds(normalizedServer)) excluded.add(directory);
   return excluded;
 }
 
@@ -128,7 +150,8 @@ export async function withServerWorkDeletionExclusions<T>(
   server: string,
   operation: (excluded: ReadonlySet<string>, scope: ServerWorkDeletionScope) => Promise<T>,
 ): Promise<T> {
-  const key = workCacheKey(server);
+  const normalizedServer = normalizeContentServerUrl(server);
+  const key = workCacheKey(normalizedServer);
   const observer: WorkDeletionObserver = {
     excluded: new Set<string>(),
     liveAdded: new Set<string>(),
@@ -139,9 +162,9 @@ export async function withServerWorkDeletionExclusions<T>(
   workDeletionObservers.set(key, observers);
   try {
     await workDeletionWrites.get(key);
-    const saved = await readContentSyncCache(key);
+    const saved = await readWorkDeletionExclusionsCache(normalizedServer);
     for (const directory of parseWorkDeletionExclusions(saved).keys()) observer.excluded.add(directory);
-    for (const directory of await readMigrationWorkHolds(server)) {
+    for (const directory of await readMigrationWorkHolds(normalizedServer)) {
       observer.excluded.add(directory);
       observer.migrationHolds.add(directory);
     }
@@ -151,7 +174,7 @@ export async function withServerWorkDeletionExclusions<T>(
         if (!observer.excluded.has(directory) || observer.liveAdded.has(directory) || observer.migrationHolds.has(directory)) {
           return { cleared: false };
         }
-        return clearServerWorkDeletionExclusion(server, identity, { ifSequenceBelow: restoredSequence });
+        return clearServerWorkDeletionExclusion(normalizedServer, identity, { ifSequenceBelow: restoredSequence });
       },
     };
     return await operation(observer.excluded, scope);
@@ -166,7 +189,8 @@ export async function recordServerWorkDeletionExclusion(
   identity: Pick<PackageManifest["identity"], "pluginId" | "novelId">,
   deletedSequence?: number,
 ): Promise<void> {
-  const key = workCacheKey(server);
+  const normalizedServer = normalizeContentServerUrl(server);
+  const key = workCacheKey(normalizedServer);
   const directory = serverWorkDeletionKey(identity);
   const normalizedSequence = typeof deletedSequence === "number" && Number.isFinite(deletedSequence) ? deletedSequence : null;
   for (const observer of workDeletionObservers.get(key) ?? []) {
@@ -174,7 +198,7 @@ export async function recordServerWorkDeletionExclusion(
     observer.liveAdded.add(directory);
   }
   const pending = (workDeletionWrites.get(key) ?? Promise.resolve()).catch(() => undefined).then(async () => {
-    const saved = await readContentSyncCache(key);
+    const saved = await readWorkDeletionExclusionsCache(normalizedServer);
     const exclusions = parseWorkDeletionExclusions(saved);
     const existing = exclusions.get(directory);
     const nextSequence = normalizedSequence !== null
@@ -182,7 +206,7 @@ export async function recordServerWorkDeletionExclusion(
       : (existing ?? null);
     if (exclusions.has(directory) && existing === nextSequence) return;
     exclusions.set(directory, nextSequence);
-    await writeContentSyncCache(key, serializeWorkDeletionExclusions(exclusions));
+    await writeWorkDeletionExclusionsCache(normalizedServer, serializeWorkDeletionExclusions(exclusions));
   }).finally(() => { if (workDeletionWrites.get(key) === pending) workDeletionWrites.delete(key); });
   workDeletionWrites.set(key, pending);
   await pending;
@@ -193,22 +217,23 @@ export async function clearServerWorkDeletionExclusion(
   identity: Pick<PackageManifest["identity"], "pluginId" | "novelId">,
   options: { ifSequenceBelow?: number } = {},
 ): Promise<WorkDeletionExclusionClearResult> {
-  const key = workCacheKey(server);
+  const normalizedServer = normalizeContentServerUrl(server);
+  const key = workCacheKey(normalizedServer);
   const directory = serverWorkDeletionKey(identity);
   const restoredSequence = typeof options.ifSequenceBelow === "number" && Number.isFinite(options.ifSequenceBelow)
     ? options.ifSequenceBelow
     : undefined;
   let cleared = false;
   const pending = (workDeletionWrites.get(key) ?? Promise.resolve()).catch(() => undefined).then(async () => {
-    const saved = await readContentSyncCache(key);
+    const saved = await readWorkDeletionExclusionsCache(normalizedServer);
     const exclusions = parseWorkDeletionExclusions(saved);
     if (!exclusions.has(directory)) return;
     const recordedSequence = exclusions.get(directory) ?? null;
     if (restoredSequence !== undefined && recordedSequence !== null && restoredSequence <= recordedSequence) return;
-    const migrationHolds = await readMigrationWorkHolds(server);
+    const migrationHolds = await readMigrationWorkHolds(normalizedServer);
     if (migrationHolds.has(directory)) return;
     exclusions.delete(directory);
-    await writeContentSyncCache(key, serializeWorkDeletionExclusions(exclusions));
+    await writeWorkDeletionExclusionsCache(normalizedServer, serializeWorkDeletionExclusions(exclusions));
     cleared = true;
     for (const observer of workDeletionObservers.get(key) ?? []) {
       if (!observer.liveAdded.has(directory) && !observer.migrationHolds.has(directory)) {
@@ -229,21 +254,23 @@ export function serverChapterDeletionKey(identity: Pick<PackageManifest["identit
 const chapterDeletionWrites = new Map<string, Promise<void>>();
 
 export async function readServerChapterDeletionExclusions(server: string): Promise<Set<string>> {
-  const key = cacheKey(server);
+  const normalizedServer = normalizeContentServerUrl(server);
+  const key = cacheKey(normalizedServer);
   await chapterDeletionWrites.get(key);
-  const saved = await readContentSyncCache(key);
-  return new Set(saved ? JSON.parse(saved) as string[] : []);
+  const saved = await readChapterDeletionExclusionsCache(normalizedServer);
+  return parseChapterDeletionExclusions(saved);
 }
 
 export async function setServerChapterDeletionExclusion(server: string, identity: PackageManifest["identity"], chapterNumber: string | null | undefined, deleted: boolean): Promise<void> {
-  const key = cacheKey(server);
+  const normalizedServer = normalizeContentServerUrl(server);
+  const key = cacheKey(normalizedServer);
   const chapterKey = serverChapterDeletionKey(identity, chapterNumber);
   const pending = (chapterDeletionWrites.get(key) ?? Promise.resolve()).catch(() => undefined).then(async () => {
-    const saved = await readContentSyncCache(key);
-    const exclusions = new Set(saved ? JSON.parse(saved) as string[] : []);
+    const saved = await readChapterDeletionExclusionsCache(normalizedServer);
+    const exclusions = parseChapterDeletionExclusions(saved);
     if (exclusions.has(chapterKey) === deleted) return;
     if (deleted) exclusions.add(chapterKey); else exclusions.delete(chapterKey);
-    await writeContentSyncCache(key, JSON.stringify([...exclusions]));
+    await writeChapterDeletionExclusionsCache(normalizedServer, [...exclusions]);
   }).finally(() => { if (chapterDeletionWrites.get(key) === pending) chapterDeletionWrites.delete(key); });
   chapterDeletionWrites.set(key, pending);
   await pending;

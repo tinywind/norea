@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sqlx::FromRow;
 use tauri::State;
 
@@ -117,12 +116,87 @@ pub struct UpsertInstalledPluginInput {
     pub repository_url: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PluginApiVersionDto {
+    #[serde(rename = "0.2")]
+    V02,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginInstallModeDto {
+    Single,
+    MultiSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginItemDto {
+    pub id: String,
+    pub name: String,
+    pub lang: String,
+    pub version: String,
+    pub url: String,
+    pub icon_url: String,
+    #[serde(rename = "customJS", default, skip_serializing_if = "Option::is_none")]
+    pub custom_js: Option<String>,
+    #[serde(rename = "customCSS", default, skip_serializing_if = "Option::is_none")]
+    pub custom_css: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_update: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_settings: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_mode: Option<PluginInstallModeDto>,
+    pub api_version: PluginApiVersionDto,
+}
+
+impl PluginItemDto {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.trim().is_empty() {
+            return Err("db_repo_cache_set: plugin item id must not be empty".to_string());
+        }
+        if self.name.trim().is_empty() {
+            return Err(format!(
+                "db_repo_cache_set: plugin item '{}' name must not be empty",
+                self.id
+            ));
+        }
+        if self.lang.trim().is_empty() {
+            return Err(format!(
+                "db_repo_cache_set: plugin item '{}' lang must not be empty",
+                self.id
+            ));
+        }
+        if self.version.trim().is_empty() {
+            return Err(format!(
+                "db_repo_cache_set: plugin item '{}' version must not be empty",
+                self.id
+            ));
+        }
+        if self.url.trim().is_empty() {
+            return Err(format!(
+                "db_repo_cache_set: plugin item '{}' url must not be empty",
+                self.id
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LegacyCachedPluginItemEntry {
+    Valid(PluginItemDto),
+    Invalid(serde::de::IgnoredAny),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CachedRepoIndexDto {
     pub repo_url: String,
     pub fetched_at: i64,
-    pub items: Vec<Value>,
+    pub items: Vec<PluginItemDto>,
 }
 
 #[derive(Debug, FromRow)]
@@ -134,9 +208,17 @@ struct RawCachedRepoIndexRow {
 
 impl From<RawCachedRepoIndexRow> for CachedRepoIndexDto {
     fn from(row: RawCachedRepoIndexRow) -> Self {
-        let items = match serde_json::from_str::<Value>(&row.items_json) {
-            Ok(Value::Array(items)) => items,
-            _ => Vec::new(),
+        let items = match serde_json::from_str::<Vec<LegacyCachedPluginItemEntry>>(&row.items_json) {
+            Ok(entries) => entries
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    LegacyCachedPluginItemEntry::Valid(item) if item.validate().is_ok() => {
+                        Some(item)
+                    }
+                    _ => None,
+                })
+                .collect(),
+            Err(_) => Vec::new(),
         };
         Self {
             repo_url: row.repo_url,
@@ -374,8 +456,11 @@ pub async fn list_all_cached_repo_indexes(
 pub async fn set_cached_repo_index(
     db: &AppDatabase,
     repo_url: String,
-    items: Vec<Value>,
+    items: Vec<PluginItemDto>,
 ) -> Result<DbMutationEnvelope<()>, String> {
+    for item in &items {
+        item.validate()?;
+    }
     let items_json =
         serde_json::to_string(&items).map_err(|err| format!("db_repo_cache_set json: {err}"))?;
 
@@ -502,7 +587,7 @@ pub async fn db_repo_cache_list_all(
 pub async fn db_repo_cache_set(
     db: State<'_, AppDatabase>,
     repo_url: String,
-    items: Vec<Value>,
+    items: Vec<PluginItemDto>,
 ) -> Result<DbMutationEnvelope<()>, String> {
     set_cached_repo_index(db.inner(), repo_url, items).await
 }
@@ -519,10 +604,25 @@ pub async fn db_repo_cache_delete(
 mod tests {
     use std::time::Duration;
 
-    use serde_json::json;
-
     use super::*;
     use crate::db::test_support::open_test_db;
+
+    fn sample_plugin_item(id: &str, name: &str) -> PluginItemDto {
+        PluginItemDto {
+            id: id.to_string(),
+            name: name.to_string(),
+            lang: "en".to_string(),
+            version: "1.2.3".to_string(),
+            url: format!("https://plugins.example/{id}.js"),
+            icon_url: format!("https://plugins.example/{id}.png"),
+            custom_js: None,
+            custom_css: None,
+            has_update: None,
+            has_settings: None,
+            install_mode: None,
+            api_version: PluginApiVersionDto::V02,
+        }
+    }
 
     #[tokio::test]
     async fn repository_crud_priority_reorder_and_atomic_cache_removal() {
@@ -612,14 +712,14 @@ mod tests {
         set_cached_repo_index(
             db,
             "https://a.example/plugins.json".to_string(),
-            vec![json!({ "id": "p1", "name": "Plugin 1" })],
+            vec![sample_plugin_item("p1", "Plugin 1")],
         )
         .await
         .unwrap();
         set_cached_repo_index(
             db,
             "https://b.example/plugins.json".to_string(),
-            vec![json!({ "id": "p2", "name": "Plugin 2" })],
+            vec![sample_plugin_item("p2", "Plugin 2")],
         )
         .await
         .unwrap();
@@ -743,19 +843,54 @@ mod tests {
         let test_db = open_test_db().await;
         let db = &test_db.db;
 
+        let valid_item = sample_plugin_item("s1", "Source 1");
         set_cached_repo_index(
             db,
             "https://b.repo/index.json".to_string(),
-            vec![json!({ "id": "s1", "version": "1.2.3" })],
+            vec![valid_item.clone()],
         )
         .await
         .unwrap();
 
+        // Validation rejects empty required fields on write.
+        let mut invalid_item = sample_plugin_item("bad", "Bad");
+        invalid_item.id = "   ".to_string();
+        assert!(set_cached_repo_index(
+            db,
+            "https://bad.repo/index.json".to_string(),
+            vec![invalid_item],
+        )
+        .await
+        .is_err());
+
+        // Legacy rows with corrupt JSON, non-array payloads, or mixed invalid entries skip invalid items safely.
+        let mixed_legacy = serde_json::json!([
+            {
+                "id": "kept",
+                "name": "Kept Plugin",
+                "lang": "ko",
+                "version": "2.0.0",
+                "url": "https://plugins.example/kept.js",
+                "iconUrl": "",
+                "customJS": "https://plugins.example/kept.custom.js",
+                "customCSS": "https://plugins.example/kept.custom.css",
+                "installMode": "multiSource",
+                "apiVersion": "0.2",
+                "extraLegacyField": true
+            },
+            { "id": "stale-api", "name": "Old", "lang": "en", "version": "1.0.0", "url": "https://x", "iconUrl": "", "apiVersion": "0.1" },
+            { "id": "   ", "name": "Blank ID", "lang": "en", "version": "1.0.0", "url": "https://x", "iconUrl": "", "apiVersion": "0.2" },
+            "not-an-object"
+        ])
+        .to_string();
+
         sqlx::query(
             "INSERT INTO repository_index_cache (repo_url, fetched_at, items_json)
              VALUES ('https://a.repo/corrupt.json', 50, '{not-json'),
-                    ('https://c.repo/object.json', 60, '{\"not\":\"an-array\"}')",
+                    ('https://c.repo/object.json', 60, '{\"not\":\"an-array\"}'),
+                    ('https://d.repo/mixed.json', 70, ?1)",
         )
+        .bind(&mixed_legacy)
         .execute(db.writer())
         .await
         .unwrap();
@@ -763,13 +898,28 @@ mod tests {
         let all = list_all_cached_repo_indexes(db, ReadMode::Committed)
             .await
             .unwrap();
-        assert_eq!(all.len(), 3);
+        assert_eq!(all.len(), 4);
         assert_eq!(all[0].repo_url, "https://a.repo/corrupt.json");
         assert!(all[0].items.is_empty());
         assert_eq!(all[1].repo_url, "https://b.repo/index.json");
-        assert_eq!(all[1].items, vec![json!({ "id": "s1", "version": "1.2.3" })]);
+        assert_eq!(all[1].items, vec![valid_item]);
         assert_eq!(all[2].repo_url, "https://c.repo/object.json");
         assert!(all[2].items.is_empty());
+        assert_eq!(all[3].repo_url, "https://d.repo/mixed.json");
+        assert_eq!(all[3].items.len(), 1);
+        assert_eq!(all[3].items[0].id, "kept");
+        assert_eq!(
+            all[3].items[0].custom_js.as_deref(),
+            Some("https://plugins.example/kept.custom.js")
+        );
+        assert_eq!(
+            all[3].items[0].custom_css.as_deref(),
+            Some("https://plugins.example/kept.custom.css")
+        );
+        assert_eq!(
+            all[3].items[0].install_mode,
+            Some(PluginInstallModeDto::MultiSource)
+        );
 
         // Hold an active BEGIN IMMEDIATE transaction on writer and verify Committed reads do not block.
         let mut active_tx = db.writer().begin_with("BEGIN IMMEDIATE").await.unwrap();

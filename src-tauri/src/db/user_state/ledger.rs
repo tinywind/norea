@@ -2,15 +2,15 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
 use crate::db::tx::TxContext;
 
 use super::core::{
-    assert_user_state_available_in_tx, canonical_entity_in_tx, chapter_reference_json,
-    chapter_work_json, has_user_state_schema_in_tx, intent_from_row, is_before_seed_cutoff,
+    assert_user_state_available_in_tx, canonical_entity_in_tx, chapter_reference_dto,
+    chapter_work_dto, has_user_state_schema_in_tx, intent_from_row, is_before_seed_cutoff,
     is_migration_source_held, load_held_migration_sources_in_tx, map_user_chapter_row,
     populate_user_chapter_composition_ids_in_tx, promote_private_work_identities_in_tx,
     record_chapter_rows_in_tx, record_resume_cleared_in_tx, record_user_state_changes_in_tx,
@@ -24,15 +24,18 @@ use super::materialize::{
 };
 use super::stored_chapter::portable_stored_user_state_intent_in_tx;
 use super::types::{
-    canonical_user_state_json, fold_ascii, is_local_user_state_entity, namespace_for,
-    parse_user_state_entity, parse_user_state_merge_result, parse_user_state_operation,
-    parse_user_state_read_response, parse_user_state_record, parse_work_reference,
-    random_uuid_v4, user_state_entity_key, user_state_json_bytes, user_state_work_key_parts,
-    CategoryAliasPair, ParsedUserStateMergeResult, ParsedUserStateOperation, ParsedUserStateRecord,
+    canonical_user_state_dto, fold_ascii, is_local_user_state_entity, namespace_for,
+    parse_user_state_entity, parse_user_state_operation, parse_user_state_record, random_uuid_v4,
+    user_state_dto_bytes, user_state_entity_key, user_state_work_key_parts,
+    validate_user_state_merge_result, validate_user_state_operation,
+    validate_user_state_read_response, validate_user_state_record, CategoryAliasPair,
     ResolveUserStateLedgerConflictInputDto, UserStateApplyEffectsDto, UserStateBindingDto,
-    UserStateConflictDto, UserStateCursorDto, UserStateDeferredDto, UserStateLedgerStatusDto,
-    UserStateRebindMode, UserStateWorkReferenceDto, USER_STATE_CLIENT_BATCH_BYTES,
-    USER_STATE_PRELINK_BASE_REVISION,
+    UserStateBookmarkValueDto, UserStateCategoryValueDto, UserStateConflictDto, UserStateCursorDto,
+    UserStateDeferredDto, UserStateEntityDto, UserStateLedgerStatusDto,
+    UserStateMembershipValueDto, UserStateMergeResultDto, UserStateMergeStatusDto,
+    UserStateOperationDto, UserStateReadResponseDto, UserStateReadingValueDto,
+    UserStateRebindMode, UserStateRecordDto, UserStateResumeValueDto, UserStateValueDto,
+    UserStateWorkReferenceDto, USER_STATE_CLIENT_BATCH_BYTES, USER_STATE_PRELINK_BASE_REVISION,
 };
 
 const USER_STATE_DB_BATCH_BYTES: usize = 8 * 1024 * 1024;
@@ -398,15 +401,15 @@ pub async fn bind_user_state_workspace_in_tx(
     bind_user_state_workspace_with_options_in_tx(conn, ctx, binding, None, None).await
 }
 
-fn intent_timestamp_for_cutoff(entity: &JsonValue, value: &JsonValue) -> Option<i64> {
-    match entity.get("kind").and_then(JsonValue::as_str) {
-        Some("reading") => value.get("readAt").and_then(JsonValue::as_i64),
-        Some("resume") => {
-            let opened = value.get("openedAt").and_then(JsonValue::as_i64);
-            let saved = value
-                .get("anchor")
-                .and_then(|a| a.get("savedAt"))
-                .and_then(JsonValue::as_i64);
+fn intent_timestamp_for_cutoff(
+    entity: &UserStateEntityDto,
+    value: &UserStateValueDto,
+) -> Option<i64> {
+    match (entity, value) {
+        (UserStateEntityDto::Reading { .. }, UserStateValueDto::Reading(v)) => v.read_at,
+        (UserStateEntityDto::Resume { .. }, UserStateValueDto::Resume(v)) => {
+            let opened = v.opened_at;
+            let saved = v.anchor.as_ref().map(|a| a.saved_at);
             match (opened, saved) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (Some(a), None) | (None, Some(a)) => Some(a),
@@ -603,33 +606,36 @@ pub async fn bind_user_state_workspace_with_options_in_tx(
     Ok(())
 }
 
-pub fn unresolved_intent(entity: &JsonValue, value: Option<&JsonValue>) -> Option<&'static str> {
-    if let Some(work) = entity.get("work") {
-        if work.get("sourceNovelId").is_none_or(JsonValue::is_null) {
+pub fn unresolved_intent(
+    entity: &UserStateEntityDto,
+    value: Option<&UserStateValueDto>,
+) -> Option<&'static str> {
+    if let Some(work) = entity.work() {
+        if work.source_novel_id.is_none() {
             return Some("missing-work-identity");
         }
     }
-    let kind = entity.get("kind").and_then(JsonValue::as_str).unwrap_or("");
-    if matches!(kind, "reading" | "bookmark") {
-        let path = entity
-            .get("chapter")
-            .and_then(|c| c.get("chapterPath"))
-            .and_then(JsonValue::as_str)
-            .unwrap_or("");
-        if path.starts_with("norea-folder:") || path.starts_with("local-folder:") {
-            return Some("missing-chapter-identity");
-        }
-    }
-    if kind == "resume" {
-        if let Some(ch_path) = value
-            .and_then(|v| v.get("chapter"))
-            .and_then(|c| c.get("chapterPath"))
-            .and_then(JsonValue::as_str)
-        {
-            if ch_path.starts_with("norea-folder:") || ch_path.starts_with("local-folder:") {
+    match entity {
+        UserStateEntityDto::Reading { chapter, .. }
+        | UserStateEntityDto::Bookmark { chapter, .. } => {
+            if chapter.chapter_path.starts_with("norea-folder:")
+                || chapter.chapter_path.starts_with("local-folder:")
+            {
                 return Some("missing-chapter-identity");
             }
         }
+        UserStateEntityDto::Resume { .. } => {
+            if let Some(UserStateValueDto::Resume(resume)) = value {
+                if let Some(ref chapter) = resume.chapter {
+                    if chapter.chapter_path.starts_with("norea-folder:")
+                        || chapter.chapter_path.starts_with("local-folder:")
+                    {
+                        return Some("missing-chapter-identity");
+                    }
+                }
+            }
+        }
+        _ => {}
     }
     None
 }
@@ -640,7 +646,7 @@ pub async fn prepare_user_state_operations_in_tx(
     ctx: &mut TxContext,
     binding: &UserStateBindingDto,
     limits: &PrepareUserStateOperationsLimitsDto,
-) -> Result<Vec<JsonValue>, String> {
+) -> Result<Vec<UserStateOperationDto>, String> {
     assert_user_state_available_in_tx(conn).await?;
     let ws = require_binding_in_tx(conn, binding).await?;
     purge_and_settle_local_user_state_in_tx(conn).await?;
@@ -658,21 +664,29 @@ pub async fn prepare_user_state_operations_in_tx(
         .copied()
         .collect();
 
-    let mut result: Vec<JsonValue> = Vec::new();
-    let mut bytes = user_state_json_bytes(&json!({
-        "workspaceId": binding.workspace_id,
-        "epoch": binding.epoch,
-        "operations": [],
-    }))?;
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct EmptyBatchEnvelope<'a> {
+        workspace_id: &'a str,
+        epoch: &'a str,
+        operations: [(); 0],
+    }
 
-    let mut include = |op_json: JsonValue| -> Result<bool, String> {
-        let size = user_state_json_bytes(&op_json)?.saturating_add(1);
+    let mut result: Vec<UserStateOperationDto> = Vec::new();
+    let mut bytes = user_state_dto_bytes(&EmptyBatchEnvelope {
+        workspace_id: &binding.workspace_id,
+        epoch: &binding.epoch,
+        operations: [],
+    })?;
+
+    let mut include = |op: UserStateOperationDto| -> Result<bool, String> {
+        let size = user_state_dto_bytes(&op)?.saturating_add(1);
         if limit.is_some_and(|max_len| result.len() >= max_len)
             || bytes.saturating_add(size) > max_bytes
         {
             return Ok(false);
         }
-        result.push(op_json);
+        result.push(op);
         bytes = bytes.saturating_add(size);
         Ok(true)
     };
@@ -702,7 +716,7 @@ pub async fn prepare_user_state_operations_in_tx(
         if !allow_opaque_identity && unresolved_intent(&op.entity, Some(&op.value)).is_some() {
             continue;
         }
-        if !include(op.to_json())? {
+        if !include(op)? {
             ctx.record_user_state_ledger_change();
             return Ok(result);
         }
@@ -748,7 +762,6 @@ pub async fn prepare_user_state_operations_in_tx(
         intent_sequence: i64,
         payload: String,
     }
-    use serde::Serialize;
 
     let mut new_attempts: Vec<AttemptInsert> = Vec::new();
     for r in intent_rows {
@@ -777,32 +790,24 @@ pub async fn prepare_user_state_operations_in_tx(
         }
         let baseline = intent_row.seed == 1 || base_revision == USER_STATE_PRELINK_BASE_REVISION;
         let canonical_entity = canonical_entity_in_tx(conn, &ws.namespace, &entity).await?;
-        let raw_op = if baseline {
-            json!({
-                "operationId": random_uuid_v4()?,
-                "entity": canonical_entity,
-                "value": value,
-                "baseRevision": 0,
-                "seed": true,
-            })
-        } else {
-            json!({
-                "operationId": random_uuid_v4()?,
-                "entity": canonical_entity,
-                "value": value,
-                "baseRevision": base_revision,
-            })
+        let op = UserStateOperationDto {
+            operation_id: random_uuid_v4()?,
+            entity: canonical_entity,
+            base_revision: if baseline { 0 } else { base_revision },
+            value,
+            seed: baseline,
         };
-        let op = parse_user_state_operation(&raw_op)?;
-        let op_json = op.to_json();
-        if !include(op_json.clone())? {
+        validate_user_state_operation(&op)?;
+        let operation_id = op.operation_id.clone();
+        let payload = canonical_user_state_dto(&op)?;
+        if !include(op)? {
             break;
         }
         new_attempts.push(AttemptInsert {
-            operation_id: op.operation_id,
+            operation_id,
             entity_key: intent_row.entity_key,
             intent_sequence: intent_row.sequence,
-            payload: canonical_user_state_json(&op_json)?,
+            payload,
         });
     }
 
@@ -831,18 +836,17 @@ pub async fn prepare_user_state_operations_in_tx(
 pub async fn store_user_state_records_in_tx(
     conn: &mut SqliteConnection,
     namespace: &str,
-    records: &[ParsedUserStateRecord],
+    records: &[UserStateRecordDto],
 ) -> Result<(), String> {
     if records.is_empty() {
         return Ok(());
     }
     let mut rows: Vec<StoredRecordRow> = Vec::with_capacity(records.len());
     for record in records {
-        let rec_json = record.to_json();
-        let payload = canonical_user_state_json(&rec_json)?;
+        let payload = canonical_user_state_dto(record)?;
         let entity_key = user_state_entity_key(&record.entity)?;
-        let deletion_revision = if record.entity["kind"].as_str() == Some("category")
-            && record.value.get("deleted") == Some(&JsonValue::Bool(true))
+        let deletion_revision = if matches!(record.entity, UserStateEntityDto::Category { .. })
+            && matches!(record.value, UserStateValueDto::Category(ref cat) if cat.deleted)
         {
             record.revision
         } else {
@@ -932,11 +936,11 @@ pub async fn apply_user_state_read_page_in_tx(
     conn: &mut SqliteConnection,
     ctx: &mut TxContext,
     binding: &UserStateBindingDto,
-    raw_page: &JsonValue,
+    page: &UserStateReadResponseDto,
 ) -> Result<(), String> {
     assert_user_state_available_in_tx(conn).await?;
     let workspace = require_binding_in_tx(conn, binding).await?;
-    let page = parse_user_state_read_response(raw_page)?;
+    validate_user_state_read_response(page)?;
     if page.workspace_id != binding.workspace_id
         || page.epoch != binding.epoch
         || page.next_cursor < workspace.cursor
@@ -1062,18 +1066,18 @@ pub async fn acknowledge_user_state_operations_in_tx(
     conn: &mut SqliteConnection,
     ctx: &mut TxContext,
     binding: &UserStateBindingDto,
-    raw_results: &[JsonValue],
+    raw_results: &[UserStateMergeResultDto],
 ) -> Result<(), String> {
     assert_user_state_available_in_tx(conn).await?;
     let ws = require_binding_in_tx(conn, binding).await?;
     let mut results = Vec::with_capacity(raw_results.len());
     let mut seen_ids = HashSet::with_capacity(raw_results.len());
     for raw in raw_results {
-        let parsed = parse_user_state_merge_result(raw)?;
-        if !seen_ids.insert(parsed.operation_id.clone()) {
+        validate_user_state_merge_result(raw)?;
+        if !seen_ids.insert(raw.operation_id.clone()) {
             return Err("Duplicate personal state acknowledgements.".to_string());
         }
-        results.push(parsed);
+        results.push(raw.clone());
     }
 
     let op_ids: Vec<String> = results.iter().map(|r| r.operation_id.clone()).collect();
@@ -1109,19 +1113,19 @@ pub async fn acknowledge_user_state_operations_in_tx(
     }
 
     struct PendingAck {
-        result: ParsedUserStateMergeResult,
+        result: UserStateMergeResultDto,
         attempt: OperationRow,
-        operation: ParsedUserStateOperation,
+        operation: UserStateOperationDto,
         receipt: String,
         effective_key: String,
         equivalent_alias: bool,
     }
 
     let mut pending: Vec<PendingAck> = Vec::with_capacity(results.len());
-    let mut current_records: Vec<ParsedUserStateRecord> = Vec::new();
+    let mut current_records: Vec<UserStateRecordDto> = Vec::new();
     for result in results {
         let attempt = attempts.remove(&result.operation_id).unwrap();
-        let receipt = canonical_user_state_json(&result.to_json())?;
+        let receipt = canonical_user_state_dto(&result)?;
         if let Some(ref prev_receipt) = attempt.receipt {
             if prev_receipt != &receipt {
                 return Err("The personal state receipt changed after acknowledgement.".to_string());
@@ -1131,15 +1135,13 @@ pub async fn acknowledge_user_state_operations_in_tx(
             .map_err(|err| format!("db user state: parse stored operation: {err}"))?;
         let operation = parse_user_state_operation(&raw_op)?;
         if let Some(ref alias) = result.category_alias {
-            let op_cat_id = operation.entity.get("categoryId").and_then(JsonValue::as_str);
-            if op_cat_id != Some(alias.from.as_str()) {
+            if operation.entity.category_id() != Some(alias.from.as_str()) {
                 return Err("The category alias does not match its operation.".to_string());
             }
             remember_alias_in_tx(conn, &ws.namespace, alias).await?;
             let category_id =
                 resolve_category_alias_in_tx(conn, &ws.namespace, &alias.to).await?;
-            let cat_key =
-                user_state_entity_key(&json!({ "kind": "category", "categoryId": category_id }))?;
+            let cat_key = user_state_entity_key(&UserStateEntityDto::Category { category_id })?;
             sqlx::query(
                 "UPDATE user_state_record SET applied_revision = 0, \
                  deferred_reason = NULL, deferred_detail = NULL \
@@ -1159,11 +1161,11 @@ pub async fn acknowledge_user_state_operations_in_tx(
             }
             current_records.push(current.clone());
         }
-        let equivalent_alias = if result.status != "aliased" {
+        let equivalent_alias = if result.status != UserStateMergeStatusDto::Aliased {
             true
         } else if let Some(ref current) = result.current {
-            canonical_user_state_json(&operation.value)?
-                == canonical_user_state_json(&current.value)?
+            canonical_user_state_dto(&operation.value)?
+                == canonical_user_state_dto(&current.value)?
         } else {
             false
         };
@@ -1181,12 +1183,12 @@ pub async fn acknowledge_user_state_operations_in_tx(
 
     let mut already_projected: Vec<(String, i64)> = Vec::new();
     for row in &pending {
-        if row.result.status == "conflict" {
+        if row.result.status == UserStateMergeStatusDto::Conflict {
             continue;
         }
         if let Some(ref current) = row.result.current {
-            if canonical_user_state_json(&row.operation.value)?
-                == canonical_user_state_json(&current.value)?
+            if canonical_user_state_dto(&row.operation.value)?
+                == canonical_user_state_dto(&current.value)?
             {
                 already_projected.push((row.effective_key.clone(), current.revision));
             }
@@ -1234,7 +1236,7 @@ pub async fn acknowledge_user_state_operations_in_tx(
         .map(|r| {
             (
                 r.attempt.operation_id.clone(),
-                if r.result.status == "conflict" {
+                if r.result.status == UserStateMergeStatusDto::Conflict {
                     "conflict"
                 } else {
                     "acknowledged"
@@ -1273,7 +1275,7 @@ pub async fn acknowledge_user_state_operations_in_tx(
 
     let conflicts: Vec<(String, String, String)> = pending
         .iter()
-        .filter(|r| r.result.status == "conflict")
+        .filter(|r| r.result.status == UserStateMergeStatusDto::Conflict)
         .map(|r| {
             (
                 r.attempt.operation_id.clone(),
@@ -1310,9 +1312,9 @@ pub async fn acknowledge_user_state_operations_in_tx(
 
     let progress: Vec<(String, i64, Option<i64>)> = pending
         .iter()
-        .filter(|r| r.result.status != "conflict")
+        .filter(|r| r.result.status != UserStateMergeStatusDto::Conflict)
         .map(|r| {
-            let can_rebase = r.result.status != "seed-skipped"
+            let can_rebase = r.result.status != UserStateMergeStatusDto::SeedSkipped
                 && r.equivalent_alias
                 && r.result.current.as_ref().is_some_and(|cur| {
                     revisions.get(&r.effective_key).copied().unwrap_or(0) <= cur.revision
@@ -1399,13 +1401,15 @@ pub async fn prune_acknowledged_user_state_operations_in_tx(
 async fn category_name_in_tx(
     conn: &mut SqliteConnection,
     namespace: &str,
-    entity: &JsonValue,
+    entity: &UserStateEntityDto,
 ) -> Result<Option<String>, String> {
-    let Some(raw_cat_id) = entity.get("categoryId").and_then(JsonValue::as_str) else {
+    let Some(raw_cat_id) = entity.category_id() else {
         return Ok(None);
     };
     let category_id = resolve_category_alias_in_tx(conn, namespace, raw_cat_id).await?;
-    let cat_key = user_state_entity_key(&json!({ "kind": "category", "categoryId": category_id }))?;
+    let cat_key = user_state_entity_key(&UserStateEntityDto::Category {
+        category_id: category_id.clone(),
+    })?;
     let rec_payload: Option<String> = sqlx::query_scalar(
         "SELECT payload FROM user_state_record WHERE namespace = ?1 AND entity_key = ?2",
     )
@@ -1418,7 +1422,10 @@ async fn category_name_in_tx(
         let raw: JsonValue = serde_json::from_str(&payload)
             .map_err(|err| format!("db user state: parse conflict category record: {err}"))?;
         let parsed = parse_user_state_record(&raw)?;
-        return Ok(parsed.value.get("name").and_then(JsonValue::as_str).map(String::from));
+        return Ok(match parsed.value {
+            UserStateValueDto::Category(cat) => Some(cat.name),
+            _ => None,
+        });
     }
     let local_name: Option<String> = sqlx::query_scalar(
         "SELECT c.name FROM category c JOIN user_state_category m ON m.local_id = c.id \
@@ -1481,13 +1488,13 @@ pub async fn list_user_state_conflicts_in_tx(
         };
         let category_name = category_name_in_tx(conn, &ws.namespace, &entity).await?;
         let rev = shared_rec.as_ref().map_or(0, |rec| rec.revision);
-        let version = canonical_user_state_json(&json!([id, intent_row.sequence, rev]))?;
+        let version = canonical_user_state_dto(&(&id, intent_row.sequence, rev))?;
         result.push(UserStateConflictDto {
             id,
             category_name,
             entity,
             local,
-            shared: shared_rec.map(|rec| rec.to_json()),
+            shared: shared_rec,
             reason,
             version,
         });
@@ -1786,13 +1793,8 @@ pub async fn resolve_user_state_ledger_conflict_in_tx(
         );
     };
     let key = user_state_entity_key(&conflict.entity)?;
-    let kind = conflict.entity["kind"].as_str().unwrap_or("").to_string();
-    let shared_revision = conflict
-        .shared
-        .as_ref()
-        .and_then(|s| s.get("revision"))
-        .and_then(JsonValue::as_i64)
-        .unwrap_or(0);
+    let kind = conflict.entity.kind();
+    let shared_revision = conflict.shared.as_ref().map_or(0, |s| s.revision);
 
     if input.choice == "local" {
         let trimmed_cat_name = if kind == "category" {
@@ -1806,14 +1808,16 @@ pub async fn resolve_user_state_ledger_conflict_in_tx(
             }
         }
         let mut value = conflict.local.clone();
-        if let Some(ref name) = trimmed_cat_name {
-            value["name"] = JsonValue::String(name.clone());
+        if let (Some(ref name), UserStateValueDto::Category(ref mut cat)) =
+            (&trimmed_cat_name, &mut value)
+        {
+            cat.name = name.clone();
         }
         let mut entity = conflict.entity.clone();
 
         if kind == "category" {
             if let Some(ref name) = trimmed_cat_name {
-                let raw_cat_id = conflict.entity["categoryId"].as_str().unwrap_or("");
+                let raw_cat_id = conflict.entity.category_id().unwrap_or("");
                 let category_id =
                     resolve_category_alias_in_tx(conn, &ws.namespace, raw_cat_id).await?;
                 sqlx::query(
@@ -1833,10 +1837,11 @@ pub async fn resolve_user_state_ledger_conflict_in_tx(
                 .map_err(|err| format!("db user state: rename local conflict category: {err}"))?;
             }
         } else if kind == "membership" && conflict.reason == "category-deleted" {
-            let raw_cat_id = conflict.entity["categoryId"].as_str().unwrap_or("");
+            let raw_cat_id = conflict.entity.category_id().unwrap_or("");
             let category_id = resolve_category_alias_in_tx(conn, &ws.namespace, raw_cat_id).await?;
-            let category_key =
-                user_state_entity_key(&json!({ "kind": "category", "categoryId": category_id }))?;
+            let category_key = user_state_entity_key(&UserStateEntityDto::Category {
+                category_id: category_id.clone(),
+            })?;
             let cat_payload: Option<String> = sqlx::query_scalar(
                 "SELECT payload FROM user_state_record WHERE namespace = ?1 AND entity_key = ?2",
             )
@@ -1854,13 +1859,20 @@ pub async fn resolve_user_state_ledger_conflict_in_tx(
             let raw_rec: JsonValue = serde_json::from_str(&cat_payload)
                 .map_err(|err| format!("db user state: parse deleted category record: {err}"))?;
             let record = parse_user_state_record(&raw_rec)?;
-            let mut next_cat_val = record.value.clone();
+            let UserStateValueDto::Category(mut next_cat_val) = record.value else {
+                return Err("The deleted category record is invalid.".to_string());
+            };
             if let Some(ref name) = input.category_name {
-                next_cat_val["name"] = JsonValue::String(name.trim().to_string());
+                next_cat_val.name = name.trim().to_string();
             }
-            next_cat_val["deleted"] = JsonValue::Bool(false);
-            record_user_state_changes_in_tx(conn, ctx, &[(record.entity, next_cat_val)], false)
-                .await?;
+            next_cat_val.deleted = false;
+            record_user_state_changes_in_tx(
+                conn,
+                ctx,
+                &[(record.entity, UserStateValueDto::Category(next_cat_val))],
+                false,
+            )
+            .await?;
             sqlx::query(
                 "UPDATE user_state_progress SET base_revision = ?3 \
                  WHERE namespace = ?1 AND entity_key = ?2",
@@ -1872,7 +1884,7 @@ pub async fn resolve_user_state_ledger_conflict_in_tx(
             .await
             .map_err(|err| format!("db user state: rebase restored category progress: {err}"))?;
         } else if kind == "membership" && conflict.reason == "category-missing" {
-            let raw_cat_id = conflict.entity["categoryId"].as_str().unwrap_or("");
+            let raw_cat_id = conflict.entity.category_id().unwrap_or("");
             let category_id = resolve_category_alias_in_tx(conn, &ws.namespace, raw_cat_id).await?;
             let local_cat = sqlx::query(
                 "SELECT c.name, c.sort FROM category c \
@@ -1903,14 +1915,18 @@ pub async fn resolve_user_state_ledger_conflict_in_tx(
             let sort = local_cat
                 .as_ref()
                 .map_or(0_i64, |r| r.get::<i64, _>("sort"));
-            let cat_entity = json!({ "kind": "category", "categoryId": category_id });
+            let cat_entity = UserStateEntityDto::Category { category_id };
             let cat_key = user_state_entity_key(&cat_entity)?;
             record_user_state_changes_in_tx(
                 conn,
                 ctx,
                 &[(
                     cat_entity,
-                    json!({ "name": name, "sort": sort, "deleted": false }),
+                    UserStateValueDto::Category(UserStateCategoryValueDto {
+                        name,
+                        sort,
+                        deleted: false,
+                    }),
                 )],
                 false,
             )
@@ -1924,44 +1940,44 @@ pub async fn resolve_user_state_ledger_conflict_in_tx(
             .execute(&mut *conn)
             .await
             .map_err(|err| format!("db user state: reset recreated category progress: {err}"))?;
-        } else if matches!(kind.as_str(), "reading" | "bookmark")
+        } else if matches!(kind, "reading" | "bookmark")
             && conflict.reason == "chapter-ownership-conflict"
         {
-            let plugin_id = conflict.entity["work"]["pluginId"].as_str().unwrap_or("");
-            let source_novel_id = conflict.entity["work"]["sourceNovelId"].as_str();
-            let novel_path = conflict.entity["work"]["novelPath"].as_str().unwrap_or("");
-            let ch_path = conflict.entity["chapter"]["chapterPath"]
-                .as_str()
-                .unwrap_or("");
-            let sql = format!(
-                "{USER_CHAPTER_SELECT} WHERE n.plugin_id = ?1 \
-                 AND (CASE WHEN ?2 IS NULL THEN n.path = ?3 \
-                      ELSE lower(n.source_novel_id) = lower(?2) END) \
-                 AND c.path = ?4 LIMIT 1"
-            );
-            let mut matched_chapters = sqlx::query(AssertSqlSafe(sql))
-                .bind(plugin_id)
-                .bind(source_novel_id)
-                .bind(novel_path)
-                .bind(ch_path)
-                .fetch_all(&mut *conn)
-                .await
-                .map_err(|err| format!("db user state: lookup local conflict chapter: {err}"))?
-                .iter()
-                .map(map_user_chapter_row)
-                .collect::<Vec<_>>();
-            populate_user_chapter_composition_ids_in_tx(conn, &mut matched_chapters).await?;
-            let local_ch = matched_chapters.into_iter().next();
-            if let Some(ch) = local_ch {
-                entity["work"] = chapter_work_json(&ch);
-                entity["chapter"] = chapter_reference_json(&ch);
-            } else if let Some(shared_ch) = conflict
-                .shared
-                .as_ref()
-                .and_then(|s| s.get("entity"))
-                .and_then(|e| e.get("chapter"))
+            if let (Some(work), Some(chapter)) = (conflict.entity.work(), conflict.entity.chapter())
             {
-                entity["chapter"] = shared_ch.clone();
+                let sql = format!(
+                    "{USER_CHAPTER_SELECT} WHERE n.plugin_id = ?1 \
+                     AND (CASE WHEN ?2 IS NULL THEN n.path = ?3 \
+                          ELSE lower(n.source_novel_id) = lower(?2) END) \
+                     AND c.path = ?4 LIMIT 1"
+                );
+                let mut matched_chapters = sqlx::query(AssertSqlSafe(sql))
+                    .bind(&work.plugin_id)
+                    .bind(work.source_novel_id.as_deref())
+                    .bind(&work.novel_path)
+                    .bind(&chapter.chapter_path)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(|err| format!("db user state: lookup local conflict chapter: {err}"))?
+                    .iter()
+                    .map(map_user_chapter_row)
+                    .collect::<Vec<_>>();
+                populate_user_chapter_composition_ids_in_tx(conn, &mut matched_chapters).await?;
+                let local_ch = matched_chapters.into_iter().next();
+                if let Some(ch) = local_ch {
+                    if let Some(target_work) = entity.work_mut() {
+                        *target_work = chapter_work_dto(&ch);
+                    }
+                    if let Some(target_chapter) = entity.chapter_mut() {
+                        *target_chapter = chapter_reference_dto(&ch);
+                    }
+                } else if let Some(shared_ch) =
+                    conflict.shared.as_ref().and_then(|s| s.entity.chapter())
+                {
+                    if let Some(target_chapter) = entity.chapter_mut() {
+                        *target_chapter = shared_ch.clone();
+                    }
+                }
             }
         }
 
@@ -1980,12 +1996,15 @@ pub async fn resolve_user_state_ledger_conflict_in_tx(
     } else if input.choice == "shared" {
         if kind == "category" {
             if let Some(ref shared) = conflict.shared {
-                if shared["entity"]["kind"].as_str() == Some("category") {
-                    let raw_cat_id = conflict.entity["categoryId"].as_str().unwrap_or("");
+                if let (
+                    UserStateEntityDto::Category { .. },
+                    UserStateValueDto::Category(ref sh_cat),
+                ) = (&shared.entity, &shared.value)
+                {
+                    let raw_cat_id = conflict.entity.category_id().unwrap_or("");
                     let category_id =
                         resolve_category_alias_in_tx(conn, &ws.namespace, raw_cat_id).await?;
-                    let deleted = shared["value"]["deleted"].as_bool().unwrap_or(false);
-                    if deleted {
+                    if sh_cat.deleted {
                         sqlx::query(
                             "DELETE FROM category WHERE is_system = 0 \
                              AND id = (SELECT local_id FROM user_state_category \
@@ -1997,8 +2016,6 @@ pub async fn resolve_user_state_ledger_conflict_in_tx(
                         .await
                         .map_err(|err| format!("db user state: delete conflict category: {err}"))?;
                     } else {
-                        let sh_name = shared["value"]["name"].as_str().unwrap_or("");
-                        let sh_sort = shared["value"]["sort"].as_i64().unwrap_or(0);
                         sqlx::query(
                             "UPDATE category SET name = ?2, sort = ?3 \
                              WHERE is_system = 0 \
@@ -2009,8 +2026,8 @@ pub async fn resolve_user_state_ledger_conflict_in_tx(
                                                 AND existing.id <> category.id)",
                         )
                         .bind(&category_id)
-                        .bind(sh_name)
-                        .bind(sh_sort)
+                        .bind(&sh_cat.name)
+                        .bind(sh_cat.sort)
                         .bind(raw_cat_id)
                         .execute(&mut *conn)
                         .await
@@ -2034,7 +2051,7 @@ pub async fn resolve_user_state_ledger_conflict_in_tx(
         .map_err(|err| format!("db user state: acknowledge shared conflict choice: {err}"))?;
 
         if let Some(ref shared) = conflict.shared {
-            let shared_key = user_state_entity_key(&shared["entity"])?;
+            let shared_key = user_state_entity_key(&shared.entity)?;
             sqlx::query(
                 "UPDATE user_state_record \
                  SET applied_revision = 0, deferred_reason = NULL, deferred_detail = NULL \
@@ -2050,7 +2067,7 @@ pub async fn resolve_user_state_ledger_conflict_in_tx(
         return Err(format!("Unsupported conflict resolution choice: {}", input.choice));
     }
 
-    if matches!(kind.as_str(), "category" | "membership") {
+    if matches!(kind, "category" | "membership") {
         sqlx::query(
             "UPDATE user_state_record \
              SET applied_revision = 0, deferred_reason = NULL, deferred_detail = NULL \
@@ -2197,7 +2214,9 @@ pub async fn project_pending_user_state_bounded_in_tx(
                     resolved
                 };
                 let canon_key = if kind_str == "category" {
-                    user_state_entity_key(&json!({ "kind": "category", "categoryId": canon_cat_id }))?
+                    user_state_entity_key(&UserStateEntityDto::Category {
+                        category_id: canon_cat_id,
+                    })?
                 } else if kind_str == "membership" {
                     if let Some(ref pid) = plugin_id {
                         let work_ref = UserStateWorkReferenceDto {
@@ -2206,11 +2225,10 @@ pub async fn project_pending_user_state_bounded_in_tx(
                             novel_path: novel_path.clone().unwrap_or_default(),
                             name: String::new(),
                         };
-                        user_state_entity_key(&json!({
-                            "kind": "membership",
-                            "work": work_ref,
-                            "categoryId": canon_cat_id,
-                        }))?
+                        user_state_entity_key(&UserStateEntityDto::Membership {
+                            work: work_ref,
+                            category_id: canon_cat_id,
+                        })?
                     } else {
                         key.clone()
                     }
@@ -2393,7 +2411,7 @@ pub async fn project_pending_user_state_bounded_in_tx(
         .await
         {
             Ok((next, touched_novel_id)) => {
-                if record.entity["kind"].as_str() == Some("composition") {
+                if matches!(record.entity, UserStateEntityDto::Composition { .. }) {
                     saw_composition = true;
                 }
                 if let Some(novel_id) = touched_novel_id {
@@ -2645,27 +2663,52 @@ pub async fn rebind_user_state_workspace_in_tx(
     Ok(())
 }
 
-fn canonical_tombstone_for_entity(entity: &JsonValue, prev_value: &JsonValue) -> Option<JsonValue> {
-    match entity.get("kind").and_then(JsonValue::as_str)? {
-        "category" => {
-            let name = prev_value
-                .get("name")
-                .and_then(JsonValue::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("Deleted");
-            Some(json!({ "name": name, "sort": 0, "deleted": true }))
+fn canonical_tombstone_for_entity(
+    entity: &UserStateEntityDto,
+    prev_value: &UserStateValueDto,
+) -> Option<UserStateValueDto> {
+    match entity {
+        UserStateEntityDto::Category { .. } => {
+            let name = match prev_value {
+                UserStateValueDto::Category(cat) if !cat.name.trim().is_empty() => cat.name.clone(),
+                _ => "Deleted".to_string(),
+            };
+            Some(UserStateValueDto::Category(UserStateCategoryValueDto {
+                name,
+                sort: 0,
+                deleted: true,
+            }))
         }
-        "membership" => Some(json!({ "included": false })),
-        "reading" => Some(json!({ "progress": 0, "readAt": null })),
-        "bookmark" => Some(json!({ "bookmarked": false })),
-        "resume" => Some(json!({ "chapter": null, "anchor": null, "openedAt": null })),
+        UserStateEntityDto::Membership { .. } => {
+            Some(UserStateValueDto::Membership(UserStateMembershipValueDto {
+                included: false,
+            }))
+        }
+        UserStateEntityDto::Reading { .. } => {
+            Some(UserStateValueDto::Reading(UserStateReadingValueDto {
+                progress: 0.0,
+                read_at: None,
+            }))
+        }
+        UserStateEntityDto::Bookmark { .. } => {
+            Some(UserStateValueDto::Bookmark(UserStateBookmarkValueDto {
+                bookmarked: false,
+            }))
+        }
+        UserStateEntityDto::Resume { .. } => {
+            Some(UserStateValueDto::Resume(UserStateResumeValueDto {
+                chapter: None,
+                anchor: None,
+                opened_at: None,
+            }))
+        }
         _ => None,
     }
 }
 
 fn is_record_before_seed_cutoff(
-    entity: &JsonValue,
-    value: &JsonValue,
+    entity: &UserStateEntityDto,
+    value: &UserStateValueDto,
     seed_cutoff_ms: Option<i64>,
 ) -> bool {
     let Some(cutoff) = seed_cutoff_ms else {
@@ -2677,7 +2720,7 @@ fn is_record_before_seed_cutoff(
 async fn rebase_pending_progress_to_zero_in_tx(
     conn: &mut SqliteConnection,
     namespace: &str,
-    record: &ParsedUserStateRecord,
+    record: &UserStateRecordDto,
 ) -> Result<(), String> {
     let key = user_state_entity_key(&record.entity)?;
     sqlx::query(
@@ -2699,8 +2742,8 @@ async fn rebase_pending_progress_to_zero_in_tx(
     .await
     .map_err(|err| format!("db user state: clear stale pending operation on rebase: {err}"))?;
 
-    if record.entity.get("categoryId").is_some() {
-        let kind = record.entity["kind"].as_str().unwrap_or("");
+    if record.entity.category_id().is_some() {
+        let kind = record.entity.kind();
         let rows = sqlx::query(
             "SELECT i.sequence, i.entity_key, i.entity_json, i.value_json, i.seed \
              FROM user_state_intent i \
@@ -2803,7 +2846,7 @@ pub async fn reconcile_user_state_snapshot_in_tx(
     conn: &mut SqliteConnection,
     ctx: &mut TxContext,
     binding: &UserStateBindingDto,
-    raw_records: &[JsonValue],
+    raw_records: &[UserStateRecordDto],
     snapshot_revision: i64,
     seed_allowed: Option<bool>,
     seed_cutoff_ms: Option<i64>,
@@ -2821,9 +2864,9 @@ pub async fn reconcile_user_state_snapshot_in_tx(
     let mut snapshot_records = Vec::with_capacity(raw_records.len());
     let mut snapshot_keys = HashSet::with_capacity(raw_records.len());
     for raw in raw_records {
-        let parsed = parse_user_state_record(raw)?;
-        snapshot_keys.insert(user_state_entity_key(&parsed.entity)?);
-        snapshot_records.push(parsed);
+        validate_user_state_record(raw)?;
+        snapshot_keys.insert(user_state_entity_key(&raw.entity)?);
+        snapshot_records.push(raw.clone());
     }
 
     let held_sources = load_held_migration_sources_in_tx(conn, &binding.server_url).await?;
@@ -2879,13 +2922,11 @@ pub async fn reconcile_user_state_snapshot_in_tx(
         if is_local_user_state_entity(&rec.entity, Some(&rec.value)) {
             continue;
         }
-        if let Some(work_val) = rec.entity.get("work") {
-            if let Ok(work_ref) = parse_work_reference(work_val) {
-                if is_migration_source_held(&held_sources, &work_ref) {
-                    clear_non_pending_or_seed_intent_in_tx(conn, &ws.namespace, &entity_key, true)
-                        .await?;
-                    continue;
-                }
+        if let Some(work_ref) = rec.entity.work() {
+            if is_migration_source_held(&held_sources, work_ref) {
+                clear_non_pending_or_seed_intent_in_tx(conn, &ws.namespace, &entity_key, true)
+                    .await?;
+                continue;
             }
         }
         if has_pending_user_state_for_record_in_tx(conn, &ws.namespace, &rec).await? {
@@ -2893,45 +2934,43 @@ pub async fn reconcile_user_state_snapshot_in_tx(
             continue;
         }
 
-        let is_private_reading = if rec.entity["kind"].as_str() == Some("reading") {
+        let is_private_reading = if let UserStateEntityDto::Reading { work, chapter } = &rec.entity
+        {
             if private_keys.contains(&entity_key) {
                 true
-            } else if let (Some(plugin_id), Some(novel_path), Some(chapter_path)) = (
-                rec.entity["work"]["pluginId"].as_str(),
-                rec.entity["work"]["novelPath"].as_str(),
-                rec.entity["chapter"]["chapterPath"].as_str(),
-            ) {
-                if rec.entity["work"]["sourceNovelId"].is_string() {
-                    let path_work = user_state_work_key_parts(plugin_id, None, novel_path);
-                    let path_key =
-                        serde_json::to_string(&("reading", path_work, chapter_path)).unwrap();
-                    private_keys.contains(&path_key)
-                } else if !private_keys.is_empty() {
-                    let source_novel_id: Option<String> = sqlx::query_scalar(
-                        "SELECT source_novel_id FROM novel WHERE plugin_id = ?1 AND path = ?2 LIMIT 1",
+            } else if work.source_novel_id.is_some() {
+                let path_work = user_state_work_key_parts(&work.plugin_id, None, &work.novel_path);
+                let path_key =
+                    serde_json::to_string(&("reading", path_work, chapter.chapter_path.as_str()))
+                        .unwrap();
+                private_keys.contains(&path_key)
+            } else if !private_keys.is_empty() {
+                let source_novel_id: Option<String> = sqlx::query_scalar(
+                    "SELECT source_novel_id FROM novel WHERE plugin_id = ?1 AND path = ?2 LIMIT 1",
+                )
+                .bind(&work.plugin_id)
+                .bind(&work.novel_path)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(|err| {
+                    format!(
+                        "db user state: lookup novel source id for private reconcile: {err}"
                     )
-                    .bind(plugin_id)
-                    .bind(novel_path)
-                    .fetch_optional(&mut *conn)
-                    .await
-                    .map_err(|err| {
-                        format!(
-                            "db user state: lookup novel source id for private reconcile: {err}"
-                        )
-                    })?
-                    .flatten();
-                    if let Some(source_novel_id) = super::core::non_empty_source_id(source_novel_id) {
-                        let id_work = user_state_work_key_parts(
-                            plugin_id,
-                            Some(&source_novel_id),
-                            novel_path,
-                        );
-                        let id_key =
-                            serde_json::to_string(&("reading", id_work, chapter_path)).unwrap();
-                        private_keys.contains(&id_key)
-                    } else {
-                        false
-                    }
+                })?
+                .flatten();
+                if let Some(source_novel_id) = super::core::non_empty_source_id(source_novel_id) {
+                    let id_work = user_state_work_key_parts(
+                        &work.plugin_id,
+                        Some(&source_novel_id),
+                        &work.novel_path,
+                    );
+                    let id_key = serde_json::to_string(&(
+                        "reading",
+                        id_work,
+                        chapter.chapter_path.as_str(),
+                    ))
+                    .unwrap();
+                    private_keys.contains(&id_key)
                 } else {
                     false
                 }
@@ -2946,7 +2985,7 @@ pub async fn reconcile_user_state_snapshot_in_tx(
 
         if !preserve_local {
             if let Some(tombstone_val) = canonical_tombstone_for_entity(&rec.entity, &rec.value) {
-                let tombstone_rec = ParsedUserStateRecord {
+                let tombstone_rec = UserStateRecordDto {
                     entity: rec.entity.clone(),
                     value: tombstone_val,
                     revision: rec.revision.max(1),
@@ -3156,11 +3195,10 @@ pub async fn apply_local_user_state_retention_in_tx(
             for ch in &mut target_rows {
                 touched_novels.insert(ch.novel_id);
                 let is_private = if has_schema && !private_keys.is_empty() {
-                    let key = user_state_entity_key(&json!({
-                        "kind": "reading",
-                        "work": chapter_work_json(ch),
-                        "chapter": chapter_reference_json(ch),
-                    }))?;
+                    let key = user_state_entity_key(&UserStateEntityDto::Reading {
+                        work: chapter_work_dto(ch),
+                        chapter: chapter_reference_dto(ch),
+                    })?;
                     private_keys.contains(&key)
                 } else {
                     false
@@ -3210,11 +3248,10 @@ pub async fn apply_local_user_state_retention_in_tx(
             for ch in &mut target_rows {
                 touched_novels.insert(ch.novel_id);
                 let is_private = if has_schema && !private_keys.is_empty() {
-                    let key = user_state_entity_key(&json!({
-                        "kind": "reading",
-                        "work": chapter_work_json(ch),
-                        "chapter": chapter_reference_json(ch),
-                    }))?;
+                    let key = user_state_entity_key(&UserStateEntityDto::Reading {
+                        work: chapter_work_dto(ch),
+                        chapter: chapter_reference_dto(ch),
+                    })?;
                     private_keys.contains(&key)
                 } else {
                     false
@@ -3288,11 +3325,10 @@ pub async fn apply_local_user_state_retention_in_tx(
                 populate_user_chapter_composition_ids_in_tx(conn, &mut remaining).await?;
                 let mut novels_with_public_read_at: HashSet<i64> = HashSet::new();
                 for ch in &remaining {
-                    let key = user_state_entity_key(&json!({
-                        "kind": "reading",
-                        "work": chapter_work_json(ch),
-                        "chapter": chapter_reference_json(ch),
-                    }))?;
+                    let key = user_state_entity_key(&UserStateEntityDto::Reading {
+                        work: chapter_work_dto(ch),
+                        chapter: chapter_reference_dto(ch),
+                    })?;
                     if !private_keys.contains(&key) {
                         novels_with_public_read_at.insert(ch.novel_id);
                     }

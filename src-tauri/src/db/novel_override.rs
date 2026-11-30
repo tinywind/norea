@@ -7,7 +7,6 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value as JsonValue;
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 use tauri::{AppHandle, State};
 
@@ -33,10 +32,32 @@ const SUMMARY_FIELD: &str = "summary";
 
 pub type WorkOverrideFields = BTreeMap<String, WorkOverrideFieldDto>;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum WorkOverrideScalarDto {
+    Null,
+    Bool(bool),
+    Number(serde_json::Number),
+    String(String),
+}
+
+impl WorkOverrideScalarDto {
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(text) => Some(text.as_str()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkOverrideFieldDto {
-    pub value: JsonValue,
+    pub value: WorkOverrideScalarDto,
     pub updated_at: i64,
 }
 
@@ -120,34 +141,38 @@ fn is_field_name(name: &str) -> bool {
 
 fn validate_override_field(name: &str, field: &WorkOverrideFieldDto) -> Result<(), String> {
     let valid_value = match name {
-        COMPLETED_FIELD => matches!(&field.value, JsonValue::Null | JsonValue::Bool(_)),
+        COMPLETED_FIELD => matches!(
+            &field.value,
+            WorkOverrideScalarDto::Null | WorkOverrideScalarDto::Bool(_)
+        ),
         STATUS_FIELD => match &field.value {
-            JsonValue::Null => true,
-            JsonValue::String(text) => is_novel_status(text),
+            WorkOverrideScalarDto::Null => true,
+            WorkOverrideScalarDto::String(text) => is_novel_status(text),
             _ => false,
         },
         COVER_FIELD => match &field.value {
-            JsonValue::Null => true,
-            JsonValue::String(text) => crate::chapter_media::is_override_cover_file(text),
+            WorkOverrideScalarDto::Null => true,
+            WorkOverrideScalarDto::String(text) => crate::chapter_media::is_override_cover_file(text),
             _ => false,
         },
         NAME_FIELD => match &field.value {
-            JsonValue::Null => true,
-            JsonValue::String(text) => {
+            WorkOverrideScalarDto::Null => true,
+            WorkOverrideScalarDto::String(text) => {
                 !text.trim().is_empty() && text.encode_utf16().count() <= MAX_TEXT_UNITS
             }
             _ => false,
         },
         SUMMARY_FIELD => match &field.value {
-            JsonValue::Null => true,
-            JsonValue::String(text) => text.encode_utf16().count() <= MAX_SUMMARY_TEXT_UNITS,
+            WorkOverrideScalarDto::Null => true,
+            WorkOverrideScalarDto::String(text) => {
+                text.encode_utf16().count() <= MAX_SUMMARY_TEXT_UNITS
+            }
             _ => false,
         },
         _ => match &field.value {
-            JsonValue::Null | JsonValue::Bool(_) => true,
-            JsonValue::Number(number) => number.as_f64().is_some_and(f64::is_finite),
-            JsonValue::String(text) => text.encode_utf16().count() <= MAX_TEXT_UNITS,
-            JsonValue::Array(_) | JsonValue::Object(_) => false,
+            WorkOverrideScalarDto::Null | WorkOverrideScalarDto::Bool(_) => true,
+            WorkOverrideScalarDto::Number(number) => number.as_f64().is_some_and(f64::is_finite),
+            WorkOverrideScalarDto::String(text) => text.encode_utf16().count() <= MAX_TEXT_UNITS,
         },
     };
     if !is_field_name(name)
@@ -167,9 +192,13 @@ pub fn normalize_override_fields(fields: &WorkOverrideFields) -> Result<WorkOver
     for (name, field) in fields {
         if name == COMPLETED_FIELD {
             let status_value = match &field.value {
-                JsonValue::Bool(true) => JsonValue::String("Completed".to_string()),
-                JsonValue::Bool(false) => JsonValue::String("Ongoing".to_string()),
-                JsonValue::Null => JsonValue::Null,
+                WorkOverrideScalarDto::Bool(true) => {
+                    WorkOverrideScalarDto::String("Completed".to_string())
+                }
+                WorkOverrideScalarDto::Bool(false) => {
+                    WorkOverrideScalarDto::String("Ongoing".to_string())
+                }
+                WorkOverrideScalarDto::Null => WorkOverrideScalarDto::Null,
                 _ => unreachable!("validated completed value"),
             };
             legacy_completed = Some(WorkOverrideFieldDto {
@@ -180,8 +209,8 @@ pub fn normalize_override_fields(fields: &WorkOverrideFields) -> Result<WorkOver
         }
         let mut entry = field.clone();
         if name == NAME_FIELD {
-            if let JsonValue::String(ref text) = entry.value {
-                entry.value = JsonValue::String(text.trim().to_string());
+            if let WorkOverrideScalarDto::String(ref text) = entry.value {
+                entry.value = WorkOverrideScalarDto::String(text.trim().to_string());
             }
         }
         normalized.insert(name.clone(), entry);
@@ -484,7 +513,7 @@ pub async fn set_novel_override_field_in_tx(
     ctx: &mut TxContext,
     novel_id: i64,
     field: &str,
-    value: JsonValue,
+    value: WorkOverrideScalarDto,
     updated_at: i64,
 ) -> Result<WorkOverrideV1Dto, String> {
     if field == COMPLETED_FIELD || field == COVER_FIELD {
@@ -494,7 +523,9 @@ pub async fn set_novel_override_field_in_tx(
     }
     let normalized_value = if field == NAME_FIELD {
         match value {
-            JsonValue::String(text) => JsonValue::String(text.trim().to_string()),
+            WorkOverrideScalarDto::String(text) => {
+                WorkOverrideScalarDto::String(text.trim().to_string())
+            }
             other => other,
         }
     } else {
@@ -520,7 +551,7 @@ pub async fn update_novel_override_in_tx(
     conn: &mut SqliteConnection,
     ctx: &mut TxContext,
     novel_id: i64,
-    updates: &BTreeMap<String, JsonValue>,
+    updates: &BTreeMap<String, WorkOverrideScalarDto>,
     cover: NovelOverrideCoverActionDto,
     updated_at: i64,
 ) -> Result<WorkOverrideV1Dto, String> {
@@ -541,7 +572,9 @@ pub async fn update_novel_override_in_tx(
         }
         let value = if name == NAME_FIELD {
             match raw_value {
-                JsonValue::String(text) => JsonValue::String(text.trim().to_string()),
+                WorkOverrideScalarDto::String(text) => {
+                    WorkOverrideScalarDto::String(text.trim().to_string())
+                }
                 other => other.clone(),
             }
         } else {
@@ -576,7 +609,7 @@ pub async fn update_novel_override_in_tx(
                     None => updated_at,
                 };
                 let entry = WorkOverrideFieldDto {
-                    value: JsonValue::Null,
+                    value: WorkOverrideScalarDto::Null,
                     updated_at: entry_updated_at,
                 };
                 validate_override_field(COVER_FIELD, &entry)?;
@@ -664,7 +697,7 @@ pub async fn update_novel_override_in_tx(
                 None => updated_at,
             };
             let entry = WorkOverrideFieldDto {
-                value: JsonValue::String(file_name),
+                value: WorkOverrideScalarDto::String(file_name),
                 updated_at: entry_updated_at,
             };
             validate_override_field(COVER_FIELD, &entry)?;
@@ -972,7 +1005,7 @@ pub async fn db_novel_override_update(
     app: AppHandle,
     db: State<'_, AppDatabase>,
     novel_id: i64,
-    fields: BTreeMap<String, JsonValue>,
+    fields: BTreeMap<String, WorkOverrideScalarDto>,
     cover: Option<NovelOverrideCoverActionDto>,
     updated_at: i64,
 ) -> Result<DbMutationEnvelope<WorkOverrideV1Dto>, String> {
@@ -1037,14 +1070,21 @@ mod tests {
     use crate::db::test_support::{open_test_db, TestDb};
     use crate::db::tx::MetadataRoot;
     use crate::db::work_metadata::{recover_work_metadata_at, WorkMetadataRecoveryState};
-    use serde_json::json;
+    use serde_json::{json, Value as JsonValue};
     use std::fs;
     use std::path::PathBuf;
 
     const OVERRIDE_PATH: &str = "contents/source/book/override.json";
 
+    fn scalar(value: JsonValue) -> WorkOverrideScalarDto {
+        serde_json::from_value(value).expect("test scalar value")
+    }
+
     fn entry(value: JsonValue, updated_at: i64) -> WorkOverrideFieldDto {
-        WorkOverrideFieldDto { value, updated_at }
+        WorkOverrideFieldDto {
+            value: scalar(value),
+            updated_at,
+        }
     }
 
     fn fields(entries: &[(&str, JsonValue, i64)]) -> WorkOverrideFields {
@@ -1126,7 +1166,7 @@ mod tests {
                     ctx,
                     novel_id,
                     field,
-                    value,
+                    scalar(value),
                     updated_at,
                 )
                 .await
@@ -1178,8 +1218,6 @@ mod tests {
             ("status", json!("Completed"), 0),
             ("status", json!("Completed"), -1),
             ("status", json!("Completed"), MAX_SAFE_INTEGER + 1),
-            ("title", json!(["a"]), 5),
-            ("title", json!({ "text": "a" }), 5),
             ("title", json!("x".repeat(MAX_TEXT_UNITS + 1)), 5),
             ("", JsonValue::Null, 5),
             ("Title", JsonValue::Null, 5),
@@ -1193,6 +1231,9 @@ mod tests {
                 "{name}={value}@{updated_at}"
             );
         }
+        // Non-scalar values (arrays and objects) are rejected at deserialization.
+        assert!(serde_json::from_value::<WorkOverrideScalarDto>(json!(["a"])).is_err());
+        assert!(serde_json::from_value::<WorkOverrideScalarDto>(json!({ "text": "a" })).is_err());
 
         let mut many: WorkOverrideFields = (0..MAX_FIELDS)
             .map(|index| (format!("field{index}"), entry(JsonValue::Null, 1)))
@@ -1668,12 +1709,12 @@ mod tests {
         fs::write(&source_cover, b"original-source-cover").unwrap();
 
         let first_updates = BTreeMap::from([
-            ("name".to_string(), json!("  Custom Name  ")),
-            ("author".to_string(), json!("Override Author")),
-            ("artist".to_string(), json!("Override Artist")),
-            ("genres".to_string(), json!("Fantasy, Action")),
-            ("summary".to_string(), json!("Edited summary")),
-            ("status".to_string(), json!("On Hiatus")),
+            ("name".to_string(), scalar(json!("  Custom Name  "))),
+            ("author".to_string(), scalar(json!("Override Author"))),
+            ("artist".to_string(), scalar(json!("Override Artist"))),
+            ("genres".to_string(), scalar(json!("Fantasy, Action"))),
+            ("summary".to_string(), scalar(json!("Edited summary"))),
+            ("status".to_string(), scalar(json!("On Hiatus"))),
         ]);
         let first = with_write_tx(test_db.db.writer(), publishing(&root), {
             let root = root.clone();
@@ -1698,11 +1739,17 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(first.value.fields["name"].value, json!("Custom Name"));
-        assert_eq!(first.value.fields["status"].value, json!("On Hiatus"));
+        assert_eq!(
+            first.value.fields["name"].value,
+            scalar(json!("Custom Name"))
+        );
+        assert_eq!(
+            first.value.fields["status"].value,
+            scalar(json!("On Hiatus"))
+        );
         assert_eq!(
             first.value.fields["cover"].value,
-            json!("cover.override.png")
+            scalar(json!("cover.override.png"))
         );
         assert_eq!(
             fs::read(root.join("contents/source/book/cover.override.png")).unwrap(),
@@ -1774,7 +1821,7 @@ mod tests {
                         conn,
                         ctx,
                         1,
-                        &BTreeMap::from([("status".to_string(), JsonValue::Null)]),
+                        &BTreeMap::from([("status".to_string(), WorkOverrideScalarDto::Null)]),
                         NovelOverrideCoverActionDto::Clear,
                         300,
                     )
@@ -1784,8 +1831,14 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(cleared.value.fields["cover"].value, JsonValue::Null);
-        assert_eq!(cleared.value.fields["status"].value, JsonValue::Null);
+        assert_eq!(
+            cleared.value.fields["cover"].value,
+            WorkOverrideScalarDto::Null
+        );
+        assert_eq!(
+            cleared.value.fields["status"].value,
+            WorkOverrideScalarDto::Null
+        );
         assert!(!root.join("contents/source/book/cover.override.png").exists());
         assert_eq!(fs::read(&source_cover).unwrap(), b"original-source-cover");
         test_db.db.close().await;
@@ -1822,7 +1875,7 @@ mod tests {
                         conn,
                         ctx,
                         1,
-                        &BTreeMap::from([("status".to_string(), json!("Completed"))]),
+                        &BTreeMap::from([("status".to_string(), scalar(json!("Completed")))]),
                         NovelOverrideCoverActionDto::Set {
                             file_name: "cover.override.png".to_string(),
                             bytes: b"png-bytes".to_vec(),
@@ -1837,7 +1890,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             saved.value.fields["cover"].value,
-            json!("cover.override.png")
+            scalar(json!("cover.override.png"))
         );
         assert!(root.join("contents/source/book/novel.json").is_file());
         assert!(root.join("contents/source/book/override.json").is_file());
@@ -1876,8 +1929,14 @@ mod tests {
         .unwrap();
         assert!(merged.value.changed);
         let merged_doc = merged.value.document.unwrap();
-        assert_eq!(merged_doc.fields["name"].value, json!("Custom Browsed"));
-        assert_eq!(merged_doc.fields["status"].value, json!("On Hiatus"));
+        assert_eq!(
+            merged_doc.fields["name"].value,
+            scalar(json!("Custom Browsed"))
+        );
+        assert_eq!(
+            merged_doc.fields["status"].value,
+            scalar(json!("On Hiatus"))
+        );
         assert!(!merged_doc.fields.contains_key("cover"));
         test_db.db.close().await;
     }
@@ -1898,7 +1957,7 @@ mod tests {
                         ctx,
                         1,
                         "status",
-                        json!("Completed"),
+                        scalar(json!("Completed")),
                         100,
                     )
                     .await?;
@@ -1956,7 +2015,7 @@ mod tests {
                         ctx,
                         1,
                         "status",
-                        json!("Ongoing"),
+                        scalar(json!("Ongoing")),
                         200,
                     )
                     .await?;

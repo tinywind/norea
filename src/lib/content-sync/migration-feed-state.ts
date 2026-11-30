@@ -409,7 +409,7 @@ export async function listIncomingMigrations(server: string, includeCompleted = 
 export async function saveIncomingMigration(record: IncomingMigration): Promise<void> {
   const proposed = parseIncoming(record);
   await invokeDbMutation("db_content_sync_save_incoming_migration", {
-    recordJson: JSON.stringify(proposed),
+    record: proposed,
   });
 }
 
@@ -440,7 +440,7 @@ export async function rememberIncomingMigrationPage(
   const validated = items.map(parseWorkMigrationLineage);
   await invokeDbMutation("db_content_sync_remember_incoming_migration_page", {
     serverUrl,
-    itemsJson: validated.map(item => JSON.stringify(item)),
+    items: validated,
     cursor,
   });
 }

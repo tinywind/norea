@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value as JsonValue;
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 use tauri::{AppHandle, State};
 
@@ -191,12 +190,19 @@ pub struct LibraryFilterDto {
     pub limit: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LibraryNovelCursorSortValueDto {
+    Int(i64),
+    String(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryNovelCursorDto {
     pub id: i64,
     pub name: String,
-    pub sort_value: JsonValue,
+    pub sort_value: LibraryNovelCursorSortValueDto,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -748,19 +754,29 @@ fn library_sort_spec(sort_order: Option<&str>) -> (&'static str, LibrarySortSpec
     }
 }
 
-fn novel_sort_value(sort_key: &str, novel: &LibraryNovelDto) -> JsonValue {
+fn novel_sort_value(sort_key: &str, novel: &LibraryNovelDto) -> LibraryNovelCursorSortValueDto {
     match sort_key {
-        "nameAsc" | "nameDesc" => JsonValue::String(novel.name.clone()),
-        "downloadedAsc" | "downloadedDesc" => JsonValue::from(novel.chapters_downloaded),
-        "undownloadedAsc" | "undownloadedDesc" => {
-            JsonValue::from((novel.total_chapters - novel.chapters_downloaded).max(0))
+        "nameAsc" | "nameDesc" => LibraryNovelCursorSortValueDto::String(novel.name.clone()),
+        "downloadedAsc" | "downloadedDesc" => {
+            LibraryNovelCursorSortValueDto::Int(novel.chapters_downloaded)
         }
-        "totalChaptersAsc" | "totalChaptersDesc" => JsonValue::from(novel.total_chapters),
-        "unreadChaptersAsc" | "unreadChaptersDesc" => JsonValue::from(novel.chapters_unread),
-        "dateAddedAsc" | "dateAddedDesc" => JsonValue::from(novel.id),
-        "lastReadAsc" | "lastReadDesc" => JsonValue::from(novel.last_read_at.unwrap_or(0)),
-        "lastUpdatedAsc" | "lastUpdatedDesc" => JsonValue::from(novel.last_updated_at),
-        _ => JsonValue::from(novel.id),
+        "undownloadedAsc" | "undownloadedDesc" => {
+            LibraryNovelCursorSortValueDto::Int((novel.total_chapters - novel.chapters_downloaded).max(0))
+        }
+        "totalChaptersAsc" | "totalChaptersDesc" => {
+            LibraryNovelCursorSortValueDto::Int(novel.total_chapters)
+        }
+        "unreadChaptersAsc" | "unreadChaptersDesc" => {
+            LibraryNovelCursorSortValueDto::Int(novel.chapters_unread)
+        }
+        "dateAddedAsc" | "dateAddedDesc" => LibraryNovelCursorSortValueDto::Int(novel.id),
+        "lastReadAsc" | "lastReadDesc" => {
+            LibraryNovelCursorSortValueDto::Int(novel.last_read_at.unwrap_or(0))
+        }
+        "lastUpdatedAsc" | "lastUpdatedDesc" => {
+            LibraryNovelCursorSortValueDto::Int(novel.last_updated_at)
+        }
+        _ => LibraryNovelCursorSortValueDto::Int(novel.id),
     }
 }
 
@@ -1031,20 +1047,20 @@ fn library_rows_cte(conditions: &[String]) -> String {
     )
 }
 
-fn normalize_cursor_param(cursor: &LibraryNovelCursorDto, spec: &LibrarySortSpec) -> SqlParam {
-    match spec.value_kind {
-        SortValueKind::Text => match &cursor.sort_value {
-            JsonValue::String(s) => SqlParam::Text(s.clone()),
-            other => SqlParam::Text(other.to_string()),
-        },
-        SortValueKind::Number => {
-            let n = match &cursor.sort_value {
-                JsonValue::Number(num) => num.as_i64().or_else(|| num.as_f64().map(|v| v as i64)),
-                JsonValue::String(s) => s.parse::<i64>().ok(),
-                _ => None,
-            }
-            .unwrap_or(0);
-            SqlParam::Int(n)
+fn normalize_cursor_param(
+    cursor: &LibraryNovelCursorDto,
+    spec: &LibrarySortSpec,
+) -> Result<SqlParam, String> {
+    match (spec.value_kind, &cursor.sort_value) {
+        (SortValueKind::Text, LibraryNovelCursorSortValueDto::String(s)) => {
+            Ok(SqlParam::Text(s.clone()))
+        }
+        (SortValueKind::Number, LibraryNovelCursorSortValueDto::Int(n)) => Ok(SqlParam::Int(*n)),
+        (SortValueKind::Text, LibraryNovelCursorSortValueDto::Int(_)) => {
+            Err("db novel: cursor sortValue must be a string for text sort order".to_string())
+        }
+        (SortValueKind::Number, LibraryNovelCursorSortValueDto::String(_)) => {
+            Err("db novel: cursor sortValue must be an integer for numeric sort order".to_string())
         }
     }
 }
@@ -1053,18 +1069,18 @@ fn build_library_cursor_clause(
     cursor: Option<&LibraryNovelCursorDto>,
     params: &mut Vec<SqlParam>,
     spec: &LibrarySortSpec,
-) -> String {
+) -> Result<String, String> {
     let Some(cursor) = cursor else {
-        return String::new();
+        return Ok(String::new());
     };
     let op = match spec.direction {
         SortDirection::Asc => ">",
         SortDirection::Desc => "<",
     };
-    let value_param = add_param(params, normalize_cursor_param(cursor, spec));
+    let value_param = add_param(params, normalize_cursor_param(cursor, spec)?);
     let col = spec.cursor_column;
 
-    match spec.cursor_kind {
+    Ok(match spec.cursor_kind {
         LibraryCursorKind::Unique => format!("WHERE {col} {op} {value_param}"),
         LibraryCursorKind::Name => {
             let id_param = add_param(params, SqlParam::Int(cursor.id));
@@ -1086,7 +1102,7 @@ fn build_library_cursor_clause(
                  )"
             )
         }
-    }
+    })
 }
 
 async fn load_library_novel_categories_in_conn(
@@ -1137,7 +1153,7 @@ pub async fn select_library_novels_in_conn(
     let mut params = Vec::new();
     let conditions = build_library_filter_conditions(&filter.filter, &mut params);
     let (_, spec) = library_sort_spec(filter.filter.sort_order.as_deref());
-    let cursor_clause = build_library_cursor_clause(filter.cursor.as_ref(), &mut params, &spec);
+    let cursor_clause = build_library_cursor_clause(filter.cursor.as_ref(), &mut params, &spec)?;
     let limit_clause = match filter.filter.limit {
         Some(limit) => {
             let clamped = clamp_route_query_limit(limit, MAX_ROUTE_QUERY_ROWS);
@@ -5475,5 +5491,47 @@ mod tests {
         assert!(!root.join("contents/local/local/77").exists());
 
         test_db.db.close().await;
+    }
+
+    #[test]
+    fn library_novel_cursor_sort_value_enforces_scalar_union_and_sort_kind() {
+        let int_cursor: LibraryNovelCursorDto = serde_json::from_str(
+            r#"{"id":7,"name":"Alpha","sortValue":42}"#,
+        )
+        .unwrap();
+        assert_eq!(int_cursor.sort_value, LibraryNovelCursorSortValueDto::Int(42));
+        assert_eq!(
+            serde_json::to_string(&int_cursor).unwrap(),
+            r#"{"id":7,"name":"Alpha","sortValue":42}"#
+        );
+
+        let str_cursor: LibraryNovelCursorDto = serde_json::from_str(
+            r#"{"id":7,"name":"Alpha","sortValue":"Alpha"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            str_cursor.sort_value,
+            LibraryNovelCursorSortValueDto::String("Alpha".to_string())
+        );
+
+        for invalid in [
+            r#"{"id":7,"name":"Alpha","sortValue":true}"#,
+            r#"{"id":7,"name":"Alpha","sortValue":null}"#,
+            r#"{"id":7,"name":"Alpha","sortValue":[]}"#,
+            r#"{"id":7,"name":"Alpha","sortValue":{}}"#,
+            r#"{"id":7,"name":"Alpha","sortValue":1.5}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<LibraryNovelCursorDto>(invalid).is_err(),
+                "expected cursor JSON to fail: {invalid}"
+            );
+        }
+
+        let (_, name_spec) = library_sort_spec(Some("nameAsc"));
+        let (_, date_spec) = library_sort_spec(Some("dateAddedDesc"));
+        assert!(normalize_cursor_param(&str_cursor, &name_spec).is_ok());
+        assert!(normalize_cursor_param(&int_cursor, &date_spec).is_ok());
+        assert!(normalize_cursor_param(&int_cursor, &name_spec).is_err());
+        assert!(normalize_cursor_param(&str_cursor, &date_spec).is_err());
     }
 }

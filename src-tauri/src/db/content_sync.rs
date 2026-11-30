@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
@@ -13,18 +13,21 @@ use super::novel::{
     NovelDetailRecordDto,
 };
 use super::novel_merge::{
-    immutable_lineage_proof, normalize_content_server_url_strict, record_pending_novel_merge_in_tx,
-    RecordPendingNovelMergeInputDto, INCOMING_MIGRATION_CACHE_PREFIX,
+    immutable_lineage_proof, is_valid_chapter_payload_inventory,
+    normalize_content_server_url_strict, record_pending_novel_merge_in_tx,
+    ChapterPayloadInventoryDto, ExplicitSourceContentDiscardDto, IncomingMigrationRecordDto,
+    IncomingMigrationStatusDto, NovelMigrationTargetMetadataDto, RecordPendingNovelMergeInputDto,
+    WorkMigrationLineageDto, WorkMigrationSnapshotDto, INCOMING_MIGRATION_CACHE_PREFIX,
+    NOVEL_MIGRATION_CACHE_PREFIX,
 };
 use super::tx::{with_write_tx, MetadataRoot, TxContext, TxOptions};
 use super::user_state::{
     core::{
-        chapter_reference_json, chapter_work_json, has_user_state_schema_in_tx,
-        map_user_chapter_row, populate_user_chapter_composition_ids_in_tx,
-        record_chapter_rows_in_tx, record_membership_in_tx,
-        record_resume_cleared_in_tx, USER_CHAPTER_SELECT,
+        chapter_reference_dto, chapter_work_dto, has_user_state_schema_in_tx, map_user_chapter_row,
+        populate_user_chapter_composition_ids_in_tx, record_chapter_rows_in_tx,
+        record_membership_in_tx, record_resume_cleared_in_tx, USER_CHAPTER_SELECT,
     },
-    types::user_state_entity_key,
+    types::{user_state_entity_key, UserStateEntityDto, UserStateWorkReferenceDto},
 };
 use super::work_metadata::canonical_json_value;
 use super::{
@@ -34,6 +37,15 @@ use super::{
 const LOCAL_PLUGIN_ID: &str = "local";
 const INCOMING_MIGRATION_CURSOR_PREFIX: &str = "norea-content-incoming-migration-cursor:";
 pub const SERVER_CHAPTER_RENUMBER_PREFIX: &str = "norea-content-chapter-number-reconciliation:";
+const CATALOG_CACHE_PREFIX: &str = "norea-content-catalog:";
+const WORK_SYNC_CACHE_KEY_PREFIX: &str = "norea-content-works:";
+const WORK_OVERRIDE_CACHE_PREFIX: &str = "norea-content-overrides:";
+const WORK_DELETION_EXCLUSIONS_PREFIX: &str = "norea-content-work-deletions:";
+const CHAPTER_DELETION_EXCLUSIONS_PREFIX: &str = "norea-content-deletions:";
+const SERVER_NOVEL_SOURCE_PREFIX: &str = "norea-content-source:";
+const SERVER_CHAPTER_SOURCE_PREFIX: &str = "norea-content-chapter-source:";
+const COMPLETED_NOVEL_MIGRATION_PREFIX: &str = "norea-completed-migration:";
+const INCOMING_COVER_REPAIR_PREFIX: &str = "norea-content-incoming-cover-repair:v1:";
 
 fn canonical_finite_number_str(value: Option<&str>) -> Option<String> {
     let trimmed = value?.trim();
@@ -831,78 +843,44 @@ fn prefix_upper_bound(prefix: &str) -> Option<String> {
     None
 }
 
-fn validate_incoming_record_shape(raw: &JsonValue) -> Result<(String, String, i64, String), String> {
-    let Some(obj) = raw.as_object() else {
-        return Err(
-            "Incoming work migration is invalid: expected an object. Synchronization was held."
-                .to_string(),
-        );
-    };
-    if obj.get("version").and_then(JsonValue::as_i64) != Some(1) {
+fn validate_incoming_record_shape(
+    record: &IncomingMigrationRecordDto,
+) -> Result<(String, String, i64, IncomingMigrationStatusDto), String> {
+    if record.version != 1 {
         return Err(
             "Incoming work migration is invalid: stored receipt. Synchronization was held."
                 .to_string(),
         );
     }
-    let raw_server = obj
-        .get("serverUrl")
-        .and_then(JsonValue::as_str)
-        .ok_or_else(|| {
-            "Incoming work migration is invalid: server URL. Synchronization was held.".to_string()
-        })?;
-    let server_url = normalize_content_server_url_strict(raw_server, true)?;
-    let operation_id = obj
-        .get("operationId")
-        .and_then(JsonValue::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
+    let server_url = normalize_content_server_url_strict(&record.server_url, true)?;
+    if record.operation_id.is_empty() {
+        return Err(
             "Incoming work migration is invalid: operation ID. Synchronization was held."
-                .to_string()
-        })?
-        .to_string();
-    let sequence = obj
-        .get("sequence")
-        .and_then(JsonValue::as_i64)
-        .filter(|&n| n > 0)
-        .ok_or_else(|| {
-            "Incoming work migration is invalid: sequence. Synchronization was held.".to_string()
-        })?;
-    let status = obj
-        .get("status")
-        .and_then(JsonValue::as_str)
-        .filter(|s| {
-            matches!(
-                *s,
-                "pending" | "failed" | "blocked" | "completed" | "inactive"
-            )
-        })
-        .ok_or_else(|| {
-            "Incoming work migration is invalid: stored receipt. Synchronization was held."
-                .to_string()
-        })?
-        .to_string();
-    let lineage = obj.get("lineage").ok_or_else(|| {
-        "Incoming work migration is invalid: stored receipt. Synchronization was held.".to_string()
-    })?;
-    let lineage_active = lineage.get("active").and_then(JsonValue::as_bool);
-    let lineage_seq = lineage.get("sequence").and_then(JsonValue::as_i64);
-    let lineage_op = lineage.get("operationId").and_then(JsonValue::as_str);
-    if lineage_op != Some(operation_id.as_str())
-        || lineage_seq != Some(sequence)
-        || (status == "inactive") != (lineage_active == Some(false))
+                .to_string(),
+        );
+    }
+    if record.sequence <= 0 {
+        return Err(
+            "Incoming work migration is invalid: sequence. Synchronization was held.".to_string(),
+        );
+    }
+    if record.lineage.operation_id != record.operation_id
+        || record.lineage.sequence != record.sequence
+        || (record.status == IncomingMigrationStatusDto::Inactive) != !record.lineage.active
+        || record.source != record.lineage.source_work.identity
+        || record.target != record.lineage.target_work.identity
     {
         return Err(
             "Incoming work migration is invalid: stored receipt. Synchronization was held."
                 .to_string(),
         );
     }
-    if !lineage.is_object() {
-        return Err(
-            "Incoming work migration is invalid: expected an object. Synchronization was held."
-                .to_string(),
-        );
-    }
-    Ok((server_url, operation_id, sequence, status))
+    Ok((
+        server_url,
+        record.operation_id.clone(),
+        record.sequence,
+        record.status,
+    ))
 }
 
 fn is_hex_sha256_str(value: &str) -> bool {
@@ -1261,104 +1239,74 @@ pub async fn read_incoming_migrations_in_conn(
 
 fn merge_lineage_into_previous_owned(
     server_url: &str,
-    lineage: JsonValue,
-    previous: Option<JsonValue>,
-) -> Result<JsonValue, String> {
-    let operation_id = lineage
-        .get("operationId")
-        .and_then(JsonValue::as_str)
-        .ok_or_else(|| {
+    lineage: WorkMigrationLineageDto,
+    previous: Option<IncomingMigrationRecordDto>,
+) -> Result<IncomingMigrationRecordDto, String> {
+    if lineage.operation_id.is_empty() {
+        return Err(
             "Incoming work migration is invalid: operation ID. Synchronization was held."
-                .to_string()
-        })?
-        .to_string();
-    let sequence = lineage
-        .get("sequence")
-        .and_then(JsonValue::as_i64)
-        .filter(|&n| n > 0)
-        .ok_or_else(|| {
-            "Incoming work migration is invalid: sequence. Synchronization was held.".to_string()
-        })?;
-    let active = lineage
-        .get("active")
-        .and_then(JsonValue::as_bool)
-        .ok_or_else(|| {
-            "Incoming work migration is invalid: active. Synchronization was held.".to_string()
-        })?;
-    let next_legacy = lineage
-        .get("legacyOperationId")
-        .and_then(JsonValue::as_str)
-        .map(str::to_string);
+                .to_string(),
+        );
+    }
+    if lineage.sequence <= 0 {
+        return Err(
+            "Incoming work migration is invalid: sequence. Synchronization was held.".to_string(),
+        );
+    }
     let next_proof = immutable_lineage_proof(&lineage)?;
 
-    let mut preserved_status = if active { "pending" } else { "inactive" }.to_string();
+    let mut preserved_status = if lineage.active {
+        IncomingMigrationStatusDto::Pending
+    } else {
+        IncomingMigrationStatusDto::Inactive
+    };
     let mut preserved_error: Option<String> = None;
 
     if let Some(prev) = previous {
         let (prev_server, prev_op, prev_seq, prev_status) = validate_incoming_record_shape(&prev)?;
-        let prev_lineage = prev.get("lineage").unwrap_or(&JsonValue::Null);
-        let prev_legacy = prev_lineage
-            .get("legacyOperationId")
-            .and_then(JsonValue::as_str);
         if prev_server != server_url
-            || prev_op != operation_id
-            || immutable_lineage_proof(prev_lineage)? != next_proof
-            || (prev_legacy.is_some() && prev_legacy != next_legacy.as_deref())
+            || prev_op != lineage.operation_id
+            || immutable_lineage_proof(&prev.lineage)? != next_proof
+            || (prev.lineage.legacy_operation_id.is_some()
+                && prev.lineage.legacy_operation_id != lineage.legacy_operation_id)
         {
             return Err(
                 "Incoming work migration is invalid: immutable lineage changed. Synchronization was held."
                     .to_string(),
             );
         }
-        if sequence < prev_seq {
+        if lineage.sequence < prev_seq {
             return Ok(prev);
         }
-        let prev_active = prev_lineage.get("active").and_then(JsonValue::as_bool);
-        if sequence == prev_seq && Some(active) != prev_active {
+        if lineage.sequence == prev_seq && lineage.active != prev.lineage.active {
             return Err(
                 "Incoming work migration is invalid: event state changed without a new sequence. Synchronization was held."
                     .to_string(),
             );
         }
-        if active && prev_status != "inactive" {
-            preserved_error = prev
-                .get("error")
-                .and_then(JsonValue::as_str)
-                .map(str::to_string);
+        if lineage.active && prev_status != IncomingMigrationStatusDto::Inactive {
+            preserved_error = prev.error;
             preserved_status = prev_status;
         }
-        drop(prev);
     }
 
-    let source = lineage
-        .get("sourceWork")
-        .and_then(|w| w.get("identity"))
-        .cloned()
-        .unwrap_or(JsonValue::Null);
-    let target = lineage
-        .get("targetWork")
-        .and_then(|w| w.get("identity"))
-        .cloned()
-        .unwrap_or(JsonValue::Null);
-    let mut map = serde_json::Map::with_capacity(9);
-    map.insert("version".to_string(), json!(1));
-    map.insert("serverUrl".to_string(), json!(server_url));
-    map.insert("operationId".to_string(), json!(operation_id));
-    map.insert("sequence".to_string(), json!(sequence));
-    map.insert("source".to_string(), source);
-    map.insert("target".to_string(), target);
-    map.insert("status".to_string(), json!(preserved_status));
-    map.insert("lineage".to_string(), lineage);
-    if let Some(err_val) = preserved_error {
-        map.insert("error".to_string(), json!(err_val));
-    }
-    Ok(JsonValue::Object(map))
+    Ok(IncomingMigrationRecordDto {
+        version: 1,
+        server_url: server_url.to_string(),
+        operation_id: lineage.operation_id.clone(),
+        sequence: lineage.sequence,
+        source: lineage.source_work.identity.clone(),
+        target: lineage.target_work.identity.clone(),
+        status: preserved_status,
+        lineage,
+        error: preserved_error,
+    })
 }
 
 async fn load_existing_incoming_migration_in_conn(
     conn: &mut SqliteConnection,
     key: &str,
-) -> Result<Option<JsonValue>, String> {
+) -> Result<Option<IncomingMigrationRecordDto>, String> {
     let existing_row =
         sqlx::query("SELECT cache_key, payload FROM content_sync_cache WHERE cache_key = ?1")
             .bind(key)
@@ -1369,10 +1317,11 @@ async fn load_existing_incoming_migration_in_conn(
         Some(row) => {
             let row_key: String = row.get("cache_key");
             let payload: String = row.get("payload");
-            let parsed: JsonValue = serde_json::from_str(&payload).map_err(|_| {
-                "Incoming work migration is invalid: stored receipt. Synchronization was held."
-                    .to_string()
-            })?;
+            let parsed: IncomingMigrationRecordDto =
+                serde_json::from_str(&payload).map_err(|_| {
+                    "Incoming work migration is invalid: stored receipt. Synchronization was held."
+                        .to_string()
+                })?;
             let (p_srv, p_op, _, _) = validate_incoming_record_shape(&parsed)?;
             if row_key != incoming_receipt_key(&p_srv, &p_op) {
                 return Err(
@@ -1389,7 +1338,7 @@ async fn load_existing_incoming_migration_in_conn(
 async fn write_incoming_migration_record_in_tx(
     conn: &mut SqliteConnection,
     key: &str,
-    record: &JsonValue,
+    record: &IncomingMigrationRecordDto,
 ) -> Result<(), String> {
     let encoded = serde_json::to_string(record)
         .map_err(|err| format!("db content sync: encode incoming migration: {err}"))?;
@@ -1407,30 +1356,22 @@ async fn write_incoming_migration_record_in_tx(
 
 pub async fn save_incoming_migration_owned_in_tx(
     conn: &mut SqliteConnection,
-    mut proposed: JsonValue,
+    mut proposed: IncomingMigrationRecordDto,
 ) -> Result<(), String> {
     let (server_url, operation_id, proposed_seq, proposed_status) =
         validate_incoming_record_shape(&proposed)?;
-    if let Some(obj) = proposed.as_object_mut() {
-        obj.insert("serverUrl".to_string(), json!(server_url));
-    }
+    proposed.server_url = server_url.clone();
     let key = incoming_receipt_key(&server_url, &operation_id);
     let previous = load_existing_incoming_migration_in_conn(conn, &key).await?;
 
     let selected = if let Some(prev) = previous {
         let (prev_server, prev_op, prev_seq, prev_status) = validate_incoming_record_shape(&prev)?;
-        let prev_lineage = prev.get("lineage").unwrap_or(&JsonValue::Null);
-        let proposed_lineage = proposed.get("lineage").unwrap_or(&JsonValue::Null);
-        let prev_legacy = prev_lineage
-            .get("legacyOperationId")
-            .and_then(JsonValue::as_str);
-        let next_legacy = proposed_lineage
-            .get("legacyOperationId")
-            .and_then(JsonValue::as_str);
         if prev_server != server_url
             || prev_op != operation_id
-            || immutable_lineage_proof(prev_lineage)? != immutable_lineage_proof(proposed_lineage)?
-            || (prev_legacy.is_some() && prev_legacy != next_legacy)
+            || immutable_lineage_proof(&prev.lineage)?
+                != immutable_lineage_proof(&proposed.lineage)?
+            || (prev.lineage.legacy_operation_id.is_some()
+                && prev.lineage.legacy_operation_id != proposed.lineage.legacy_operation_id)
         {
             return Err(
                 "Incoming work migration is invalid: immutable lineage changed. Synchronization was held."
@@ -1438,23 +1379,19 @@ pub async fn save_incoming_migration_owned_in_tx(
             );
         }
         if proposed_seq < prev_seq {
-            drop(proposed);
             prev
         } else {
-            let prev_active = prev_lineage.get("active").and_then(JsonValue::as_bool);
-            let next_active = proposed_lineage.get("active").and_then(JsonValue::as_bool);
-            if proposed_seq == prev_seq && next_active != prev_active {
+            if proposed_seq == prev_seq && proposed.lineage.active != prev.lineage.active {
                 return Err(
                     "Incoming work migration is invalid: event state changed without a new sequence. Synchronization was held."
                         .to_string(),
                 );
             }
-            drop(prev);
-            if prev_status == "completed" && proposed_status != "inactive" {
-                if let Some(obj) = proposed.as_object_mut() {
-                    obj.insert("status".to_string(), json!("completed"));
-                    obj.remove("error");
-                }
+            if prev_status == IncomingMigrationStatusDto::Completed
+                && proposed_status != IncomingMigrationStatusDto::Inactive
+            {
+                proposed.status = IncomingMigrationStatusDto::Completed;
+                proposed.error = None;
             }
             proposed
         }
@@ -1542,44 +1479,24 @@ pub async fn save_incoming_migration_cursor_in_tx(
     Ok(())
 }
 
-pub enum IncomingLineagePageItems<'a> {
-    JsonStrings(&'a [String]),
-    Values(&'a [JsonValue]),
-}
-
 async fn remember_single_incoming_lineage_in_tx(
     conn: &mut SqliteConnection,
     server_url: &str,
-    entry: JsonValue,
+    entry: WorkMigrationLineageDto,
     changed_sources: &mut HashSet<String>,
 ) -> Result<(), String> {
-    let op_id = entry
-        .get("operationId")
-        .and_then(JsonValue::as_str)
-        .ok_or_else(|| {
+    if entry.operation_id.is_empty() {
+        return Err(
             "Incoming work migration is invalid: operation ID. Synchronization was held."
-                .to_string()
-        })?
-        .to_string();
-    let entry_seq = entry
-        .get("sequence")
-        .and_then(JsonValue::as_i64)
-        .unwrap_or(0);
-    let entry_source_id = entry
-        .get("sourceWork")
-        .and_then(|w| w.get("id"))
-        .and_then(JsonValue::as_str)
-        .map(str::to_string);
-    let key = incoming_receipt_key(server_url, &op_id);
+                .to_string(),
+        );
+    }
+    let key = incoming_receipt_key(server_url, &entry.operation_id);
     let old = load_existing_incoming_migration_in_conn(conn, &key).await?;
-    let old_seq = old
-        .as_ref()
-        .and_then(|v| v.get("sequence"))
-        .and_then(JsonValue::as_i64)
-        .unwrap_or(0);
-    if old.is_none() || entry_seq > old_seq {
-        if let Some(src_id) = entry_source_id {
-            changed_sources.insert(src_id);
+    let old_seq = old.as_ref().map_or(0, |v| v.sequence);
+    if old.is_none() || entry.sequence > old_seq {
+        if !entry.source_work.id.is_empty() {
+            changed_sources.insert(entry.source_work.id.clone());
         }
     }
     let merged = merge_lineage_into_previous_owned(server_url, entry, old)?;
@@ -1590,7 +1507,7 @@ async fn remember_single_incoming_lineage_in_tx(
 pub async fn remember_incoming_migration_page_items_in_tx(
     conn: &mut SqliteConnection,
     server: &str,
-    items: IncomingLineagePageItems<'_>,
+    items: Vec<WorkMigrationLineageDto>,
     cursor: i64,
 ) -> Result<(), String> {
     let server_url = normalize_content_server_url_strict(server, true)?;
@@ -1598,33 +1515,9 @@ pub async fn remember_incoming_migration_page_items_in_tx(
     let _ = list_incoming_migration_summaries_in_conn(conn, &server_url, true).await?;
 
     let mut changed_sources: HashSet<String> = HashSet::new();
-    match items {
-        IncomingLineagePageItems::JsonStrings(raw_items) => {
-            for raw in raw_items {
-                let entry: JsonValue = serde_json::from_str(raw).map_err(|_| {
-                    "Incoming work migration is invalid: expected an object. Synchronization was held."
-                        .to_string()
-                })?;
-                remember_single_incoming_lineage_in_tx(
-                    conn,
-                    &server_url,
-                    entry,
-                    &mut changed_sources,
-                )
-                .await?;
-            }
-        }
-        IncomingLineagePageItems::Values(entries) => {
-            for entry in entries {
-                remember_single_incoming_lineage_in_tx(
-                    conn,
-                    &server_url,
-                    entry.clone(),
-                    &mut changed_sources,
-                )
-                .await?;
-            }
-        }
+    for entry in items {
+        remember_single_incoming_lineage_in_tx(conn, &server_url, entry, &mut changed_sources)
+            .await?;
     }
 
     if !changed_sources.is_empty() {
@@ -1663,11 +1556,11 @@ pub async fn remember_incoming_migration_page_items_in_tx(
             }
             if affected {
                 let key = incoming_receipt_key(&server_url, &summary.operation_id);
-                if let Some(mut reopened) = load_existing_incoming_migration_in_conn(conn, &key).await? {
-                    if let Some(obj) = reopened.as_object_mut() {
-                        obj.insert("status".to_string(), json!("pending"));
-                        obj.remove("error");
-                    }
+                if let Some(mut reopened) =
+                    load_existing_incoming_migration_in_conn(conn, &key).await?
+                {
+                    reopened.status = IncomingMigrationStatusDto::Pending;
+                    reopened.error = None;
                     write_incoming_migration_record_in_tx(conn, &key, &reopened).await?;
                 }
             }
@@ -1709,12 +1602,12 @@ pub async fn delete_local_novel_records_in_tx(
     }
 
     if input.record_user_state_removal && has_user_state_schema_in_tx(conn).await? {
-        let work_json = json!({
-            "pluginId": cur_plugin,
-            "sourceNovelId": cur_source_id,
-            "novelPath": cur_path,
-            "name": cur_name,
-        });
+        let work_ref = UserStateWorkReferenceDto {
+            plugin_id: cur_plugin.clone(),
+            source_novel_id: cur_source_id.clone(),
+            novel_path: cur_path.clone(),
+            name: cur_name.clone(),
+        };
         let category_ids: Vec<i64> = sqlx::query_scalar(
             "SELECT category_id FROM novel_category WHERE novel_id = ?1",
         )
@@ -1727,10 +1620,7 @@ pub async fn delete_local_novel_records_in_tx(
             record_membership_in_tx(conn, ctx, &[input.id], cat_id, false, false).await?;
         }
 
-        let resume_key = user_state_entity_key(&json!({
-            "kind": "resume",
-            "work": work_json,
-        }))?;
+        let resume_key = user_state_entity_key(&UserStateEntityDto::Resume { work: work_ref })?;
         let has_resume_state = if cur_last_read_at.is_some() {
             true
         } else {
@@ -1775,11 +1665,10 @@ pub async fn delete_local_novel_records_in_tx(
             let mut reading_resets = Vec::new();
             for row in &chapters {
                 if row.progress > 0.0 || row.read_at.is_some() {
-                    let key = user_state_entity_key(&json!({
-                        "kind": "reading",
-                        "work": chapter_work_json(row),
-                        "chapter": chapter_reference_json(row),
-                    }))?;
+                    let key = user_state_entity_key(&UserStateEntityDto::Reading {
+                        work: chapter_work_dto(row),
+                        chapter: chapter_reference_dto(row),
+                    })?;
                     if !private_keys.contains(&key) {
                         let mut reset = row.clone();
                         reset.progress = 0.0;
@@ -1908,24 +1797,961 @@ pub async fn db_content_sync_cache_server_chapters(
     .await
 }
 
-#[tauri::command]
-pub async fn db_content_sync_read_cache(
-    db: State<'_, AppDatabase>,
-    key: String,
-    read_mode: Option<ReadMode>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UploadConflictPolicyDto {
+    #[serde(rename = "prefer-complete")]
+    PreferComplete,
+    #[serde(rename = "keep-server")]
+    KeepServer,
+    #[serde(rename = "replace-server")]
+    ReplaceServer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentCatalogCacheDto {
+    pub cursor: i64,
+    #[serde(default)]
+    pub tombstones: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub uploaded: BTreeMap<String, String>,
+    #[serde(default)]
+    pub downloads: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub excluded: Vec<String>,
+    #[serde(default)]
+    pub pending_uploads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_cursor: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_conflict_policy: Option<UploadConflictPolicyDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub includes_incomplete_chapters: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_discovery_version: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkSyncCacheDto {
+    pub cursor: i64,
+    pub fingerprints: BTreeMap<String, String>,
+    pub file_versions: BTreeMap<String, String>,
+    pub deleted: BTreeMap<String, bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkOverrideSyncCacheDto {
+    pub cursor: i64,
+    pub synced: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum StoredWorkDeletionExclusionsDto {
+    LegacyList(Vec<String>),
+    Map(BTreeMap<String, Option<i64>>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerNovelSourceDto {
+    pub server_url: String,
+    pub work_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerChapterDownloadProofDto {
+    pub chapter_id: i64,
+    pub novel_id: i64,
+    pub plugin_id: String,
+    pub source_novel_id: Option<String>,
+    pub novel_path: String,
+    pub chapter_path: String,
+    pub chapter_number: Option<String>,
+    pub position: i64,
+    pub server_url: String,
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NovelMigrationChapterDecisionKindDto {
+    #[serde(rename = "copy-source")]
+    CopySource,
+    #[serde(rename = "keep-target")]
+    KeepTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NovelMigrationTargetChapterInfoDto {
+    pub name: String,
+    pub position: i64,
+    pub page: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NovelMigrationChapterDto {
+    pub source_chapter_path: String,
+    pub source_chapter_number: Option<String>,
+    pub target_chapter_path: Option<String>,
+    pub target_chapter_number: Option<String>,
+    pub decision: Option<NovelMigrationChapterDecisionKindDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discard_source_content: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_source_discard: Option<ExplicitSourceContentDiscardDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_target_upload: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_target_inventory: Option<ChapterPayloadInventoryDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_chapter: Option<NovelMigrationTargetChapterInfoDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NovelMigrationChapterDecisionDto {
+    pub source_chapter_path: String,
+    pub source_chapter_number: Option<String>,
+    pub target_chapter_path: Option<String>,
+    pub target_chapter_number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discard_source_content: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalizeWorkMigrationChapterRefDto {
+    pub id: String,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalizeWorkMigrationSourceDto {
+    pub revision: String,
+    pub chapters: Vec<FinalizeWorkMigrationChapterRefDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision")]
+pub enum FinalizeWorkMigrationMappingDto {
+    #[serde(rename = "copy-source", rename_all = "camelCase")]
+    CopySource {
+        source_chapter_id: String,
+        target_chapter_id: String,
+        target_revision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_target_inventory: Option<ChapterPayloadInventoryDto>,
+    },
+    #[serde(rename = "keep-target", rename_all = "camelCase")]
+    KeepTarget {
+        source_chapter_id: String,
+        target_chapter_id: String,
+        target_revision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_target_inventory: Option<ChapterPayloadInventoryDto>,
+    },
+    #[serde(rename = "delete-source", rename_all = "camelCase")]
+    DeleteSource {
+        source_chapter_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explicit_source_discard: Option<ExplicitSourceContentDiscardDto>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalizeWorkMigrationRequestDto {
+    pub operation_id: String,
+    pub source: FinalizeWorkMigrationSourceDto,
+    pub target: FinalizeWorkMigrationChapterRefDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_decisions: Option<Vec<NovelMigrationChapterDecisionDto>>,
+    pub mappings: Vec<FinalizeWorkMigrationMappingDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CopyWorkMigrationDecisionDto {
+    #[serde(rename = "copy-source")]
+    CopySource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyWorkMigrationSourceDto {
+    pub revision: String,
+    pub chapter: FinalizeWorkMigrationChapterRefDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyWorkMigrationTargetChapterDto {
+    pub chapter_path: String,
+    pub chapter_number: Option<String>,
+    pub name: String,
+    pub position: i64,
+    pub page: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyWorkMigrationTargetDto {
+    pub id: String,
+    pub revision: String,
+    pub chapter: CopyWorkMigrationTargetChapterDto,
+    pub expected_chapter: Option<FinalizeWorkMigrationChapterRefDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyWorkMigrationChapterRequestDto {
+    pub decision: CopyWorkMigrationDecisionDto,
+    pub source: CopyWorkMigrationSourceDto,
+    pub target: CopyWorkMigrationTargetDto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PendingNovelMigrationStatusDto {
+    Pending,
+    Failed,
+    Blocked,
+    Completed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingNovelMigrationDto {
+    pub version: i64,
+    pub operation_id: String,
+    pub server_url: String,
+    pub source: MigrationWorkIdentityDto,
+    pub target: MigrationWorkIdentityDto,
+    pub target_local_novel_id: i64,
+    pub chapters: Vec<NovelMigrationChapterDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_snapshot: Option<WorkMigrationSnapshotDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_metadata: Option<NovelMigrationTargetMetadataDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_cover_deletion_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_copy_request: Option<CopyWorkMigrationChapterRequestDto>,
+    pub status: PendingNovelMigrationStatusDto,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub attempts: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<FinalizeWorkMigrationRequestDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompletedNovelMigrationRequestDto {
+    pub legacy_operation_id: String,
+    pub legacy_request: FinalizeWorkMigrationRequestDto,
+    pub current: FinalizeWorkMigrationRequestDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompletedNovelMigrationReconciliationDto {
+    pub version: i64,
+    pub completed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<CompletedNovelMigrationRequestDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingCoverRepairCacheDto {
+    pub checked: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterNumberMappingDto {
+    pub chapter_path: String,
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerChapterRenumberRequestDto {
+    pub operation_id: String,
+    pub expected_work_revision: String,
+    pub mappings: Vec<ChapterNumberMappingDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerChapterRenumberStatusDto {
+    Pending,
+    Completed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerChapterRenumberJobDto {
+    pub version: i64,
+    pub operation_id: String,
+    pub server_url: String,
+    pub identity: MigrationWorkIdentityDto,
+    pub mappings: Vec<ChapterNumberMappingDto>,
+    pub status: ServerChapterRenumberStatusDto,
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<ServerChapterRenumberRequestDto>,
+}
+
+fn valid_migration_work_identity(identity: &MigrationWorkIdentityDto) -> bool {
+    !identity.plugin_id.trim().is_empty()
+        && !identity.novel_id.trim().is_empty()
+        && !identity.novel_path.trim().is_empty()
+}
+
+fn is_canonical_nonneg_chapter_number(value: &str) -> bool {
+    if value.is_empty() || value.len() > 20 {
+        return false;
+    }
+    let mut parts = value.split('.');
+    let Some(int_part) = parts.next() else {
+        return false;
+    };
+    if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if let Some(frac_part) = parts.next() {
+        if frac_part.is_empty() || !frac_part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    if parts.next().is_some() {
+        return false;
+    }
+    let Ok(parsed) = value.parse::<f64>() else {
+        return false;
+    };
+    parsed.is_finite() && format!("{parsed}") == value
+}
+
+fn validate_pending_novel_migration(job: &PendingNovelMigrationDto) -> Result<String, String> {
+    let invalid = || {
+        "Stored novel migration is invalid. The source work remains protected.".to_string()
+    };
+    if job.version != 1
+        || job.operation_id.is_empty()
+        || !valid_migration_work_identity(&job.source)
+        || !valid_migration_work_identity(&job.target)
+    {
+        return Err(invalid());
+    }
+    let normalized_server =
+        normalize_content_server_url_strict(&job.server_url, true).map_err(|_| invalid())?;
+    for chapter in &job.chapters {
+        if let Some(discard) = chapter.discard_source_content {
+            if !discard
+                || chapter.decision.is_some()
+                || chapter
+                    .target_chapter_path
+                    .as_deref()
+                    .is_none_or(str::is_empty)
+                || chapter.expected_target_inventory.is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        if let Some(ref explicit) = chapter.explicit_source_discard {
+            if !explicit.approved_by_user
+                || !is_valid_chapter_payload_inventory(&explicit.expected_source_inventory)
+                || explicit.expected_source_inventory.body.is_none()
+            {
+                return Err(invalid());
+            }
+        }
+        if let Some(requires_upload) = chapter.requires_target_upload {
+            if !requires_upload
+                || chapter.decision != Some(NovelMigrationChapterDecisionKindDto::CopySource)
+                || chapter
+                    .target_chapter_path
+                    .as_deref()
+                    .is_none_or(str::is_empty)
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    if let Some(ref rev) = job.target_cover_deletion_revision {
+        if rev.is_empty() {
+            return Err(invalid());
+        }
+    }
+    Ok(normalized_server)
+}
+
+fn validate_server_chapter_renumber_job(job: &ServerChapterRenumberJobDto) -> Result<(), String> {
+    if job.version != 1
+        || !is_uuid_str(&job.operation_id)
+        || normalize_content_server_url_strict(&job.server_url, true).is_err()
+        || !valid_migration_work_identity(&job.identity)
+        || job.mappings.is_empty()
+    {
+        return Err(
+            "Stored server chapter number reconciliation is invalid. Synchronization was held."
+                .to_string(),
+        );
+    }
+    let mut old_numbers = HashSet::with_capacity(job.mappings.len());
+    let mut new_numbers = HashSet::with_capacity(job.mappings.len());
+    let mut paths = HashSet::with_capacity(job.mappings.len());
+    for mapping in &job.mappings {
+        if mapping.chapter_path.is_empty()
+            || !is_canonical_nonneg_chapter_number(&mapping.from)
+            || !is_canonical_nonneg_chapter_number(&mapping.to)
+            || mapping.from == mapping.to
+            || !old_numbers.insert(mapping.from.as_str())
+            || !new_numbers.insert(mapping.to.as_str())
+            || !paths.insert(mapping.chapter_path.as_str())
+        {
+            return Err(
+                "Stored server chapter number mapping is invalid. Synchronization was held."
+                    .to_string(),
+            );
+        }
+    }
+    if old_numbers.iter().any(|num| new_numbers.contains(num)) {
+        return Err("Stored server chapter number mapping overlaps.".to_string());
+    }
+    if let Some(ref req) = job.request {
+        if req.operation_id != job.operation_id
+            || req.expected_work_revision.is_empty()
+            || req.mappings != job.mappings
+        {
+            return Err(
+                "Stored server chapter number request does not match its mapping.".to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn completed_migration_cache_key(server_url: &str, operation_id: &str) -> Result<String, String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    let encoded = serde_json::to_string(&(normalized, operation_id))
+        .map_err(|err| format!("db content sync: encode completed migration key: {err}"))?;
+    Ok(format!("{COMPLETED_NOVEL_MIGRATION_PREFIX}{encoded}"))
+}
+
+async fn read_cache_payload_in_conn(
+    conn: &mut SqliteConnection,
+    cache_key: &str,
 ) -> Result<Option<String>, String> {
     sqlx::query_scalar("SELECT payload FROM content_sync_cache WHERE cache_key = ?1")
-        .bind(key)
-        .fetch_optional(db.pool_for(read_mode.unwrap_or_default()))
+        .bind(cache_key)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(|err| format!("db content sync: read cache: {err}"))
 }
 
+async fn write_cache_payload_in_tx(
+    conn: &mut SqliteConnection,
+    cache_key: &str,
+    payload: &str,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO content_sync_cache(cache_key, payload) VALUES (?1, ?2) \
+         ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload",
+    )
+    .bind(cache_key)
+    .bind(payload)
+    .execute(&mut *conn)
+    .await
+    .map_err(|err| format!("db content sync: write cache: {err}"))?;
+    Ok(())
+}
+
+async fn read_catalog_cache_in_conn(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+) -> Result<Option<ContentCatalogCacheDto>, String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    let key = format!("{CATALOG_CACHE_PREFIX}{normalized}");
+    let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
+        return Ok(None);
+    };
+    let parsed: ContentCatalogCacheDto = serde_json::from_str(&raw)
+        .map_err(|err| format!("db content sync: invalid stored catalog cache: {err}"))?;
+    Ok(Some(parsed))
+}
+
+async fn write_catalog_cache_in_tx(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+    cache: &ContentCatalogCacheDto,
+) -> Result<(), String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    let key = format!("{CATALOG_CACHE_PREFIX}{normalized}");
+    let payload = serde_json::to_string(cache)
+        .map_err(|err| format!("db content sync: encode catalog cache: {err}"))?;
+    write_cache_payload_in_tx(conn, &key, &payload).await
+}
+
+async fn read_work_cache_in_conn(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+) -> Result<Option<WorkSyncCacheDto>, String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    let key = format!("{WORK_SYNC_CACHE_KEY_PREFIX}{normalized}");
+    let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
+        return Ok(None);
+    };
+    let parsed: WorkSyncCacheDto = serde_json::from_str(&raw)
+        .map_err(|err| format!("db content sync: invalid stored work cache: {err}"))?;
+    Ok(Some(parsed))
+}
+
+async fn write_work_cache_in_tx(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+    cache: &WorkSyncCacheDto,
+) -> Result<(), String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    let key = format!("{WORK_SYNC_CACHE_KEY_PREFIX}{normalized}");
+    let payload = serde_json::to_string(cache)
+        .map_err(|err| format!("db content sync: encode work cache: {err}"))?;
+    write_cache_payload_in_tx(conn, &key, &payload).await
+}
+
+async fn read_override_cache_in_conn(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+) -> Result<Option<WorkOverrideSyncCacheDto>, String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    let key = format!("{WORK_OVERRIDE_CACHE_PREFIX}{normalized}");
+    let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
+        return Ok(None);
+    };
+    let parsed: WorkOverrideSyncCacheDto = serde_json::from_str(&raw)
+        .map_err(|err| format!("db content sync: invalid stored override cache: {err}"))?;
+    Ok(Some(parsed))
+}
+
+async fn write_override_cache_in_tx(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+    cache: &WorkOverrideSyncCacheDto,
+) -> Result<(), String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    let key = format!("{WORK_OVERRIDE_CACHE_PREFIX}{normalized}");
+    let payload = serde_json::to_string(cache)
+        .map_err(|err| format!("db content sync: encode override cache: {err}"))?;
+    write_cache_payload_in_tx(conn, &key, &payload).await
+}
+
+async fn read_work_deletion_exclusions_in_conn(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+) -> Result<Option<BTreeMap<String, Option<i64>>>, String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    let key = format!("{WORK_DELETION_EXCLUSIONS_PREFIX}{normalized}");
+    let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
+        return Ok(None);
+    };
+    let parsed: StoredWorkDeletionExclusionsDto = serde_json::from_str(&raw)
+        .map_err(|err| format!("db content sync: invalid stored work deletion exclusions: {err}"))?;
+    let mut map = BTreeMap::new();
+    match parsed {
+        StoredWorkDeletionExclusionsDto::LegacyList(items) => {
+            for item in items {
+                if !item.is_empty() {
+                    map.insert(item, None);
+                }
+            }
+        }
+        StoredWorkDeletionExclusionsDto::Map(entries) => {
+            for (dir, seq) in entries {
+                if !dir.is_empty() {
+                    map.insert(dir, seq);
+                }
+            }
+        }
+    }
+    Ok(Some(map))
+}
+
+async fn write_work_deletion_exclusions_in_tx(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+    exclusions: &BTreeMap<String, Option<i64>>,
+) -> Result<(), String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    if exclusions.keys().any(|k| k.is_empty()) {
+        return Err("db content sync: work deletion exclusion key must not be empty".to_string());
+    }
+    let key = format!("{WORK_DELETION_EXCLUSIONS_PREFIX}{normalized}");
+    let payload = serde_json::to_string(exclusions)
+        .map_err(|err| format!("db content sync: encode work deletion exclusions: {err}"))?;
+    write_cache_payload_in_tx(conn, &key, &payload).await
+}
+
+async fn read_chapter_deletion_exclusions_in_conn(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+) -> Result<Option<Vec<String>>, String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    let key = format!("{CHAPTER_DELETION_EXCLUSIONS_PREFIX}{normalized}");
+    let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
+        return Ok(None);
+    };
+    let parsed: Vec<String> = serde_json::from_str(&raw).map_err(|err| {
+        format!("db content sync: invalid stored chapter deletion exclusions: {err}")
+    })?;
+    Ok(Some(parsed))
+}
+
+async fn write_chapter_deletion_exclusions_in_tx(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+    exclusions: &[String],
+) -> Result<(), String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    let key = format!("{CHAPTER_DELETION_EXCLUSIONS_PREFIX}{normalized}");
+    let payload = serde_json::to_string(exclusions)
+        .map_err(|err| format!("db content sync: encode chapter deletion exclusions: {err}"))?;
+    write_cache_payload_in_tx(conn, &key, &payload).await
+}
+
+async fn read_novel_source_in_conn(
+    conn: &mut SqliteConnection,
+    novel_id: i64,
+) -> Result<Option<ServerNovelSourceDto>, String> {
+    let key = format!("{SERVER_NOVEL_SOURCE_PREFIX}{novel_id}");
+    let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
+        return Ok(None);
+    };
+    let mut parsed: ServerNovelSourceDto = serde_json::from_str(&raw)
+        .map_err(|_| "Stored content server novel source is invalid.".to_string())?;
+    if parsed.work_id.trim().is_empty() {
+        return Err("Stored content server novel source is invalid.".to_string());
+    }
+    parsed.server_url = normalize_content_server_url_strict(&parsed.server_url, true)
+        .map_err(|_| "Stored content server novel source is invalid.".to_string())?;
+    Ok(Some(parsed))
+}
+
+async fn write_novel_source_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: i64,
+    source: &ServerNovelSourceDto,
+) -> Result<(), String> {
+    if source.work_id.trim().is_empty() {
+        return Err("Content server work ID is required.".to_string());
+    }
+    let normalized_source = ServerNovelSourceDto {
+        server_url: normalize_content_server_url_strict(&source.server_url, true)?,
+        work_id: source.work_id.clone(),
+    };
+    let key = format!("{SERVER_NOVEL_SOURCE_PREFIX}{novel_id}");
+    let payload = serde_json::to_string(&normalized_source)
+        .map_err(|err| format!("db content sync: encode novel source: {err}"))?;
+    write_cache_payload_in_tx(conn, &key, &payload).await
+}
+
+async fn remember_download_proof_in_tx(
+    conn: &mut SqliteConnection,
+    proof: &ServerChapterDownloadProofDto,
+) -> Result<(), String> {
+    let key = format!("{SERVER_CHAPTER_SOURCE_PREFIX}{}", proof.chapter_id);
+    let payload = serde_json::to_string(proof)
+        .map_err(|err| format!("db content sync: encode download proof: {err}"))?;
+    write_cache_payload_in_tx(conn, &key, &payload).await
+}
+
+async fn list_novel_migrations_in_conn(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+    include_completed: bool,
+) -> Result<Vec<PendingNovelMigrationDto>, String> {
+    if server_url.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    let payloads: Vec<String> = sqlx::query_scalar(
+        "SELECT payload FROM content_sync_cache \
+         WHERE cache_key LIKE ?1 ORDER BY cache_key",
+    )
+    .bind(format!("{NOVEL_MIGRATION_CACHE_PREFIX}%"))
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|err| format!("db content sync: list novel migrations: {err}"))?;
+
+    let mut out = Vec::new();
+    for raw in payloads {
+        let job: PendingNovelMigrationDto = serde_json::from_str(&raw).map_err(|_| {
+            "Stored novel migration is invalid. The source work remains protected.".to_string()
+        })?;
+        let job_server = validate_pending_novel_migration(&job)?;
+        if job_server == normalized
+            && (include_completed || job.status != PendingNovelMigrationStatusDto::Completed)
+        {
+            out.push(job);
+        }
+    }
+    Ok(out)
+}
+
+async fn save_novel_migration_in_tx(
+    conn: &mut SqliteConnection,
+    mut job: PendingNovelMigrationDto,
+) -> Result<(), String> {
+    let normalized = validate_pending_novel_migration(&job)?;
+    job.server_url = normalized;
+    let key = format!("{NOVEL_MIGRATION_CACHE_PREFIX}{}", job.operation_id);
+    let payload = serde_json::to_string(&job)
+        .map_err(|err| format!("db content sync: encode novel migration: {err}"))?;
+    write_cache_payload_in_tx(conn, &key, &payload).await
+}
+
+async fn read_completed_migration_reconciliation_in_conn(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+    operation_id: &str,
+) -> Result<Option<CompletedNovelMigrationReconciliationDto>, String> {
+    let key = completed_migration_cache_key(server_url, operation_id)?;
+    let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
+        return Ok(None);
+    };
+    let parsed: CompletedNovelMigrationReconciliationDto = serde_json::from_str(&raw)
+        .map_err(|_| "The retained work migration reconciliation is invalid.".to_string())?;
+    if parsed.version != 1
+        || parsed
+            .request
+            .as_ref()
+            .is_some_and(|req| req.legacy_operation_id != operation_id)
+    {
+        return Err("The retained work migration reconciliation is invalid.".to_string());
+    }
+    Ok(Some(parsed))
+}
+
+async fn write_completed_migration_reconciliation_in_tx(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+    operation_id: &str,
+    record: &CompletedNovelMigrationReconciliationDto,
+) -> Result<(), String> {
+    if record.version != 1
+        || record
+            .request
+            .as_ref()
+            .is_some_and(|req| req.legacy_operation_id != operation_id)
+    {
+        return Err("The retained work migration reconciliation is invalid.".to_string());
+    }
+    let key = completed_migration_cache_key(server_url, operation_id)?;
+    let payload = serde_json::to_string(record).map_err(|err| {
+        format!("db content sync: encode completed migration reconciliation: {err}")
+    })?;
+    write_cache_payload_in_tx(conn, &key, &payload).await
+}
+
+async fn read_incoming_cover_repair_cache_in_conn(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+) -> Result<Option<IncomingCoverRepairCacheDto>, String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    let key = format!("{INCOMING_COVER_REPAIR_PREFIX}{normalized}");
+    let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
+        return Ok(None);
+    };
+    match serde_json::from_str::<IncomingCoverRepairCacheDto>(&raw) {
+        Ok(mut parsed) => {
+            parsed.checked.retain(|item| !item.is_empty());
+            Ok(Some(parsed))
+        }
+        Err(_) => Ok(Some(IncomingCoverRepairCacheDto {
+            checked: Vec::new(),
+        })),
+    }
+}
+
+async fn write_incoming_cover_repair_cache_in_tx(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+    cache: &IncomingCoverRepairCacheDto,
+) -> Result<(), String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    let key = format!("{INCOMING_COVER_REPAIR_PREFIX}{normalized}");
+    let payload = serde_json::to_string(cache)
+        .map_err(|err| format!("db content sync: encode incoming cover repair cache: {err}"))?;
+    write_cache_payload_in_tx(conn, &key, &payload).await
+}
+
+async fn list_pending_renumber_reconciliations_in_conn(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<ServerChapterRenumberJobDto>, String> {
+    let payloads: Vec<String> = sqlx::query_scalar(
+        "SELECT payload FROM content_sync_cache \
+         WHERE cache_key LIKE ?1 AND json_extract(payload, '$.status') = 'pending' \
+         ORDER BY json_extract(payload, '$.createdAt'), cache_key",
+    )
+    .bind(format!("{SERVER_CHAPTER_RENUMBER_PREFIX}%"))
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|err| format!("db content sync: list pending renumber reconciliations: {err}"))?;
+
+    let mut out = Vec::with_capacity(payloads.len());
+    for raw in payloads {
+        let job: ServerChapterRenumberJobDto = serde_json::from_str(&raw).map_err(|_| {
+            "Stored server chapter number reconciliation is invalid. Synchronization was held."
+                .to_string()
+        })?;
+        validate_server_chapter_renumber_job(&job)?;
+        out.push(job);
+    }
+    Ok(out)
+}
+
+async fn save_renumber_reconciliation_in_tx(
+    conn: &mut SqliteConnection,
+    job: &ServerChapterRenumberJobDto,
+) -> Result<(), String> {
+    validate_server_chapter_renumber_job(job)?;
+    let key = format!("{SERVER_CHAPTER_RENUMBER_PREFIX}{}", job.operation_id);
+    let payload = serde_json::to_string(job)
+        .map_err(|err| format!("db content sync: encode renumber reconciliation: {err}"))?;
+    write_cache_payload_in_tx(conn, &key, &payload).await
+}
+
 #[tauri::command]
-pub async fn db_content_sync_write_cache(
+pub async fn db_content_sync_read_catalog_cache(
     db: State<'_, AppDatabase>,
-    key: String,
-    payload: String,
+    server_url: String,
+    read_mode: Option<ReadMode>,
+) -> Result<Option<ContentCatalogCacheDto>, String> {
+    let mut conn = db
+        .pool_for(read_mode.unwrap_or_default())
+        .acquire()
+        .await
+        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
+    read_catalog_cache_in_conn(&mut conn, &server_url).await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_write_catalog_cache(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    cache: ContentCatalogCacheDto,
+) -> Result<DbMutationEnvelope<()>, String> {
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..TxOptions::default()
+        },
+        move |conn, _ctx| {
+            Box::pin(async move { write_catalog_cache_in_tx(conn, &server_url, &cache).await })
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_read_work_cache(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    read_mode: Option<ReadMode>,
+) -> Result<Option<WorkSyncCacheDto>, String> {
+    let mut conn = db
+        .pool_for(read_mode.unwrap_or_default())
+        .acquire()
+        .await
+        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
+    read_work_cache_in_conn(&mut conn, &server_url).await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_write_work_cache(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    cache: WorkSyncCacheDto,
+) -> Result<DbMutationEnvelope<()>, String> {
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..TxOptions::default()
+        },
+        move |conn, _ctx| {
+            Box::pin(async move { write_work_cache_in_tx(conn, &server_url, &cache).await })
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_read_override_cache(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    read_mode: Option<ReadMode>,
+) -> Result<Option<WorkOverrideSyncCacheDto>, String> {
+    let mut conn = db
+        .pool_for(read_mode.unwrap_or_default())
+        .acquire()
+        .await
+        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
+    read_override_cache_in_conn(&mut conn, &server_url).await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_write_override_cache(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    cache: WorkOverrideSyncCacheDto,
+) -> Result<DbMutationEnvelope<()>, String> {
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..TxOptions::default()
+        },
+        move |conn, _ctx| {
+            Box::pin(async move { write_override_cache_in_tx(conn, &server_url, &cache).await })
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_read_work_deletion_exclusions(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    read_mode: Option<ReadMode>,
+) -> Result<Option<BTreeMap<String, Option<i64>>>, String> {
+    let mut conn = db
+        .pool_for(read_mode.unwrap_or_default())
+        .acquire()
+        .await
+        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
+    read_work_deletion_exclusions_in_conn(&mut conn, &server_url).await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_write_work_deletion_exclusions(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    exclusions: BTreeMap<String, Option<i64>>,
 ) -> Result<DbMutationEnvelope<()>, String> {
     with_write_tx(
         db.writer(),
@@ -1936,18 +2762,96 @@ pub async fn db_content_sync_write_cache(
         },
         move |conn, _ctx| {
             Box::pin(async move {
-                sqlx::query(
-                    "INSERT INTO content_sync_cache(cache_key, payload) VALUES (?1, ?2) \
-                     ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload",
-                )
-                .bind(key)
-                .bind(payload)
-                .execute(&mut *conn)
-                .await
-                .map_err(|err| format!("db content sync: write cache: {err}"))?;
-                Ok(())
+                write_work_deletion_exclusions_in_tx(conn, &server_url, &exclusions).await
             })
         },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_read_chapter_deletion_exclusions(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    read_mode: Option<ReadMode>,
+) -> Result<Option<Vec<String>>, String> {
+    let mut conn = db
+        .pool_for(read_mode.unwrap_or_default())
+        .acquire()
+        .await
+        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
+    read_chapter_deletion_exclusions_in_conn(&mut conn, &server_url).await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_write_chapter_deletion_exclusions(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    exclusions: Vec<String>,
+) -> Result<DbMutationEnvelope<()>, String> {
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..TxOptions::default()
+        },
+        move |conn, _ctx| {
+            Box::pin(async move {
+                write_chapter_deletion_exclusions_in_tx(conn, &server_url, &exclusions).await
+            })
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_read_novel_source(
+    db: State<'_, AppDatabase>,
+    novel_id: i64,
+    read_mode: Option<ReadMode>,
+) -> Result<Option<ServerNovelSourceDto>, String> {
+    let mut conn = db
+        .pool_for(read_mode.unwrap_or_default())
+        .acquire()
+        .await
+        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
+    read_novel_source_in_conn(&mut conn, novel_id).await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_write_novel_source(
+    db: State<'_, AppDatabase>,
+    novel_id: i64,
+    source: ServerNovelSourceDto,
+) -> Result<DbMutationEnvelope<()>, String> {
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..TxOptions::default()
+        },
+        move |conn, _ctx| {
+            Box::pin(async move { write_novel_source_in_tx(conn, novel_id, &source).await })
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_remember_download_proof(
+    db: State<'_, AppDatabase>,
+    proof: ServerChapterDownloadProofDto,
+) -> Result<DbMutationEnvelope<()>, String> {
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..TxOptions::default()
+        },
+        move |conn, _ctx| Box::pin(async move { remember_download_proof_in_tx(conn, &proof).await }),
     )
     .await
 }
@@ -1967,7 +2871,7 @@ pub async fn db_content_sync_clear_download_proof(
         move |conn, _ctx| {
             Box::pin(async move {
                 sqlx::query("DELETE FROM content_sync_cache WHERE cache_key = ?1")
-                    .bind(format!("norea-content-chapter-source:{chapter_id}"))
+                    .bind(format!("{SERVER_CHAPTER_SOURCE_PREFIX}{chapter_id}"))
                     .execute(&mut *conn)
                     .await
                     .map_err(|err| format!("db content sync: clear download proof: {err}"))?;
@@ -1979,69 +2883,147 @@ pub async fn db_content_sync_clear_download_proof(
 }
 
 #[tauri::command]
-pub async fn db_content_sync_list_cache_entries(
+pub async fn db_content_sync_list_novel_migrations(
     db: State<'_, AppDatabase>,
-    prefix: String,
-    exact_substr: Option<bool>,
+    server_url: String,
+    include_completed: Option<bool>,
     read_mode: Option<ReadMode>,
-) -> Result<Vec<ContentSyncCacheEntryDto>, String> {
-    let pool = db.pool_for(read_mode.unwrap_or_default());
-    let rows = if exact_substr.unwrap_or(true) {
-        match prefix_upper_bound(&prefix) {
-            Some(upper) => {
-                sqlx::query(
-                    "SELECT cache_key, payload FROM content_sync_cache \
-                     WHERE cache_key >= ?1 AND cache_key < ?2 ORDER BY cache_key",
-                )
-                .bind(&prefix)
-                .bind(&upper)
-                .fetch_all(pool)
-                .await
-            }
-            None => {
-                sqlx::query(
-                    "SELECT cache_key, payload FROM content_sync_cache \
-                     WHERE cache_key >= ?1 ORDER BY cache_key",
-                )
-                .bind(&prefix)
-                .fetch_all(pool)
-                .await
-            }
-        }
-    } else {
-        sqlx::query(
-            "SELECT cache_key, payload FROM content_sync_cache \
-             WHERE cache_key LIKE ?1 ORDER BY cache_key",
-        )
-        .bind(format!("{prefix}%"))
-        .fetch_all(pool)
+) -> Result<Vec<PendingNovelMigrationDto>, String> {
+    let mut conn = db
+        .pool_for(read_mode.unwrap_or_default())
+        .acquire()
         .await
-    }
-    .map_err(|err| format!("db content sync: list cache entries: {err}"))?;
+        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
+    list_novel_migrations_in_conn(&mut conn, &server_url, include_completed.unwrap_or(false)).await
+}
 
-    Ok(rows
-        .into_iter()
-        .map(|row| ContentSyncCacheEntryDto {
-            cache_key: row.get("cache_key"),
-            payload: row.get("payload"),
-        })
-        .collect())
+#[tauri::command]
+pub async fn db_content_sync_save_novel_migration(
+    db: State<'_, AppDatabase>,
+    job: PendingNovelMigrationDto,
+) -> Result<DbMutationEnvelope<()>, String> {
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..TxOptions::default()
+        },
+        move |conn, _ctx| Box::pin(async move { save_novel_migration_in_tx(conn, job).await }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_read_completed_migration_reconciliation(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    operation_id: String,
+    read_mode: Option<ReadMode>,
+) -> Result<Option<CompletedNovelMigrationReconciliationDto>, String> {
+    let mut conn = db
+        .pool_for(read_mode.unwrap_or_default())
+        .acquire()
+        .await
+        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
+    read_completed_migration_reconciliation_in_conn(&mut conn, &server_url, &operation_id).await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_write_completed_migration_reconciliation(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    operation_id: String,
+    record: CompletedNovelMigrationReconciliationDto,
+) -> Result<DbMutationEnvelope<()>, String> {
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..TxOptions::default()
+        },
+        move |conn, _ctx| {
+            Box::pin(async move {
+                write_completed_migration_reconciliation_in_tx(
+                    conn,
+                    &server_url,
+                    &operation_id,
+                    &record,
+                )
+                .await
+            })
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_read_incoming_cover_repair_cache(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    read_mode: Option<ReadMode>,
+) -> Result<Option<IncomingCoverRepairCacheDto>, String> {
+    let mut conn = db
+        .pool_for(read_mode.unwrap_or_default())
+        .acquire()
+        .await
+        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
+    read_incoming_cover_repair_cache_in_conn(&mut conn, &server_url).await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_write_incoming_cover_repair_cache(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    cache: IncomingCoverRepairCacheDto,
+) -> Result<DbMutationEnvelope<()>, String> {
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..TxOptions::default()
+        },
+        move |conn, _ctx| {
+            Box::pin(async move {
+                write_incoming_cover_repair_cache_in_tx(conn, &server_url, &cache).await
+            })
+        },
+    )
+    .await
 }
 
 #[tauri::command]
 pub async fn db_content_sync_list_pending_renumber_reconciliations(
     db: State<'_, AppDatabase>,
     read_mode: Option<ReadMode>,
-) -> Result<Vec<String>, String> {
-    sqlx::query_scalar(
-        "SELECT payload FROM content_sync_cache \
-         WHERE cache_key LIKE ?1 AND json_extract(payload, '$.status') = 'pending' \
-         ORDER BY json_extract(payload, '$.createdAt'), cache_key",
+) -> Result<Vec<ServerChapterRenumberJobDto>, String> {
+    let mut conn = db
+        .pool_for(read_mode.unwrap_or_default())
+        .acquire()
+        .await
+        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
+    list_pending_renumber_reconciliations_in_conn(&mut conn).await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_save_renumber_reconciliation(
+    db: State<'_, AppDatabase>,
+    job: ServerChapterRenumberJobDto,
+) -> Result<DbMutationEnvelope<()>, String> {
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..TxOptions::default()
+        },
+        move |conn, _ctx| {
+            Box::pin(async move { save_renumber_reconciliation_in_tx(conn, &job).await })
+        },
     )
-    .bind(format!("{SERVER_CHAPTER_RENUMBER_PREFIX}%"))
-    .fetch_all(db.pool_for(read_mode.unwrap_or_default()))
     .await
-    .map_err(|err| format!("db content sync: list pending renumber reconciliations: {err}"))
 }
 
 #[tauri::command]
@@ -2366,8 +3348,7 @@ pub async fn db_content_sync_read_incoming_migrations(
 #[tauri::command]
 pub async fn db_content_sync_save_incoming_migration(
     db: State<'_, AppDatabase>,
-    record_json: Option<String>,
-    record: Option<JsonValue>,
+    record: IncomingMigrationRecordDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
     with_write_tx(
         db.writer(),
@@ -2377,22 +3358,7 @@ pub async fn db_content_sync_save_incoming_migration(
             ..TxOptions::default()
         },
         move |conn, _ctx| {
-            Box::pin(async move {
-                let parsed = match (record_json, record) {
-                    (Some(raw), _) => serde_json::from_str::<JsonValue>(&raw).map_err(|_| {
-                        "Incoming work migration is invalid: expected an object. Synchronization was held."
-                            .to_string()
-                    })?,
-                    (None, Some(val)) => val,
-                    (None, None) => {
-                        return Err(
-                            "Incoming work migration is invalid: expected an object. Synchronization was held."
-                                .to_string(),
-                        );
-                    }
-                };
-                save_incoming_migration_owned_in_tx(conn, parsed).await
-            })
+            Box::pin(async move { save_incoming_migration_owned_in_tx(conn, record).await })
         },
     )
     .await
@@ -2438,8 +3404,7 @@ pub async fn db_content_sync_save_incoming_migration_cursor(
 pub async fn db_content_sync_remember_incoming_migration_page(
     db: State<'_, AppDatabase>,
     server_url: String,
-    items_json: Option<Vec<String>>,
-    items: Option<Vec<JsonValue>>,
+    items: Vec<WorkMigrationLineageDto>,
     cursor: i64,
 ) -> Result<DbMutationEnvelope<()>, String> {
     with_write_tx(
@@ -2451,35 +3416,7 @@ pub async fn db_content_sync_remember_incoming_migration_page(
         },
         move |conn, _ctx| {
             Box::pin(async move {
-                match (items_json.as_deref(), items.as_deref()) {
-                    (Some(raw_items), _) => {
-                        remember_incoming_migration_page_items_in_tx(
-                            conn,
-                            &server_url,
-                            IncomingLineagePageItems::JsonStrings(raw_items),
-                            cursor,
-                        )
-                        .await
-                    }
-                    (None, Some(values)) => {
-                        remember_incoming_migration_page_items_in_tx(
-                            conn,
-                            &server_url,
-                            IncomingLineagePageItems::Values(values),
-                            cursor,
-                        )
-                        .await
-                    }
-                    (None, None) => {
-                        remember_incoming_migration_page_items_in_tx(
-                            conn,
-                            &server_url,
-                            IncomingLineagePageItems::JsonStrings(&[]),
-                            cursor,
-                        )
-                        .await
-                    }
-                }
+                remember_incoming_migration_page_items_in_tx(conn, &server_url, items, cursor).await
             })
         },
     )
@@ -2945,8 +3882,8 @@ mod tests {
         let db = &test.db;
         let mut conn = db.writer().acquire().await.unwrap();
         let server = "https://content.test";
-        let make_lineage = |seq: i64, op: &str, src: (&str, &str), dst: (&str, &str), author: &str| {
-            json!({
+        let make_lineage = |seq: i64, op: &str, src: (&str, &str), dst: (&str, &str), author: &str| -> WorkMigrationLineageDto {
+            serde_json::from_value(json!({
                 "sequence": seq,
                 "operationId": op,
                 "active": true,
@@ -2956,19 +3893,50 @@ mod tests {
                     "id": src.1.repeat(64),
                     "revision": "a".repeat(64),
                     "identity": { "pluginId": src.0, "novelId": "work", "novelPath": "/work" },
-                    "metadata": { "novel": { "name": "Work", "author": author } },
+                    "metadata": {
+                        "schemaVersion": 1,
+                        "identity": { "pluginId": src.0, "novelId": "work", "novelPath": "/work" },
+                        "novel": {
+                            "name": "Work",
+                            "author": author,
+                            "artist": null,
+                            "summary": null,
+                            "status": null,
+                            "genres": null,
+                            "rating": null,
+                            "isLocal": false
+                        },
+                        "cover": null,
+                        "chapters": {}
+                    },
                     "coverSha256": null
                 },
                 "targetWork": {
                     "id": dst.1.repeat(64),
                     "revision": "b".repeat(64),
                     "identity": { "pluginId": dst.0, "novelId": "work", "novelPath": "/work" },
-                    "metadata": { "novel": { "name": "Work", "author": author } },
+                    "metadata": {
+                        "schemaVersion": 1,
+                        "identity": { "pluginId": dst.0, "novelId": "work", "novelPath": "/work" },
+                        "novel": {
+                            "name": "Work",
+                            "author": author,
+                            "artist": null,
+                            "summary": null,
+                            "status": null,
+                            "genres": null,
+                            "rating": null,
+                            "isLocal": false
+                        },
+                        "cover": null,
+                        "chapters": {}
+                    },
                     "coverSha256": null
                 },
                 "mappings": [],
                 "chapterDecisions": []
-            })
+            }))
+            .unwrap()
         };
 
         let op1 = "11111111-2222-3333-4444-000000000001";
@@ -2976,43 +3944,27 @@ mod tests {
         let l1 = make_lineage(1, op1, ("alpha", "1"), ("beta", "2"), "Writer");
         let l2 = make_lineage(2, op2, ("beta", "2"), ("gamma", "3"), "Writer");
 
-        remember_incoming_migration_page_items_in_tx(
-            &mut conn,
-            server,
-            IncomingLineagePageItems::JsonStrings(&[l1.to_string()]),
-            1,
-        )
-        .await
-        .unwrap();
+        remember_incoming_migration_page_items_in_tx(&mut conn, server, vec![l1.clone()], 1)
+            .await
+            .unwrap();
 
         // Mark op1 blocked, then verify op2 arriving reopens op1 to pending via lightweight summaries.
-        let mut blocked = serde_json::from_str::<JsonValue>(
+        let mut blocked = serde_json::from_str::<IncomingMigrationRecordDto>(
             &read_incoming_migrations_in_conn(&mut conn, server, Some(&[op1.to_string()]), true)
                 .await
                 .unwrap()[0]
                 .payload,
         )
         .unwrap();
-        blocked
-            .as_object_mut()
-            .unwrap()
-            .insert("status".to_string(), json!("blocked"));
-        blocked
-            .as_object_mut()
-            .unwrap()
-            .insert("error".to_string(), json!("Temporary block"));
+        blocked.status = IncomingMigrationStatusDto::Blocked;
+        blocked.error = Some("Temporary block".to_string());
         save_incoming_migration_owned_in_tx(&mut conn, blocked)
             .await
             .unwrap();
 
-        remember_incoming_migration_page_items_in_tx(
-            &mut conn,
-            server,
-            IncomingLineagePageItems::JsonStrings(&[l2.to_string()]),
-            2,
-        )
-        .await
-        .unwrap();
+        remember_incoming_migration_page_items_in_tx(&mut conn, server, vec![l2.clone()], 2)
+            .await
+            .unwrap();
 
         let pending_summaries =
             list_incoming_migration_summaries_in_conn(&mut conn, server, false)
@@ -3048,7 +4000,7 @@ mod tests {
         let err = remember_incoming_migration_page_items_in_tx(
             &mut conn,
             server,
-            IncomingLineagePageItems::JsonStrings(&[mutated_l1.to_string()]),
+            vec![mutated_l1],
             3,
         )
         .await
@@ -3303,5 +4255,345 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("stored receipt"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn typed_content_sync_caches_preserve_keys_legacy_formats_and_reject_invalid_payloads() {
+        let test = open_test_db().await;
+        let mut conn = test.db.writer().acquire().await.unwrap();
+        let server = "https://content.test/";
+        let normalized = "https://content.test";
+
+        // 1. Catalog cache round-trip + exact cache_key + invalid payload rejection.
+        let catalog = ContentCatalogCacheDto {
+            cursor: 72,
+            tombstones: BTreeMap::from([("[\"src\",\"/w\",\"/c\"]".to_string(), true)]),
+            uploaded: BTreeMap::from([("local".to_string(), "hash".to_string())]),
+            downloads: BTreeMap::from([("local".to_string(), true)]),
+            excluded: vec!["excluded".to_string()],
+            pending_uploads: vec!["pending".to_string()],
+            local_cursor: Some(9),
+            upload_conflict_policy: Some(UploadConflictPolicyDto::ReplaceServer),
+            includes_incomplete_chapters: Some(true),
+            local_discovery_version: Some(1),
+        };
+        write_catalog_cache_in_tx(&mut conn, server, &catalog)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_catalog_cache_in_conn(&mut conn, normalized)
+                .await
+                .unwrap(),
+            Some(catalog)
+        );
+        let raw_catalog = read_cache_payload_in_conn(
+            &mut conn,
+            &format!("norea-content-catalog:{normalized}"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(raw_catalog.contains("\"uploadConflictPolicy\":\"replace-server\""));
+
+        // 2. Work cache & override cache round-trip.
+        let work_cache = WorkSyncCacheDto {
+            cursor: 45,
+            fingerprints: BTreeMap::from([("work".to_string(), "fp".to_string())]),
+            file_versions: BTreeMap::from([("[\"src\",\"/b\"]".to_string(), "rev".to_string())]),
+            deleted: BTreeMap::from([("removed".to_string(), true)]),
+        };
+        write_work_cache_in_tx(&mut conn, server, &work_cache)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_work_cache_in_conn(&mut conn, normalized)
+                .await
+                .unwrap(),
+            Some(work_cache)
+        );
+
+        let override_cache = WorkOverrideSyncCacheDto {
+            cursor: 12,
+            synced: BTreeMap::from([("work".to_string(), "fields-key".to_string())]),
+        };
+        write_override_cache_in_tx(&mut conn, server, &override_cache)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_override_cache_in_conn(&mut conn, normalized)
+                .await
+                .unwrap(),
+            Some(override_cache)
+        );
+
+        // 3. Work deletion exclusions support legacy JSON array on read and write JSON map.
+        write_cache_payload_in_tx(
+            &mut conn,
+            &format!("norea-content-work-deletions:{normalized}"),
+            r#"["contents/src/a",""]"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_work_deletion_exclusions_in_conn(&mut conn, server)
+                .await
+                .unwrap(),
+            Some(BTreeMap::from([("contents/src/a".to_string(), None)]))
+        );
+        let next_work_exclusions = BTreeMap::from([
+            ("contents/src/a".to_string(), None),
+            ("contents/src/b".to_string(), Some(7)),
+        ]);
+        write_work_deletion_exclusions_in_tx(&mut conn, server, &next_work_exclusions)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_work_deletion_exclusions_in_conn(&mut conn, normalized)
+                .await
+                .unwrap(),
+            Some(next_work_exclusions)
+        );
+
+        // 4. Chapter deletion exclusions round-trip & invalid payload rejection.
+        let chapter_exclusions = vec![r#"["src","work",["number",1]]"#.to_string()];
+        write_chapter_deletion_exclusions_in_tx(&mut conn, server, &chapter_exclusions)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_chapter_deletion_exclusions_in_conn(&mut conn, normalized)
+                .await
+                .unwrap(),
+            Some(chapter_exclusions)
+        );
+        write_cache_payload_in_tx(
+            &mut conn,
+            &format!("norea-content-deletions:{normalized}"),
+            r#"{"not":"an-array"}"#,
+        )
+        .await
+        .unwrap();
+        assert!(read_chapter_deletion_exclusions_in_conn(&mut conn, normalized)
+            .await
+            .is_err());
+
+        // 5. Novel source & download proof round-trip + invalid rejection.
+        write_novel_source_in_tx(
+            &mut conn,
+            7,
+            &ServerNovelSourceDto {
+                server_url: server.to_string(),
+                work_id: "work-7".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_novel_source_in_conn(&mut conn, 7).await.unwrap(),
+            Some(ServerNovelSourceDto {
+                server_url: normalized.to_string(),
+                work_id: "work-7".to_string(),
+            })
+        );
+        write_cache_payload_in_tx(&mut conn, "norea-content-source:8", "{}")
+            .await
+            .unwrap();
+        assert!(read_novel_source_in_conn(&mut conn, 8)
+            .await
+            .unwrap_err()
+            .contains("Stored content server novel source is invalid."));
+
+        remember_download_proof_in_tx(
+            &mut conn,
+            &ServerChapterDownloadProofDto {
+                chapter_id: 99,
+                novel_id: 7,
+                plugin_id: "src".to_string(),
+                source_novel_id: Some("w".to_string()),
+                novel_path: "/w".to_string(),
+                chapter_path: "/c".to_string(),
+                chapter_number: Some("1".to_string()),
+                position: 1,
+                server_url: normalized.to_string(),
+                fingerprint: "f".repeat(64),
+            },
+        )
+        .await
+        .unwrap();
+        let proof_raw = read_cache_payload_in_conn(&mut conn, "norea-content-chapter-source:99")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(proof_raw.contains("\"chapterId\":99"));
+
+        // 6. Pending novel migration + completed reconciliation round-trip (including all 3 mapping tags).
+        let req = FinalizeWorkMigrationRequestDto {
+            operation_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            source: FinalizeWorkMigrationSourceDto {
+                revision: "rev-src".to_string(),
+                chapters: vec![FinalizeWorkMigrationChapterRefDto {
+                    id: "c1".to_string(),
+                    revision: "r1".to_string(),
+                }],
+            },
+            target: FinalizeWorkMigrationChapterRefDto {
+                id: "target-work".to_string(),
+                revision: "rev-tgt".to_string(),
+            },
+            chapter_decisions: None,
+            mappings: vec![
+                FinalizeWorkMigrationMappingDto::CopySource {
+                    source_chapter_id: "c1".to_string(),
+                    target_chapter_id: "t1".to_string(),
+                    target_revision: "tr1".to_string(),
+                    expected_target_inventory: None,
+                },
+                FinalizeWorkMigrationMappingDto::KeepTarget {
+                    source_chapter_id: "c2".to_string(),
+                    target_chapter_id: "t2".to_string(),
+                    target_revision: "tr2".to_string(),
+                    expected_target_inventory: None,
+                },
+                FinalizeWorkMigrationMappingDto::DeleteSource {
+                    source_chapter_id: "c3".to_string(),
+                    explicit_source_discard: None,
+                },
+            ],
+        };
+        let migration_job = PendingNovelMigrationDto {
+            version: 1,
+            operation_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            server_url: server.to_string(),
+            source: MigrationWorkIdentityDto {
+                plugin_id: "old".to_string(),
+                novel_id: "o".to_string(),
+                novel_path: "/o".to_string(),
+            },
+            target: MigrationWorkIdentityDto {
+                plugin_id: "new".to_string(),
+                novel_id: "n".to_string(),
+                novel_path: "/n".to_string(),
+            },
+            target_local_novel_id: 42,
+            chapters: vec![NovelMigrationChapterDto {
+                source_chapter_path: "/o/1".to_string(),
+                source_chapter_number: Some("1".to_string()),
+                target_chapter_path: Some("/n/1".to_string()),
+                target_chapter_number: Some("1".to_string()),
+                decision: Some(NovelMigrationChapterDecisionKindDto::CopySource),
+                discard_source_content: None,
+                explicit_source_discard: None,
+                requires_target_upload: Some(true),
+                expected_target_inventory: None,
+                target_chapter: None,
+            }],
+            source_snapshot: None,
+            target_metadata: None,
+            target_cover_deletion_revision: None,
+            pending_copy_request: None,
+            status: PendingNovelMigrationStatusDto::Pending,
+            created_at: 100,
+            updated_at: 200,
+            attempts: 0,
+            error: None,
+            request: Some(req.clone()),
+        };
+        save_novel_migration_in_tx(&mut conn, migration_job.clone())
+            .await
+            .unwrap();
+        let listed = list_novel_migrations_in_conn(&mut conn, normalized, false)
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].server_url, normalized);
+        assert_eq!(listed[0].request, Some(req.clone()));
+
+        let reconciliation = CompletedNovelMigrationReconciliationDto {
+            version: 1,
+            completed: true,
+            request: Some(CompletedNovelMigrationRequestDto {
+                legacy_operation_id: migration_job.operation_id.clone(),
+                legacy_request: req.clone(),
+                current: req,
+            }),
+        };
+        write_completed_migration_reconciliation_in_tx(
+            &mut conn,
+            server,
+            &migration_job.operation_id,
+            &reconciliation,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_completed_migration_reconciliation_in_conn(
+                &mut conn,
+                normalized,
+                &migration_job.operation_id,
+            )
+            .await
+            .unwrap(),
+            Some(reconciliation)
+        );
+
+        // 7. Incoming cover repair cache tolerates corrupt stored JSON.
+        write_cache_payload_in_tx(
+            &mut conn,
+            &format!("norea-content-incoming-cover-repair:v1:{normalized}"),
+            "not-json",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_incoming_cover_repair_cache_in_conn(&mut conn, server)
+                .await
+                .unwrap(),
+            Some(IncomingCoverRepairCacheDto { checked: vec![] })
+        );
+        write_incoming_cover_repair_cache_in_tx(
+            &mut conn,
+            server,
+            &IncomingCoverRepairCacheDto {
+                checked: vec!["op-1".to_string()],
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_incoming_cover_repair_cache_in_conn(&mut conn, normalized)
+                .await
+                .unwrap(),
+            Some(IncomingCoverRepairCacheDto {
+                checked: vec!["op-1".to_string()],
+            })
+        );
+
+        // 8. Server chapter number reconciliation round-trip + invalid mapping rejection.
+        let renumber_job = ServerChapterRenumberJobDto {
+            version: 1,
+            operation_id: "f0efc615-1b66-418e-9445-f0441dbbed67".to_string(),
+            server_url: normalized.to_string(),
+            identity: MigrationWorkIdentityDto {
+                plugin_id: "src".to_string(),
+                novel_id: "book".to_string(),
+                novel_path: "/book".to_string(),
+            },
+            mappings: vec![ChapterNumberMappingDto {
+                chapter_path: "/ch/1000".to_string(),
+                from: "1000".to_string(),
+                to: "1".to_string(),
+            }],
+            status: ServerChapterRenumberStatusDto::Pending,
+            created_at: 100,
+            request: None,
+        };
+        save_renumber_reconciliation_in_tx(&mut conn, &renumber_job)
+            .await
+            .unwrap();
+        assert_eq!(
+            list_pending_renumber_reconciliations_in_conn(&mut conn)
+                .await
+                .unwrap(),
+            vec![renumber_job]
+        );
     }
 }

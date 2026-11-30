@@ -1,4 +1,9 @@
-use super::super::manifest::parse_chapter_media_archive_manifest;
+use super::super::content::ChapterContentMirrorMetadataDto;
+use super::super::manifest::{
+    parse_chapter_media_archive_manifest, validate_chapter_media_manifest_files,
+    ChapterMediaManifestDto, ChapterMediaManifestFileDto, ChapterMediaManifestFileStatusDto,
+    ChapterMediaManifestMediaDto,
+};
 use super::super::paths::{
     CHAPTER_MEDIA_MANIFEST_FILE, CONTENTS_ROOT_DIR, MEDIA_ARCHIVE_FILE, MEDIA_DOWNLOAD_DIR,
 };
@@ -33,20 +38,26 @@ fn write_chapter_media_manifest_replaces_existing_manifest() {
 
     write_chapter_media_manifest(
         &manifest_path,
-        &serde_json::json!({
-            "version": 1,
-            "complete": false,
-            "media": { "files": [{ "fileName": "old.png" }] }
-        }),
+        &ChapterMediaManifestDto {
+            version: 1,
+            complete: false,
+            updated_at: 1,
+            media: ChapterMediaManifestMediaDto {
+                files: vec![serde_json::from_value(stored_manifest_file("old.png", 5)).unwrap()],
+            },
+        },
     )
     .expect("write initial manifest");
     write_chapter_media_manifest(
         &manifest_path,
-        &serde_json::json!({
-            "version": 1,
-            "complete": true,
-            "media": { "files": [{ "fileName": "new.png" }] }
-        }),
+        &ChapterMediaManifestDto {
+            version: 1,
+            complete: true,
+            updated_at: 2,
+            media: ChapterMediaManifestMediaDto {
+                files: vec![serde_json::from_value(stored_manifest_file("new.png", 5)).unwrap()],
+            },
+        },
     )
     .expect("replace manifest");
 
@@ -69,32 +80,91 @@ fn manifest_publication_replaces_current_when_recovery_slots_are_occupied() {
 
     write_chapter_media_manifest(
         &manifest_path,
-        &serde_json::json!({
-            "version": 1,
-            "complete": true,
-            "updatedAt": 1,
-            "media": { "files": [] }
-        }),
+        &ChapterMediaManifestDto {
+            version: 1,
+            complete: true,
+            updated_at: 1,
+            media: ChapterMediaManifestMediaDto { files: Vec::new() },
+        },
     )
     .expect("publish manifest");
 
-    let manifest: serde_json::Value =
+    let manifest: ChapterMediaManifestDto =
         serde_json::from_str(&fs::read_to_string(&manifest_path).expect("read published manifest"))
             .expect("parse published manifest");
-    assert_eq!(manifest["complete"], true);
+    assert!(manifest.complete);
     assert!(!backup_path.exists());
     assert!(!rollback_path.exists());
 }
 
+#[test]
+fn chapter_media_manifest_dto_and_mirror_metadata_reject_invalid_inputs() {
+    // Non-array or invalid status must fail serde deserialization.
+    assert!(serde_json::from_value::<Vec<ChapterMediaManifestFileDto>>(
+        serde_json::json!({ "not": "array" })
+    )
+    .is_err());
+    assert!(serde_json::from_value::<ChapterMediaManifestFileDto>(serde_json::json!({
+        "bytes": 10,
+        "fileName": "page.png",
+        "path": "media/page.png",
+        "sourceUrl": "https://example.test/page.png",
+        "status": "invalid",
+        "updatedAt": 1
+    }))
+    .is_err());
+
+    let valid_file: ChapterMediaManifestFileDto =
+        serde_json::from_value(stored_manifest_file("page.png", 5)).unwrap();
+    assert!(validate_chapter_media_manifest_files(&[valid_file.clone()]).is_ok());
+
+    // Duplicate file name rejected.
+    assert!(validate_chapter_media_manifest_files(&[valid_file.clone(), valid_file]).is_err());
+
+    // Unsafe path rejected.
+    let mut bad_path = ChapterMediaManifestFileDto {
+        bytes: 5,
+        content_type: Some("image/png".to_string()),
+        file_name: "page.png".to_string(),
+        path: "other/page.png".to_string(),
+        source_url: "https://example.test/page.png".to_string(),
+        status: ChapterMediaManifestFileStatusDto::Stored,
+        updated_at: 1,
+    };
+    assert!(validate_chapter_media_manifest_files(&[bad_path.clone()]).is_err());
+    bad_path.file_name = ".hidden.png".to_string();
+    bad_path.path = "media/.hidden.png".to_string();
+    assert!(validate_chapter_media_manifest_files(&[bad_path]).is_err());
+
+    // Mirror metadata DTO requires novel.id and novel.pluginId and preserves optional fields.
+    let parsed: ChapterContentMirrorMetadataDto = serde_json::from_value(serde_json::json!({
+        "novel": { "id": 1, "pluginId": "demo", "name": "Book", "sourceNovelId": "book-1", "path": "/n/1" },
+        "chapter": { "id": 10, "chapterNumber": "1", "name": "Ch 1", "position": 1, "contentType": "html" },
+        "storageDir": "contents/demo/book-1/1"
+    }))
+    .expect("parse mirror metadata");
+    assert_eq!(parsed.novel.id, 1);
+    assert_eq!(parsed.novel.plugin_id, "demo");
+    assert_eq!(parsed.chapter.id, Some(10));
+    assert_eq!(parsed.storage_dir.as_deref(), Some("contents/demo/book-1/1"));
+    assert!(serde_json::from_value::<ChapterContentMirrorMetadataDto>(serde_json::json!({
+        "novel": { "id": "bad", "pluginId": "demo" },
+        "chapter": { "id": 10 }
+    }))
+    .is_err());
+}
+
 fn write_recovery_manifest(chapter_dir: &Path, complete: bool, files: serde_json::Value) {
+    let files: Vec<ChapterMediaManifestFileDto> =
+        serde_json::from_value(files).expect("decode test recovery manifest files");
     write_chapter_media_manifest(
         &chapter_media_manifest_path(chapter_dir),
-        &serde_json::json!({
-            "version": 1,
-            "complete": complete,
-            "updatedAt": 1,
-            "media": { "files": files }
-        }),
+        &ChapterMediaManifestDto {
+            version: 1,
+            complete,
+            updated_at: 1,
+            media: ChapterMediaManifestMediaDto { files },
+        },
     )
     .expect("write recovery manifest");
 }

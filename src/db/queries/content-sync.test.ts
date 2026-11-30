@@ -27,7 +27,20 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 import { getDb, getReadOnlyDb, runDatabaseTransaction } from "../../test/sql/client";
 import { adoptStoredChapterContentMetadata, saveChapterContentMetadata } from "./chapter";
-import { contentJournalHead, readContentJournal, importContentMetadata, listContentSyncChapters, listContentSyncWorkChapters, listUntrackedContentSyncChapters, markContentInstalled, readContentSyncCache, writeContentSyncCache, canUploadContentChapter } from "./content-sync";
+import {
+  contentJournalHead,
+  readContentJournal,
+  importContentMetadata,
+  listContentSyncChapters,
+  listContentSyncWorkChapters,
+  listUntrackedContentSyncChapters,
+  markContentInstalled,
+  readContentCatalogCache,
+  writeContentCatalogCache,
+  readWorkSyncCache,
+  writeWorkSyncCache,
+  canUploadContentChapter,
+} from "./content-sync";
 import { cacheServerChapters, recordPendingNovelMerge, listNovelMigrations, saveNovelMigration, isNovelMigrationSourceHeld } from "./content-sync";
 import { applyNovelMetadataToCache } from "../../test/sql/work-metadata";
 import { syncNovelFromSource } from "../../lib/plugins/sync-novel";
@@ -81,10 +94,14 @@ it("selects only stored chapters missing from one server's durable download cach
     "(2,42,'/untracked','Untracked',2,1,20,0)," +
     "(3,42,'/unstored','Unstored',3,0,0,0)," +
     "(4,42,'/repair','Repair',4,0,30,1)");
-  await writeContentSyncCache("norea-content-catalog:https://content.example", JSON.stringify({
+  await writeContentCatalogCache("https://content.example", {
+    cursor: 0,
+    tombstones: {},
     downloads: { [JSON.stringify(["source", "/work", "/known"])]: true },
-    uploaded: {}, pendingUploads: [],
-  }));
+    uploaded: {},
+    excluded: [],
+    pendingUploads: [],
+  });
 
   const rows = await listUntrackedContentSyncChapters("https://content.example");
 
@@ -256,24 +273,31 @@ it.each(["norea-folder:another", "/chapter"])("preserves ambiguous chapter candi
 });
 
 it("stores catalog data larger than WebView localStorage without crossing account keys", async () => {
-  const payload = JSON.stringify({ items: "a".repeat(6 * 1024 * 1024) });
-  await writeContentSyncCache("catalog:one", payload);
-  expect(await readContentSyncCache("catalog:one")).toBe(payload);
-  expect(await readContentSyncCache("catalog:two")).toBeNull();
+  const payload = {
+    cursor: 1,
+    tombstones: {},
+    uploaded: { big: "a".repeat(6 * 1024 * 1024) },
+    downloads: {},
+    excluded: [],
+    pendingUploads: [],
+  };
+  await writeContentCatalogCache("https://catalog-one.example", payload);
+  expect(await readContentCatalogCache("https://catalog-one.example")).toEqual(payload);
+  expect(await readContentCatalogCache("https://catalog-two.example")).toBeNull();
 });
 
 it("retains work file revisions when reopening the compact sync cache", async () => {
   const value = { cursor: 45, fingerprints: { work: "content-hash" }, fileVersions: { '["source","/book"]': "file-revision" }, deleted: { removed: true } };
-  await writeContentSyncCache("works", JSON.stringify(value));
-  expect(JSON.parse((await readContentSyncCache("works"))!)).toEqual(value);
+  await writeWorkSyncCache("https://content.example", value);
+  expect(await readWorkSyncCache("https://content.example")).toEqual(value);
 });
 
 it("retains chapter tombstones and local checkpoints", async () => {
   const value = { cursor: 72, localCursor: 9, tombstones: { '["source","/work","/chapter"]': true },
     uploaded: { local: "hash" }, downloads: { local: true }, excluded: ["excluded"], pendingUploads: ["pending"],
   };
-  await writeContentSyncCache("catalog", JSON.stringify(value));
-  expect(JSON.parse((await readContentSyncCache("catalog"))!)).toEqual(value);
+  await writeContentCatalogCache("https://content.example", value);
+  expect(await readContentCatalogCache("https://content.example")).toEqual(value);
 });
 
 it("keeps an installed incomplete body readable with repair required", async () => {
@@ -287,7 +311,7 @@ it("keeps an installed incomplete body readable with repair required", async () 
 });
 
 it("returns no cached state before the first sync", async () => {
-  expect(await readContentSyncCache("missing")).toBeNull();
+  expect(await readContentCatalogCache("https://missing.example")).toBeNull();
 });
 
 it("discovers and permits stored incomplete chapters while excluding missing bodies and queued downloads", async () => {

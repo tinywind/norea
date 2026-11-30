@@ -96,3 +96,15 @@ export interface PendingNovelMigration {
   error?: string;
   request?: FinalizeWorkMigrationRequest;
 }
+
+export interface CompletedNovelMigrationRequest {
+  legacyOperationId: string;
+  legacyRequest: FinalizeWorkMigrationRequest;
+  current: FinalizeWorkMigrationRequest;
+}
+
+export interface CompletedNovelMigrationReconciliation {
+  version: 1;
+  completed: boolean;
+  request?: CompletedNovelMigrationRequest;
+}

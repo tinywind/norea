@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use reqwest::Url;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Map, Value};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use tauri::{AppHandle, Manager, Runtime, State};
 
@@ -503,173 +503,223 @@ fn parse_stored_plan(row: &RawPlanRow) -> Result<VpnDownloadPlanDto, String> {
     parsed.map_err(|err| format!("Invalid stored VPN download plan {}: {err}", row.id))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChapterDownloadJobDto(Map<String, Value>);
-
-impl Serialize for ChapterDownloadJobDto {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        self.0.serialize(serializer)
-    }
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawChapterDownloadJobDto {
+    id: i64,
+    #[serde(default)]
+    vpn_batch_id: Option<String>,
+    #[serde(default)]
+    vpn_work_paused: Option<bool>,
+    #[serde(default)]
+    vpn_plan_id: Option<String>,
+    #[serde(default)]
+    vpn_range_id: Option<String>,
+    #[serde(default)]
+    batch_id: Option<String>,
+    #[serde(default)]
+    batch_title: Option<String>,
+    plugin_id: String,
+    #[serde(default)]
+    plugin_name: Option<String>,
+    chapter_path: String,
+    #[serde(default)]
+    chapter_name: Option<String>,
+    #[serde(default)]
+    chapter_number: Option<String>,
+    #[serde(default)]
+    content_type: Option<String>,
+    #[serde(default)]
+    novel_id: Option<i64>,
+    #[serde(default)]
+    novel_name: Option<String>,
+    #[serde(default)]
+    novel_path: Option<String>,
+    #[serde(default)]
+    priority: Option<String>,
+    #[serde(default)]
+    retry_at: Option<i64>,
+    #[serde(default)]
+    goal: Option<bool>,
+    #[serde(default)]
+    server_lane: Option<bool>,
+    #[serde(default)]
+    source_fallback: Option<bool>,
+    #[serde(default)]
+    repair_media: Option<bool>,
+    title: String,
 }
 
-impl<'de> Deserialize<'de> for ChapterDownloadJobDto {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let value = Value::deserialize(deserializer)?;
-        parse_job_value(&value).map_err(serde::de::Error::custom)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", try_from = "RawChapterDownloadJobDto")]
+pub struct ChapterDownloadJobDto {
+    pub id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn_batch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn_work_paused: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn_plan_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn_range_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_title: Option<String>,
+    pub plugin_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_name: Option<String>,
+    pub chapter_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub novel_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub novel_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub novel_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_lane: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fallback: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair_media: Option<bool>,
+    pub title: String,
+}
+
+impl TryFrom<RawChapterDownloadJobDto> for ChapterDownloadJobDto {
+    type Error = String;
+
+    fn try_from(raw: RawChapterDownloadJobDto) -> Result<Self, Self::Error> {
+        let job = Self {
+            id: raw.id,
+            vpn_batch_id: raw.vpn_batch_id,
+            vpn_work_paused: raw.vpn_work_paused,
+            vpn_plan_id: raw.vpn_plan_id,
+            vpn_range_id: raw.vpn_range_id,
+            batch_id: raw.batch_id,
+            batch_title: raw.batch_title,
+            plugin_id: raw.plugin_id,
+            plugin_name: raw.plugin_name,
+            chapter_path: raw.chapter_path,
+            chapter_name: raw.chapter_name,
+            chapter_number: raw.chapter_number,
+            content_type: raw.content_type,
+            novel_id: raw.novel_id,
+            novel_name: raw.novel_name,
+            novel_path: raw.novel_path,
+            priority: raw.priority,
+            retry_at: raw.retry_at,
+            goal: raw.goal,
+            server_lane: raw.server_lane,
+            source_fallback: raw.source_fallback,
+            repair_media: raw.repair_media,
+            title: raw.title,
+        };
+        job.validate()?;
+        Ok(job)
     }
 }
 
 impl ChapterDownloadJobDto {
+    pub fn validate(&self) -> Result<(), String> {
+        let invalid_payload = || "Invalid VPN download queue payload.".to_string();
+        if !(1..=MAX_SAFE_INTEGER).contains(&self.id)
+            || !is_identity_str(&self.plugin_id)
+            || !is_identity_str(&self.chapter_path)
+            || !is_identity_str(&self.title)
+        {
+            return Err(invalid_payload());
+        }
+        if let Some(novel_id) = self.novel_id {
+            if !(1..=MAX_SAFE_INTEGER).contains(&novel_id) {
+                return Err(invalid_payload());
+            }
+        }
+        if let Some(batch_id) = self.vpn_batch_id.as_deref() {
+            if !is_identity_str(batch_id) {
+                return Err("Invalid pending VPN batch ownership.".to_string());
+            }
+        }
+        if let Some(priority) = self.priority.as_deref() {
+            if !matches!(
+                priority,
+                "interactive" | "user" | "normal" | "deferred" | "background"
+            ) {
+                return Err("Invalid download queue priority.".to_string());
+            }
+        }
+        if let Some(content_type) = self.content_type.as_deref() {
+            if !matches!(content_type, "html" | "text" | "markdown" | "pdf" | "epub") {
+                return Err("Invalid download queue content type.".to_string());
+            }
+        }
+        if let Some(retry_at) = self.retry_at {
+            if !(0..=MAX_SAFE_INTEGER).contains(&retry_at) {
+                return Err("Invalid download queue payload field retryAt.".to_string());
+            }
+        }
+        assert_byte_budget(self.chapter_path.len(), MAX_CHAPTER_URL_BYTES, "Chapter path")?;
+        assert_byte_budget(self.title.len(), MAX_CHAPTER_TITLE_BYTES, "Chapter title")?;
+        Ok(())
+    }
+
     pub fn id(&self) -> i64 {
-        self.0
-            .get("id")
-            .and_then(Value::as_i64)
-            .expect("validated chapter job id")
+        self.id
     }
 
     pub fn plugin_id(&self) -> &str {
-        self.0
-            .get("pluginId")
-            .and_then(Value::as_str)
-            .expect("validated chapter job pluginId")
+        self.plugin_id.as_str()
     }
 
     pub fn novel_id(&self) -> Option<i64> {
-        match self.0.get("novelId") {
-            None | Some(Value::Null) => None,
-            Some(value) => value.as_i64(),
-        }
+        self.novel_id
     }
 
     pub fn chapter_path(&self) -> &str {
-        self.0
-            .get("chapterPath")
-            .and_then(Value::as_str)
-            .expect("validated chapter job chapterPath")
+        self.chapter_path.as_str()
     }
 
     pub fn novel_path(&self) -> Option<&str> {
-        self.field_str_or_null("novelPath")
+        self.novel_path.as_deref()
     }
 
     pub fn batch_id(&self) -> Option<&str> {
-        self.field_str_or_null("batchId")
+        self.batch_id.as_deref()
     }
 
     pub fn vpn_batch_id(&self) -> Option<&str> {
-        self.field_str_or_null("vpnBatchId")
+        self.vpn_batch_id.as_deref()
     }
 
     pub fn vpn_plan_id(&self) -> Option<&str> {
-        self.field_str_or_null("vpnPlanId")
+        self.vpn_plan_id.as_deref()
     }
 
     pub fn vpn_range_id(&self) -> Option<&str> {
-        self.field_str_or_null("vpnRangeId")
+        self.vpn_range_id.as_deref()
     }
 
-    fn field_str_or_null(&self, key: &str) -> Option<&str> {
-        match self.0.get(key) {
-            None | Some(Value::Null) => None,
-            Some(value) => value.as_str(),
-        }
+    fn enrollment_contract_matches(&self, other: &Self) -> bool {
+        self.plugin_name == other.plugin_name
+            && self.chapter_name == other.chapter_name
+            && self.chapter_number == other.chapter_number
+            && self.content_type == other.content_type
+            && self.novel_name == other.novel_name
+            && self.novel_path == other.novel_path
+            && self.priority == other.priority
+            && self.title == other.title
     }
-}
-
-const STRING_JOB_FIELDS: [&str; 10] = [
-    "batchId",
-    "batchTitle",
-    "pluginName",
-    "chapterName",
-    "chapterNumber",
-    "novelName",
-    "novelPath",
-    "vpnBatchId",
-    "vpnPlanId",
-    "vpnRangeId",
-];
-
-const ENROLLMENT_CONTRACT_FIELDS: [&str; 8] = [
-    "pluginName",
-    "chapterName",
-    "chapterNumber",
-    "contentType",
-    "novelName",
-    "novelPath",
-    "priority",
-    "title",
-];
-
-pub fn parse_job_value(value: &Value) -> Result<ChapterDownloadJobDto, String> {
-    let invalid_payload = || "Invalid VPN download queue payload.".to_string();
-    let Some(obj) = value.as_object() else {
-        return Err(invalid_payload());
-    };
-    if as_chapter_id_i64(obj.get("id")).is_none()
-        || as_identity_str(obj.get("pluginId")).is_none()
-        || as_identity_str(obj.get("chapterPath")).is_none()
-        || as_identity_str(obj.get("title")).is_none()
-    {
-        return Err(invalid_payload());
-    }
-    match obj.get("novelId") {
-        None | Some(Value::Null) => {}
-        Some(raw_novel_id) if as_chapter_id_i64(Some(raw_novel_id)).is_some() => {}
-        Some(_) => return Err(invalid_payload()),
-    }
-    if let Some(paused_val) = obj.get("vpnWorkPaused") {
-        if !paused_val.is_boolean() {
-            return Err("Invalid pending VPN work pause.".to_string());
-        }
-    }
-    for key in STRING_JOB_FIELDS {
-        match obj.get(key) {
-            None | Some(Value::Null) | Some(Value::String(_)) => {}
-            Some(_) => return Err(format!("Invalid download queue payload field {key}.")),
-        }
-    }
-    match obj.get("vpnBatchId") {
-        None | Some(Value::Null) => {}
-        Some(Value::String(batch_id)) if is_identity_str(batch_id) => {}
-        Some(_) => return Err("Invalid pending VPN batch ownership.".to_string()),
-    }
-    match obj.get("priority") {
-        None | Some(Value::Null) => {}
-        Some(Value::String(priority))
-            if matches!(
-                priority.as_str(),
-                "interactive" | "user" | "normal" | "deferred" | "background"
-            ) => {}
-        Some(_) => return Err("Invalid download queue priority.".to_string()),
-    }
-    match obj.get("contentType") {
-        None | Some(Value::Null) => {}
-        Some(Value::String(content_type))
-            if matches!(
-                content_type.as_str(),
-                "html" | "text" | "markdown" | "pdf" | "epub"
-            ) => {}
-        Some(_) => return Err("Invalid download queue content type.".to_string()),
-    }
-
-    let chapter_path = obj
-        .get("chapterPath")
-        .and_then(Value::as_str)
-        .expect("checked chapterPath");
-    let title = obj
-        .get("title")
-        .and_then(Value::as_str)
-        .expect("checked title");
-    assert_byte_budget(chapter_path.len(), MAX_CHAPTER_URL_BYTES, "Chapter path")?;
-    assert_byte_budget(title.len(), MAX_CHAPTER_TITLE_BYTES, "Chapter title")?;
-
-    Ok(ChapterDownloadJobDto(obj.clone()))
 }
 
 #[derive(Debug, FromRow)]
@@ -683,8 +733,8 @@ pub fn parse_stored_chapter_download_job(
     job_json: &str,
 ) -> Result<ChapterDownloadJobDto, String> {
     let parsed: Result<ChapterDownloadJobDto, String> = (|| {
-        let value: Value = serde_json::from_str(job_json).map_err(|err| err.to_string())?;
-        let job = parse_job_value(&value)?;
+        let job: ChapterDownloadJobDto =
+            serde_json::from_str(job_json).map_err(|err| err.to_string())?;
         if job.id() != chapter_id {
             return Err("Queue chapter identity differs from its payload.".to_string());
         }
@@ -1357,10 +1407,7 @@ pub async fn create_vpn_download_plan(
                         job.id()
                     ));
                 }
-                if ENROLLMENT_CONTRACT_FIELDS
-                    .iter()
-                    .any(|key| pending.field_str_or_null(key) != job.field_str_or_null(key))
-                {
+                if !pending.enrollment_contract_matches(job) {
                     return Err(format!(
                         "Pending chapter {} content payload changed during VPN enrollment.",
                         job.id()
@@ -2368,23 +2415,23 @@ mod tests {
         let enrolled_jobs: Vec<ChapterDownloadJobDto> = sample_jobs(&plan)
             .into_iter()
             .map(|mut job| {
-                job.0
-                    .insert("vpnBatchId".to_string(), Value::String("batch-1".to_string()));
-                job.0.insert("serverOnly".to_string(), Value::Bool(true));
+                job.vpn_batch_id = Some("batch-1".to_string());
+                job.server_lane = Some(true);
+                job.repair_media = Some(true);
                 job
             })
             .collect();
 
         for job in &enrolled_jobs {
-            let mut pending_map = job.0.clone();
-            pending_map.remove("vpnPlanId");
-            pending_map.remove("vpnRangeId");
+            let mut pending_job = job.clone();
+            pending_job.vpn_plan_id = None;
+            pending_job.vpn_range_id = None;
             sqlx::query(
                 "INSERT INTO chapter_download_queue (chapter_id, job_json, created_at_ms, updated_at_ms, leased_at_ms, attempt_count)
                  VALUES (?1, ?2, 10, 20, 30, 4)",
             )
             .bind(job.id())
-            .bind(serde_json::to_string(&pending_map).unwrap())
+            .bind(serde_json::to_string(&pending_job).unwrap())
             .execute(db.writer())
             .await
             .unwrap();
@@ -2394,7 +2441,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Native queue history (created_at_ms=10, attempt_count=4) and extra fields are preserved.
+        // Native queue history (created_at_ms=10, attempt_count=4) and typed optional fields are preserved.
         let history: Vec<(i64, Option<i64>, i64)> = sqlx::query_as(
             "SELECT created_at_ms, leased_at_ms, attempt_count FROM chapter_download_queue ORDER BY chapter_id",
         )
@@ -2408,7 +2455,8 @@ mod tests {
         let lane_a = get_vpn_download_range_jobs(db, "plan-1", "lane-a", ReadMode::Committed)
             .await
             .unwrap();
-        assert_eq!(lane_a[0].0.get("serverOnly"), Some(&Value::Bool(true)));
+        assert_eq!(lane_a[0].server_lane, Some(true));
+        assert_eq!(lane_a[0].repair_media, Some(true));
 
         // Verify reader pool never blocks while writer holds BEGIN IMMEDIATE.
         let mut active_tx = db.writer().begin_with("BEGIN IMMEDIATE").await.unwrap();

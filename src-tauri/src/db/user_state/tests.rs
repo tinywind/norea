@@ -36,9 +36,31 @@ use super::work_categories::{list_work_categories_in_conn, WorkCategoryLookupDto
 use super::types::{
     parse_user_state_merge_result, parse_user_state_retention_response,
     parse_user_state_snapshot_response, sha256_hex, stored_chapter_path, user_state_entity_key,
-    ResolveUserStateLedgerConflictInputDto, UserStateBindingDto, UserStateRebindMode,
+    ResolveUserStateLedgerConflictInputDto, UserStateBindingDto, UserStateEntityDto,
+    UserStateMergeResultDto, UserStateMergeStatusDto, UserStateOperationDto,
+    UserStateReadResponseDto, UserStateRebindMode, UserStateRecordDto, UserStateValueDto,
     UserStateWorkReferenceDto,
 };
+
+fn parse_ent(v: JsonValue) -> UserStateEntityDto {
+    serde_json::from_value(v).unwrap()
+}
+
+fn parse_val(v: JsonValue) -> UserStateValueDto {
+    serde_json::from_value(v).unwrap()
+}
+
+fn parse_rec(v: JsonValue) -> UserStateRecordDto {
+    serde_json::from_value(v).unwrap()
+}
+
+fn parse_page(v: JsonValue) -> UserStateReadResponseDto {
+    serde_json::from_value(v).unwrap()
+}
+
+fn parse_ack(v: JsonValue) -> UserStateMergeResultDto {
+    serde_json::from_value(v).unwrap()
+}
 
 fn sample_binding() -> UserStateBindingDto {
     UserStateBindingDto {
@@ -201,7 +223,7 @@ async fn projection_checks_composed_chapter_ownership_for_every_record_of_a_work
             &format!("op-{revision}"),
         )
     };
-    let page = json!({
+    let page = parse_page(json!({
         "version": 1,
         "workspaceId": binding.workspace_id,
         "epoch": binding.epoch,
@@ -214,7 +236,7 @@ async fn projection_checks_composed_chapter_ownership_for_every_record_of_a_work
             reading("entry-2", "replaced-entry", 2),
             reading("entry-3", "entry-3", 3),
         ],
-    });
+    }));
     let b2 = binding.clone();
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
         Box::pin(async move { apply_user_state_read_page_in_tx(conn, ctx, &b2, &page).await })
@@ -304,14 +326,14 @@ async fn prelink_edits_become_soft_seeds_and_project_shared_deletions_preserving
         "categoryId": "local-prelink",
     });
 
-    let c1 = (reading_ent.clone(), json!({ "progress": 100, "readAt": null }));
-    let c2 = (library_ent.clone(), json!({ "inLibrary": true, "addedAt": 20 }));
+    let c1 = (parse_ent(reading_ent.clone()), parse_val(json!({ "progress": 100, "readAt": null })));
+    let c2 = (parse_ent(library_ent.clone()), parse_val(json!({ "inLibrary": true, "addedAt": 20 })));
     let c3 = (
-        resume_ent.clone(),
-        json!({ "chapter": { "chapterPath": "/chapter/1", "name": "One" }, "anchor": null, "openedAt": 20 }),
+        parse_ent(resume_ent.clone()),
+        parse_val(json!({ "chapter": { "chapterPath": "/chapter/1", "name": "One" }, "anchor": null, "openedAt": 20 })),
     );
-    let c4 = (category_ent.clone(), json!({ "name": "Pinned", "sort": 1, "deleted": false }));
-    let c5 = (membership_ent.clone(), json!({ "included": true }));
+    let c4 = (parse_ent(category_ent.clone()), parse_val(json!({ "name": "Pinned", "sort": 1, "deleted": false })));
+    let c5 = (parse_ent(membership_ent.clone()), parse_val(json!({ "included": true })));
 
     let opts = TxOptions {
         publish_metadata: false,
@@ -353,10 +375,10 @@ async fn prelink_edits_become_soft_seeds_and_project_shared_deletions_preserving
     .value;
 
     assert_eq!(baseline.len(), 4);
-    assert!(baseline.iter().all(|op| op["entity"]["kind"] != json!("library")));
+    assert!(baseline.iter().all(|op| op.entity.kind() != "library"));
     assert!(baseline
         .iter()
-        .all(|op| op["seed"] == json!(true) && op["baseRevision"] == json!(0)));
+        .all(|op| op.seed && op.base_revision == 0));
 
     let remote = vec![
         shared_record(
@@ -386,7 +408,7 @@ async fn prelink_edits_become_soft_seeds_and_project_shared_deletions_preserving
         ),
     ];
 
-    let page = json!({
+    let page = parse_page(json!({
         "version": 1,
         "workspaceId": binding.workspace_id,
         "epoch": binding.epoch,
@@ -395,7 +417,7 @@ async fn prelink_edits_become_soft_seeds_and_project_shared_deletions_preserving
         "nextCursor": 5,
         "hasMore": false,
         "records": remote,
-    });
+    }));
     let b3 = binding.clone();
     let env = with_write_tx(pool, opts.clone(), move |conn, ctx| {
         Box::pin(async move { apply_user_state_read_page_in_tx(conn, ctx, &b3, &page).await })
@@ -461,19 +483,19 @@ async fn prelink_edits_become_soft_seeds_and_project_shared_deletions_preserving
         vec![("keep-plugin".to_string(), "/keep".to_string())]
     );
 
-    let receipts: Vec<JsonValue> = baseline
+    let receipts: Vec<UserStateMergeResultDto> = baseline
         .iter()
         .map(|op| {
-            let op_key = user_state_entity_key(&op["entity"]).unwrap();
+            let op_key = user_state_entity_key(&op.entity).unwrap();
             let cur = remote
                 .iter()
-                .find(|r| user_state_entity_key(&r["entity"]).unwrap() == op_key)
+                .find(|r| user_state_entity_key(&parse_ent(r["entity"].clone())).unwrap() == op_key)
                 .unwrap();
-            json!({
-                "operationId": op["operationId"],
+            parse_ack(json!({
+                "operationId": op.operation_id,
                 "status": "seed-skipped",
                 "current": cur,
-            })
+            }))
         })
         .collect();
     let b5 = binding.clone();
@@ -546,12 +568,12 @@ async fn portable_stored_chapter_digest_upgrades_norea_folder_and_resolves_on_pr
     .await
     .unwrap();
 
-    let local_ent = json!({
+    let local_ent = parse_ent(json!({
         "kind": "reading",
         "work": sample_work(),
         "chapter": { "chapterPath": "norea-folder:19", "name": "Nineteen" },
-    });
-    let local_val = json!({ "progress": 75, "readAt": 100 });
+    }));
+    let local_val = parse_val(json!({ "progress": 75, "readAt": 100 }));
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
         Box::pin(async move {
             record_user_state_changes_in_tx(conn, ctx, &[(local_ent, local_val)], false).await
@@ -584,8 +606,8 @@ async fn portable_stored_chapter_digest_upgrades_norea_folder_and_resolves_on_pr
     let expected_stored_path = stored_chapter_path(Some("19"), &payload_digest).unwrap();
     assert_eq!(ops.len(), 1);
     assert_eq!(
-        ops[0]["entity"]["chapter"]["chapterPath"],
-        json!(expected_stored_path)
+        ops[0].entity.chapter().map(|c| c.chapter_path.as_str()),
+        Some(expected_stored_path.as_str())
     );
 
     // Apply on a second fresh DB that has the same physical payload on disk
@@ -614,12 +636,12 @@ async fn portable_stored_chapter_digest_upgrades_norea_folder_and_resolves_on_pr
     .unwrap();
 
     let rec = shared_record(
-        ops[0]["entity"].clone(),
-        ops[0]["value"].clone(),
+        serde_json::to_value(&ops[0].entity).unwrap(),
+        serde_json::to_value(&ops[0].value).unwrap(),
         1,
         "op-stored",
     );
-    let page = json!({
+    let page = parse_page(json!({
         "version": 1,
         "workspaceId": binding.workspace_id,
         "epoch": binding.epoch,
@@ -628,7 +650,7 @@ async fn portable_stored_chapter_digest_upgrades_norea_folder_and_resolves_on_pr
         "nextCursor": 1,
         "hasMore": false,
         "records": [rec.clone()],
-    });
+    }));
     let pb2 = binding.clone();
     with_write_tx(peer_pool, opts.clone(), move |conn, ctx| {
         Box::pin(async move { apply_user_state_read_page_in_tx(conn, ctx, &pb2, &page).await })
@@ -682,8 +704,8 @@ async fn conflict_recording_and_local_resolution_rebases_progress() {
 
     let cat_ent = json!({ "kind": "category", "categoryId": "cat-1" });
     let cat_val = json!({ "name": "Favorites", "sort": 0, "deleted": false });
-    let c_ent = cat_ent.clone();
-    let c_val = cat_val.clone();
+    let c_ent = parse_ent(cat_ent.clone());
+    let c_val = parse_val(cat_val.clone());
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
         Box::pin(async move {
             record_user_state_changes_in_tx(conn, ctx, &[(c_ent, c_val)], false).await
@@ -716,12 +738,12 @@ async fn conflict_recording_and_local_resolution_rebases_progress() {
         7,
         "remote-cat",
     );
-    let ack = vec![json!({
-        "operationId": ops[0]["operationId"],
+    let ack = vec![parse_ack(json!({
+        "operationId": ops[0].operation_id,
         "status": "conflict",
         "current": shared_cat,
         "reason": "category-name-conflict",
-    })];
+    }))];
     let b3 = binding.clone();
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
         Box::pin(async move { acknowledge_user_state_operations_in_tx(conn, ctx, &b3, &ack).await })
@@ -770,8 +792,11 @@ async fn conflict_recording_and_local_resolution_rebases_progress() {
     .unwrap()
     .value;
     assert_eq!(retried.len(), 1);
-    assert_eq!(retried[0]["baseRevision"], json!(7));
-    assert_eq!(retried[0]["value"]["name"], json!("RenamedLocal"));
+    assert_eq!(retried[0].base_revision, 7);
+    assert!(matches!(
+        &retried[0].value,
+        UserStateValueDto::Category(cat) if cat.name == "RenamedLocal"
+    ));
 }
 
 #[tokio::test]
@@ -813,7 +838,7 @@ async fn bulk_projection_skips_missing_works_applies_pre_download_stored_progres
             "op-read",
         ),
     ];
-    let page = json!({
+    let page = parse_page(json!({
         "version": 1,
         "workspaceId": binding.workspace_id,
         "epoch": binding.epoch,
@@ -822,7 +847,7 @@ async fn bulk_projection_skips_missing_works_applies_pre_download_stored_progres
         "nextCursor": 2,
         "hasMore": false,
         "records": remote,
-    });
+    }));
 
     let b2 = binding.clone();
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
@@ -957,7 +982,7 @@ async fn retired_migration_sources_and_local_works_are_excluded_and_settled() {
     .unwrap();
 
     // Local changes must produce zero outbound operations.
-    let local_ent = json!({
+    let local_ent = parse_ent(json!({
         "kind": "library",
         "work": {
             "pluginId": "local",
@@ -965,13 +990,13 @@ async fn retired_migration_sources_and_local_works_are_excluded_and_settled() {
             "novelPath": "local",
             "name": "Local Work",
         },
-    });
+    }));
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
         Box::pin(async move {
             record_user_state_changes_in_tx(
                 conn,
                 ctx,
-                &[(local_ent, json!({ "inLibrary": true, "addedAt": 10 }))],
+                &[(local_ent, parse_val(json!({ "inLibrary": true, "addedAt": 10 })))],
                 false,
             )
             .await
@@ -999,7 +1024,7 @@ async fn retired_migration_sources_and_local_works_are_excluded_and_settled() {
     assert!(ops.is_empty());
 
     // Receive remote records for both the retired migration source and a legacy local work.
-    let page = json!({
+    let page = parse_page(json!({
         "version": 1,
         "workspaceId": binding.workspace_id,
         "epoch": binding.epoch,
@@ -1037,7 +1062,7 @@ async fn retired_migration_sources_and_local_works_are_excluded_and_settled() {
                 "op-local-lib",
             ),
         ],
-    });
+    }));
     let b3 = binding.clone();
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
         Box::pin(async move { apply_user_state_read_page_in_tx(conn, ctx, &b3, &page).await })
@@ -1109,7 +1134,7 @@ async fn work_categories_come_from_shared_state_until_the_work_has_local_categor
             &format!("op-{revision}"),
         )
     };
-    let page = json!({
+    let page = parse_page(json!({
         "version": 1,
         "workspaceId": binding.workspace_id,
         "epoch": binding.epoch,
@@ -1128,7 +1153,7 @@ async fn work_categories_come_from_shared_state_until_the_work_has_local_categor
             membership(&other, "cat-favorites", true, 8),
             category("cat-removed", "Removed", 3, true, 9),
         ],
-    });
+    }));
     let b2 = binding.clone();
     with_write_tx(pool, opts, move |conn, ctx| {
         Box::pin(async move { apply_user_state_read_page_in_tx(conn, ctx, &b2, &page).await })
@@ -1177,7 +1202,7 @@ async fn work_categories_come_from_shared_state_until_the_work_has_local_categor
         sqlx::query(
             "INSERT INTO user_state_intent(entity_key, entity_json, value_json) VALUES (?1, ?2, ?3)",
         )
-        .bind(user_state_entity_key(&entity).unwrap())
+        .bind(user_state_entity_key(&parse_ent(entity.clone())).unwrap())
         .bind(entity.to_string())
         .bind(json!({ "included": included }).to_string())
         .execute(pool)
@@ -1240,7 +1265,7 @@ async fn path_only_work_category_lookups_match_synced_source_id_records_and_loca
         "novelPath": "/novel/8256",
         "name": "Synced Novel",
     });
-    let page = json!({
+    let page = parse_page(json!({
         "version": 1,
         "workspaceId": binding.workspace_id,
         "epoch": binding.epoch,
@@ -1274,7 +1299,7 @@ async fn path_only_work_category_lookups_match_synced_source_id_records_and_loca
                 "op-4",
             ),
         ],
-    });
+    }));
     let b2 = binding.clone();
     with_write_tx(pool, opts, move |conn, ctx| {
         Box::pin(async move { apply_user_state_read_page_in_tx(conn, ctx, &b2, &page).await })
@@ -1333,7 +1358,7 @@ async fn path_only_work_category_lookups_match_synced_source_id_records_and_loca
     sqlx::query(
         "INSERT INTO user_state_intent(entity_key, entity_json, value_json) VALUES (?1, ?2, ?3)",
     )
-    .bind(user_state_entity_key(&removal_entity).unwrap())
+    .bind(user_state_entity_key(&parse_ent(removal_entity.clone())).unwrap())
     .bind(removal_entity.to_string())
     .bind(json!({ "included": false }).to_string())
     .execute(&mut *conn)
@@ -1425,7 +1450,7 @@ async fn defer_user_state_for_novel_reopens_only_deferred_records() {
             "op-read-2",
         ),
     ];
-    let page = json!({
+    let page = parse_page(json!({
         "version": 1,
         "workspaceId": binding.workspace_id,
         "epoch": binding.epoch,
@@ -1434,7 +1459,7 @@ async fn defer_user_state_for_novel_reopens_only_deferred_records() {
         "nextCursor": 3,
         "hasMore": false,
         "records": remote,
-    });
+    }));
     let b2 = binding.clone();
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
         Box::pin(async move { apply_user_state_read_page_in_tx(conn, ctx, &b2, &page).await })
@@ -1726,7 +1751,7 @@ async fn projects_pending_records_in_bounded_chunks_without_retrying_skipped_fai
         "op-read-3",
     ));
 
-    let page = json!({
+    let page = parse_page(json!({
         "version": 1,
         "workspaceId": binding.workspace_id,
         "epoch": binding.epoch,
@@ -1735,7 +1760,7 @@ async fn projects_pending_records_in_bounded_chunks_without_retrying_skipped_fai
         "nextCursor": 24,
         "hasMore": false,
         "records": records,
-    });
+    }));
     let b2 = binding.clone();
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
         Box::pin(async move { apply_user_state_read_page_in_tx(conn, ctx, &b2, &page).await })
@@ -1744,7 +1769,7 @@ async fn projects_pending_records_in_bounded_chunks_without_retrying_skipped_fai
     .unwrap();
 
     // Inject one corrupted referenced category record so the valid pending membership triggers MaterializeError::Fatal.
-    let bad_cat_key = user_state_entity_key(&json!({ "kind": "category", "categoryId": "cat-corrupt" })).unwrap();
+    let bad_cat_key = user_state_entity_key(&parse_ent(json!({ "kind": "category", "categoryId": "cat-corrupt" }))).unwrap();
     sqlx::query(
         "INSERT INTO user_state_record(namespace, entity_key, revision, applied_revision, payload) \
          VALUES (?1, ?2, 1, 1, 'not-json')",
@@ -1760,7 +1785,7 @@ async fn projects_pending_records_in_bounded_chunks_without_retrying_skipped_fai
         "work": sample_work(),
         "categoryId": "cat-corrupt",
     });
-    let bad_key = user_state_entity_key(&bad_entity).unwrap();
+    let bad_key = user_state_entity_key(&parse_ent(bad_entity.clone())).unwrap();
     let bad_payload = json!({
         "entity": bad_entity,
         "value": { "included": true },
@@ -1993,12 +2018,12 @@ async fn acknowledge_and_prune_operations_respects_retention_and_preserves_attem
                 ctx,
                 &[
                     (
-                        json!({ "kind": "reading", "work": work_no_id.clone(), "chapter": { "chapterPath": "/chapter/1", "name": "One" } }),
-                        json!({ "progress": 25.0, "readAt": null }),
+                        parse_ent(json!({ "kind": "reading", "work": work_no_id.clone(), "chapter": { "chapterPath": "/chapter/1", "name": "One" } })),
+                        parse_val(json!({ "progress": 25.0, "readAt": null })),
                     ),
                     (
-                        json!({ "kind": "reading", "work": work_no_id, "chapter": { "chapterPath": "/chapter/2", "name": "Two" } }),
-                        json!({ "progress": 50.0, "readAt": null }),
+                        parse_ent(json!({ "kind": "reading", "work": work_no_id, "chapter": { "chapterPath": "/chapter/2", "name": "Two" } })),
+                        parse_val(json!({ "progress": 50.0, "readAt": null })),
                     ),
                 ],
                 false,
@@ -2032,19 +2057,24 @@ async fn acknowledge_and_prune_operations_respects_retention_and_preserves_attem
 
     let op1 = &ops[0];
     let op2 = &ops[1];
-    let op1_id = op1["operationId"].as_str().unwrap().to_string();
-    let op2_id = op2["operationId"].as_str().unwrap().to_string();
-    let op1_receipt = json!({
+    let op1_id = op1.operation_id.clone();
+    let op2_id = op2.operation_id.clone();
+    let op1_receipt = parse_ack(json!({
         "operationId": op1_id,
         "status": "applied",
-        "current": shared_record(op1["entity"].clone(), op1["value"].clone(), 1, &op1_id),
-    });
-    let op2_receipt = json!({
+        "current": shared_record(
+            serde_json::to_value(&op1.entity).unwrap(),
+            serde_json::to_value(&op1.value).unwrap(),
+            1,
+            &op1_id,
+        ),
+    }));
+    let op2_receipt = parse_ack(json!({
         "operationId": op2_id,
         "status": "conflict",
         "reason": "revision-mismatch",
         "current": null,
-    });
+    }));
 
     let b3 = binding.clone();
     let r1 = op1_receipt.clone();
@@ -2195,8 +2225,8 @@ async fn acknowledge_and_prune_operations_respects_retention_and_preserves_attem
                 conn,
                 ctx,
                 &[(
-                    json!({ "kind": "reading", "work": work_no_id_2, "chapter": { "chapterPath": "/chapter/3", "name": "Three" } }),
-                    json!({ "progress": 60.0, "readAt": null }),
+                    parse_ent(json!({ "kind": "reading", "work": work_no_id_2, "chapter": { "chapterPath": "/chapter/3", "name": "Three" } })),
+                    parse_val(json!({ "progress": 60.0, "readAt": null })),
                 )],
                 false,
             )
@@ -2278,8 +2308,8 @@ async fn acknowledge_and_prune_operations_respects_retention_and_preserves_attem
                 conn,
                 ctx,
                 &[(
-                    json!({ "kind": "reading", "work": work_no_id_3, "chapter": { "chapterPath": "/chapter/1-renamed", "name": "One" } }),
-                    json!({ "progress": 80.0, "readAt": 200 }),
+                    parse_ent(json!({ "kind": "reading", "work": work_no_id_3, "chapter": { "chapterPath": "/chapter/1-renamed", "name": "One" } })),
+                    parse_val(json!({ "progress": 80.0, "readAt": 200 })),
                 )],
                 false,
             )
@@ -2334,7 +2364,7 @@ fn strict_parsers_accept_seed_skipped_null_and_validate_retention_and_snapshot()
         "current": null,
     }))
     .unwrap();
-    assert_eq!(skipped.status, "seed-skipped");
+    assert_eq!(skipped.status, UserStateMergeStatusDto::SeedSkipped);
     assert!(skipped.current.is_none());
 
     let retention = parse_user_state_retention_response(&json!({
@@ -2455,10 +2485,10 @@ async fn rebind_modes_seed_cutoff_and_snapshot_reconciliation_preserve_invariant
     })
     .await
     .unwrap();
-    assert!(!ops.value.iter().any(|op| op["entity"]["kind"] == "reading"
-        && op["entity"]["chapter"]["chapterPath"] == "/chapter/1"));
-    assert!(ops.value.iter().any(|op| op["entity"]["kind"] == "reading"
-        && op["entity"]["chapter"]["chapterPath"] == "/chapter/2"));
+    assert!(!ops.value.iter().any(|op| op.entity.kind() == "reading"
+        && op.entity.chapter().map(|c| c.chapter_path.as_str()) == Some("/chapter/1")));
+    assert!(ops.value.iter().any(|op| op.entity.kind() == "reading"
+        && op.entity.chapter().map(|c| c.chapter_path.as_str()) == Some("/chapter/2")));
     let ch1_read_at: Option<i64> = sqlx::query_scalar("SELECT read_at FROM chapter WHERE id = 11")
         .fetch_one(pool)
         .await
@@ -2597,7 +2627,7 @@ async fn rebind_modes_seed_cutoff_and_snapshot_reconciliation_preserve_invariant
                 conn,
                 ctx,
                 &b3_read,
-                &json!({
+                &parse_page(json!({
                     "version": 1,
                     "workspaceId": b3_read.workspace_id,
                     "epoch": b3_read.epoch,
@@ -2606,7 +2636,7 @@ async fn rebind_modes_seed_cutoff_and_snapshot_reconciliation_preserve_invariant
                     "nextCursor": 5,
                     "hasMore": false,
                     "records": [bm1_rec],
-                }),
+                })),
             )
             .await
         })
@@ -2729,10 +2759,10 @@ async fn retention_privacy_multi_workspace_cutoff_mode_a_clear_and_gc_pending_op
     .await
     .unwrap()
     .value;
-    assert!(!ws2_ops.iter().any(|op| op["entity"]["kind"] == "reading"
-        && op["entity"]["chapter"]["chapterPath"] == "/chapter/1"));
-    assert!(ws2_ops.iter().any(|op| op["entity"]["kind"] == "reading"
-        && op["entity"]["chapter"]["chapterPath"] == "/chapter/2"));
+    assert!(!ws2_ops.iter().any(|op| op.entity.kind() == "reading"
+        && op.entity.chapter().map(|c| c.chapter_path.as_str()) == Some("/chapter/1")));
+    assert!(ws2_ops.iter().any(|op| op.entity.kind() == "reading"
+        && op.entity.chapter().map(|c| c.chapter_path.as_str()) == Some("/chapter/2")));
 
     let b3 = UserStateBindingDto {
         server_url: "https://third.example".to_string(),
@@ -2930,7 +2960,7 @@ async fn retention_privacy_multi_workspace_cutoff_mode_a_clear_and_gc_pending_op
                 conn,
                 ctx,
                 &b1_read,
-                &json!({
+                &parse_page(json!({
                     "version": 1,
                     "workspaceId": b1_read.workspace_id,
                     "epoch": b1_read.epoch,
@@ -2939,7 +2969,7 @@ async fn retention_privacy_multi_workspace_cutoff_mode_a_clear_and_gc_pending_op
                     "nextCursor": 10,
                     "hasMore": false,
                     "records": [shared_record(priv_ent, json!({ "progress": 10.0, "readAt": 1750000000 }), 10, "r-10")],
-                }),
+                })),
             )
             .await
         })
@@ -2990,7 +3020,7 @@ async fn retention_privacy_multi_workspace_cutoff_mode_a_clear_and_gc_pending_op
                 conn,
                 ctx,
                 &b1_read2,
-                &json!({
+                &parse_page(json!({
                     "version": 1,
                     "workspaceId": b1_read2.workspace_id,
                     "epoch": b1_read2.epoch,
@@ -2999,7 +3029,7 @@ async fn retention_privacy_multi_workspace_cutoff_mode_a_clear_and_gc_pending_op
                     "nextCursor": 12,
                     "hasMore": false,
                     "records": [bm_rec],
-                }),
+                })),
             )
             .await
         })
@@ -3011,7 +3041,7 @@ async fn retention_privacy_multi_workspace_cutoff_mode_a_clear_and_gc_pending_op
             record_user_state_changes_in_tx(
                 conn,
                 ctx,
-                &[(bm_ent, json!({ "bookmarked": true }))],
+                &[(parse_ent(bm_ent), parse_val(json!({ "bookmarked": true })))],
                 false,
             )
             .await
@@ -3036,7 +3066,7 @@ async fn retention_privacy_multi_workspace_cutoff_mode_a_clear_and_gc_pending_op
     .unwrap()
     .value;
     assert_eq!(before_gc.len(), 1);
-    assert_eq!(before_gc[0]["baseRevision"], json!(12));
+    assert_eq!(before_gc[0].base_revision, 12);
 
     let b1_rec2 = b1.clone();
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
@@ -3074,8 +3104,8 @@ async fn retention_privacy_multi_workspace_cutoff_mode_a_clear_and_gc_pending_op
     .unwrap()
     .value;
     assert_eq!(after_gc.len(), 1);
-    assert_eq!(after_gc[0]["baseRevision"], json!(0));
-    assert_ne!(after_gc[0]["operationId"], before_gc[0]["operationId"]);
+    assert_eq!(after_gc[0].base_revision, 0);
+    assert_ne!(after_gc[0].operation_id, before_gc[0].operation_id);
 }
 
 #[tokio::test]
@@ -3146,7 +3176,7 @@ async fn snapshot_gc_preserves_promoted_private_reading_for_path_keyed_record() 
                 conn,
                 ctx,
                 &b_read,
-                &json!({
+                &parse_page(json!({
                     "version": 1,
                     "workspaceId": b_read.workspace_id,
                     "epoch": b_read.epoch,
@@ -3158,7 +3188,7 @@ async fn snapshot_gc_preserves_promoted_private_reading_for_path_keyed_record() 
                         shared_record(priv_path_ent, json!({ "progress": 10.0, "readAt": 1750000000 }), 9, "r-9"),
                         shared_record(pub_path_ent, json!({ "progress": 65.0, "readAt": 1740000000 }), 10, "r-10"),
                     ],
-                }),
+                })),
             )
             .await
         })
@@ -3491,8 +3521,8 @@ async fn rebind_start_fresh_post_edit_mode_a_same_epoch_and_validation_guards() 
                 conn,
                 ctx,
                 &[(
-                    json!({ "kind": "bookmark", "work": sample_work(), "chapter": { "chapterPath": "/chapter/2", "name": "Two" } }),
-                    json!({ "bookmarked": true }),
+                    parse_ent(json!({ "kind": "bookmark", "work": sample_work(), "chapter": { "chapterPath": "/chapter/2", "name": "Two" } })),
+                    parse_val(json!({ "bookmarked": true })),
                 )],
                 false,
             ).await
@@ -3505,9 +3535,12 @@ async fn rebind_start_fresh_post_edit_mode_a_same_epoch_and_validation_guards() 
         })
     }).await.unwrap().value;
     assert_eq!(post_edit_ops.len(), 1);
-    assert_eq!(post_edit_ops[0]["entity"]["kind"], "bookmark");
-    assert_eq!(post_edit_ops[0]["entity"]["chapter"]["chapterPath"], "/chapter/2");
-    assert!(post_edit_ops[0].get("seed").is_none());
+    assert_eq!(post_edit_ops[0].entity.kind(), "bookmark");
+    assert_eq!(
+        post_edit_ops[0].entity.chapter().map(|c| c.chapter_path.as_str()),
+        Some("/chapter/2")
+    );
+    assert!(!post_edit_ops[0].seed);
 
     let b2_reseed = b2.clone();
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
@@ -3521,9 +3554,9 @@ async fn rebind_start_fresh_post_edit_mode_a_same_epoch_and_validation_guards() 
             prepare_user_state_operations_in_tx(None, conn, ctx, &b2_prep2, &PrepareUserStateOperationsLimitsDto::default()).await
         })
     }).await.unwrap().value;
-    assert!(reseed_ops.iter().any(|op| op["entity"]["kind"] == "reading"
-        && op["entity"]["chapter"]["chapterPath"] == "/chapter/1"
-        && op["seed"] == json!(true)));
+    assert!(reseed_ops.iter().any(|op| op.entity.kind() == "reading"
+        && op.entity.chapter().map(|c| c.chapter_path.as_str()) == Some("/chapter/1")
+        && op.seed));
 
     let b3 = UserStateBindingDto { epoch: "epoch-3".into(), ..sample_binding() };
     let b3_reseed_blocked = b3.clone();
@@ -3590,7 +3623,7 @@ async fn reconcile_snapshot_held_vs_revoked_lineage_dirty_set_cutoff_seed_purge_
     let cat_kept_for_read = cat_kept.clone();
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
         Box::pin(async move {
-            apply_user_state_read_page_in_tx(conn, ctx, &b_read, &json!({
+            apply_user_state_read_page_in_tx(conn, ctx, &b_read, &parse_page(json!({
                 "version": 1, "workspaceId": b_read.workspace_id, "epoch": b_read.epoch,
                 "headRevision": 5, "through": 5, "nextCursor": 5, "hasMore": false,
                 "records": [
@@ -3600,7 +3633,7 @@ async fn reconcile_snapshot_held_vs_revoked_lineage_dirty_set_cutoff_seed_purge_
                     shared_record(cat_kept_for_read, json!({ "name": "Kept", "sort": 0, "deleted": false }), 4, "r4"),
                     shared_record(cat_gone, json!({ "name": "Gone", "sort": 1, "deleted": false }), 5, "r5"),
                 ],
-            })).await
+            }))).await
         })
     }).await.unwrap();
 
@@ -3612,7 +3645,7 @@ async fn reconcile_snapshot_held_vs_revoked_lineage_dirty_set_cutoff_seed_purge_
             record_user_state_changes_in_tx(
                 conn,
                 ctx,
-                &[(json!({ "kind": "category", "categoryId": "alias-gone" }), json!({ "name": "Renamed", "sort": 2, "deleted": false }))],
+                &[(parse_ent(json!({ "kind": "category", "categoryId": "alias-gone" })), parse_val(json!({ "name": "Renamed", "sort": 2, "deleted": false })))],
                 false,
             ).await
         })
@@ -3627,7 +3660,7 @@ async fn reconcile_snapshot_held_vs_revoked_lineage_dirty_set_cutoff_seed_purge_
     sqlx::query("DELETE FROM work_metadata_dirty; INSERT INTO work_metadata_dirty(plugin_id, path) VALUES ('sentinel', '/keep');")
         .execute(pool).await.unwrap();
 
-    let kept_rec = shared_record(cat_kept, json!({ "name": "Kept", "sort": 0, "deleted": false }), 4, "r4");
+    let kept_rec = parse_rec(shared_record(cat_kept, json!({ "name": "Kept", "sort": 0, "deleted": false }), 4, "r4"));
     let b_rec = b.clone();
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
         Box::pin(async move {
@@ -3658,7 +3691,7 @@ async fn reconcile_snapshot_held_vs_revoked_lineage_dirty_set_cutoff_seed_purge_
             prepare_user_state_operations_in_tx(None, conn, ctx, &b_prep, &PrepareUserStateOperationsLimitsDto::default()).await
         })
     }).await.unwrap().value;
-    assert!(!ops.iter().any(|op| op.get("seed") == Some(&json!(true))));
+    assert!(!ops.iter().any(|op| op.seed));
 }
 
 #[tokio::test]
@@ -3840,7 +3873,10 @@ async fn refresh_and_materialize_normalize_empty_and_whitespace_source_novel_ids
     .value;
     assert_eq!(ops.len(), 2);
     for op in &ops {
-        assert!(op["entity"]["work"]["sourceNovelId"].is_null());
+        assert!(op
+            .entity
+            .work()
+            .is_some_and(|w| w.source_novel_id.is_none()));
     }
 
     let ns = super::types::namespace_for(&b);
@@ -3914,7 +3950,7 @@ async fn library_membership_stays_device_local_and_purges_legacy_library_intents
 
     let work = sample_work();
     let library_ent = json!({ "kind": "library", "work": work });
-    let library_key = super::types::user_state_entity_key(&library_ent).unwrap();
+    let library_key = super::types::user_state_entity_key(&parse_ent(library_ent.clone())).unwrap();
     let binding = sample_binding();
     let ns = super::types::namespace_for(&binding);
 
@@ -3959,7 +3995,7 @@ async fn library_membership_stays_device_local_and_purges_legacy_library_intents
     assert_eq!(intent_count, 0);
 
     // Remote library removal must not remove this device's work or clear its download goal.
-    let remove_page = json!({
+    let remove_page = parse_page(json!({
         "version": 1,
         "workspaceId": binding.workspace_id,
         "epoch": binding.epoch,
@@ -3968,7 +4004,7 @@ async fn library_membership_stays_device_local_and_purges_legacy_library_intents
         "nextCursor": 1,
         "hasMore": false,
         "records": [shared_record(library_ent.clone(), json!({ "inLibrary": false, "addedAt": null }), 1, "op-rm")],
-    });
+    }));
     let b2 = binding.clone();
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
         Box::pin(async move { apply_user_state_read_page_in_tx(conn, ctx, &b2, &remove_page).await })
@@ -4036,7 +4072,7 @@ async fn library_membership_stays_device_local_and_purges_legacy_library_intents
         .unwrap();
     assert_eq!(intent_after_local_rm, 0);
 
-    let add_page = json!({
+    let add_page = parse_page(json!({
         "version": 1,
         "workspaceId": binding.workspace_id,
         "epoch": binding.epoch,
@@ -4045,7 +4081,7 @@ async fn library_membership_stays_device_local_and_purges_legacy_library_intents
         "nextCursor": 3,
         "hasMore": false,
         "records": [shared_record(library_ent, json!({ "inLibrary": true, "addedAt": 200 }), 3, "op-add")],
-    });
+    }));
     let b5 = binding.clone();
     with_write_tx(pool, opts.clone(), move |conn, ctx| {
         Box::pin(async move { apply_user_state_read_page_in_tx(conn, ctx, &b5, &add_page).await })
@@ -4284,9 +4320,9 @@ async fn user_state_cursor_query_and_pending_migration_intents_use_indexed_looku
         "chapter": { "chapterPath": "/c9" },
     });
 
-    let src_read_key = user_state_entity_key(&src_read_ent).unwrap();
-    let tgt_resume_key = user_state_entity_key(&tgt_resume_ent).unwrap();
-    let other_read_key = user_state_entity_key(&other_read_ent).unwrap();
+    let src_read_key = user_state_entity_key(&parse_ent(src_read_ent.clone())).unwrap();
+    let tgt_resume_key = user_state_entity_key(&parse_ent(tgt_resume_ent.clone())).unwrap();
+    let other_read_key = user_state_entity_key(&parse_ent(other_read_ent.clone())).unwrap();
 
     for (seq, key, ent, val) in [
         (1_i64, &src_read_key, &src_read_ent, json!({ "progress": 50, "readAt": 100 })),
@@ -4403,4 +4439,65 @@ async fn user_state_cursor_query_and_pending_migration_intents_use_indexed_looku
             .any(|d| d.contains("SEARCH o USING COVERING INDEX user_state_operation_pending_entity_idx")),
         "expected covering index seek on user_state_operation_pending_entity_idx, got: {status_details:?}"
     );
+}
+
+#[test]
+fn typed_user_state_dtos_preserve_wire_format_and_reject_malformed_shapes() {
+    let op: UserStateOperationDto = serde_json::from_value(json!({
+        "operationId": "op-1",
+        "entity": {
+            "kind": "reading",
+            "work": sample_work(),
+            "chapter": { "chapterPath": "/chapter/1", "name": "One" },
+        },
+        "baseRevision": 0,
+        "value": { "progress": 100.0, "readAt": null },
+    }))
+    .unwrap();
+    assert!(!op.seed);
+    let wire = serde_json::to_value(&op).unwrap();
+    assert!(wire.get("seed").is_none());
+    assert_eq!(wire["value"]["progress"], json!(100));
+    assert!(wire["value"]["progress"].is_i64());
+
+    // seed: false must be rejected at serde boundary.
+    assert!(serde_json::from_value::<UserStateOperationDto>(json!({
+        "operationId": "op-2",
+        "entity": { "kind": "category", "categoryId": "cat-1" },
+        "baseRevision": 0,
+        "value": { "name": "Fav", "sort": 1, "deleted": false },
+        "seed": false,
+    }))
+    .is_err());
+
+    // Unknown fields must be rejected at serde boundary.
+    assert!(serde_json::from_value::<UserStateEntityDto>(json!({
+        "kind": "category",
+        "categoryId": "cat-1",
+        "extra": true,
+    }))
+    .is_err());
+
+    // Omitting required nullable keys (e.g. sourceNovelId or resume fields) must be rejected.
+    assert!(serde_json::from_value::<UserStateEntityDto>(json!({
+        "kind": "resume",
+        "work": { "pluginId": "source", "novelPath": "/book", "name": "Book" },
+    }))
+    .is_err());
+    assert!(serde_json::from_value::<UserStateValueDto>(json!({})).is_err());
+
+    // Record and merge result round-trip preserve exact camelCase wire format.
+    let result: UserStateMergeResultDto = serde_json::from_value(json!({
+        "operationId": "op-1",
+        "status": "applied",
+        "current": shared_record(
+            json!({ "kind": "bookmark", "work": sample_work(), "chapter": { "chapterPath": "/c/1" } }),
+            json!({ "bookmarked": true }),
+            3,
+            "op-1",
+        ),
+    }))
+    .unwrap();
+    assert_eq!(result.status, UserStateMergeStatusDto::Applied);
+    assert_eq!(serde_json::to_value(&result).unwrap()["status"], json!("applied"));
 }

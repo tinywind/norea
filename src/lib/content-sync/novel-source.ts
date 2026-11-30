@@ -1,6 +1,6 @@
 import { isAbortError } from "../abort";
 import { getChapterById, type ChapterRow } from "../../db/queries/chapter";
-import { readContentSyncCache, writeContentSyncCache } from "../../db/queries/content-sync";
+import { readServerNovelSourceCache, writeServerNovelSourceCache } from "../../db/queries/content-sync";
 import { getNovelById } from "../../db/queries/novel";
 import { useContentSyncStore } from "../../store/content-sync";
 import {
@@ -31,9 +31,8 @@ export interface ServerNovelSource {
 }
 
 export async function readServerNovelSource(novelId: number): Promise<ServerNovelSource | null> {
-  const saved = await withChapterStorageOperation("read content server source", () => readContentSyncCache(`norea-content-source:${novelId}`));
-  if (saved === null) return null;
-  const source: unknown = JSON.parse(saved);
+  const source: unknown = await withChapterStorageOperation("read content server source", () => readServerNovelSourceCache(novelId));
+  if (source === null) return null;
   if (!source || typeof source !== "object"
     || !("serverUrl" in source) || typeof source.serverUrl !== "string"
     || !("workId" in source) || typeof source.workId !== "string" || !source.workId.trim()) {
@@ -44,8 +43,8 @@ export async function readServerNovelSource(novelId: number): Promise<ServerNove
 
 export async function rememberServerNovelSource(novelId: number, source: ServerNovelSource): Promise<void> {
   if (!source.workId.trim()) throw new Error("Content server work ID is required.");
-  const saved = JSON.stringify({ serverUrl: normalizeContentServerUrl(source.serverUrl), workId: source.workId });
-  await withChapterStorageOperation("save content server source", () => writeContentSyncCache(`norea-content-source:${novelId}`, saved));
+  const normalized = { serverUrl: normalizeContentServerUrl(source.serverUrl), workId: source.workId };
+  await withChapterStorageOperation("save content server source", () => writeServerNovelSourceCache(novelId, normalized));
 }
 
 export async function listServerChapterAvailability(source: ServerNovelSource, signal?: AbortSignal): Promise<{ paths: Map<string, boolean>; numbers: Map<number, boolean> }> {

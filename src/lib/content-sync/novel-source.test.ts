@@ -3,9 +3,16 @@ import type { CatalogEntry } from "./native";
 
 const cache = new Map<string, string>();
 const settings = vi.hoisted(() => ({ serverUrl: "", deviceName: "Tablet", lookupTimeoutSeconds: 3 }));
-vi.mock("../../db/queries/content-sync", () => ({ listNovelMigrations: vi.fn(async () => []), isNovelMigrationSourceHeld: vi.fn(async () => false),
-  readContentSyncCache: vi.fn(async (key: string) => cache.get(key) ?? null),
-  writeContentSyncCache: vi.fn(async (key: string, value: string) => { cache.set(key, value); }),
+vi.mock("../../db/queries/content-sync", () => ({
+  listNovelMigrations: vi.fn(async () => []),
+  isNovelMigrationSourceHeld: vi.fn(async () => false),
+  readServerNovelSourceCache: vi.fn(async (novelId: number) => {
+    const raw = cache.get(`norea-content-source:${novelId}`);
+    return raw ? JSON.parse(raw) : null;
+  }),
+  writeServerNovelSourceCache: vi.fn(async (novelId: number, value: unknown) => {
+    cache.set(`norea-content-source:${novelId}`, JSON.stringify(value));
+  }),
 }));
 vi.mock("../../db/queries/novel", () => ({ getNovelById: vi.fn() }));
 vi.mock("../../db/queries/chapter", () => ({ getChapterById: vi.fn() }));
@@ -16,7 +23,7 @@ vi.mock("./sync", () => ({ downloadServerChapterFromServer: vi.fn(async () => ({
 vi.mock("../plugins/manager", () => ({ pluginManager: { getPlugin: vi.fn(), loadInstalledFromDb: vi.fn(async () => undefined) } }));
 
 import { getNovelById } from "../../db/queries/novel";
-import { readContentSyncCache, writeContentSyncCache } from "../../db/queries/content-sync";
+import { readServerNovelSourceCache, writeServerNovelSourceCache } from "../../db/queries/content-sync";
 import { getChapterById } from "../../db/queries/chapter";
 import { ContentServerError, ContentServerTransportError, contentServerRequest } from "./client";
 import { ChapterStorageError } from "../chapter-storage-error";
@@ -488,7 +495,7 @@ it.each(["chapter", "work", "source"] as const)("preserves %s database failures 
   const failure = new Error("Connection pool closed");
   if (operation === "chapter") vi.mocked(getChapterById).mockRejectedValueOnce(failure);
   if (operation === "work") vi.mocked(getNovelById).mockRejectedValueOnce(failure);
-  if (operation === "source") vi.mocked(readContentSyncCache).mockRejectedValueOnce(failure);
+  if (operation === "source") vi.mocked(readServerNovelSourceCache).mockRejectedValueOnce(failure);
   await expect(tryDownloadServerChapter(job)).rejects.toMatchObject({ code: "chapter-storage-failed", cause: failure });
   expect(registerContentDevice).not.toHaveBeenCalled();
   expect(contentServerRequest).not.toHaveBeenCalled();
@@ -496,7 +503,7 @@ it.each(["chapter", "work", "source"] as const)("preserves %s database failures 
 
 it("preserves a failed content source database write as a storage error", async () => {
   const failure = new Error("Connection pool closed");
-  vi.mocked(writeContentSyncCache).mockRejectedValueOnce(failure);
+  vi.mocked(writeServerNovelSourceCache).mockRejectedValueOnce(failure);
   await expect(rememberServerNovelSource(3, { serverUrl: "http://origin", workId: "work" }))
     .rejects.toMatchObject({ code: "chapter-storage-failed", cause: failure });
 });

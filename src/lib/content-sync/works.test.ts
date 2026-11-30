@@ -10,15 +10,28 @@ vi.mock("../work-metadata", async original => ({
   listStoredNovelMetadata: vi.fn(), readStoredNovelMetadata: vi.fn(), readStoredNovelCover: vi.fn(),
   installStoredNovelMetadata: vi.fn(),
 }));
-vi.mock("../../db/queries/content-sync", () => ({ listNovelMigrations: vi.fn(async () => []), isNovelMigrationSourceHeld: vi.fn(async () => false), readContentSyncCache: vi.fn(), writeContentSyncCache: vi.fn() }));
+vi.mock("../../db/queries/content-sync", () => ({
+  listNovelMigrations: vi.fn(async () => []),
+  isNovelMigrationSourceHeld: vi.fn(async () => false),
+  readWorkSyncCache: vi.fn(),
+  writeWorkSyncCache: vi.fn(),
+  readWorkDeletionExclusionsCache: vi.fn(),
+  writeWorkDeletionExclusionsCache: vi.fn(),
+}));
 vi.mock("../../db/work-metadata", async original => ({ ...await original<typeof import("../../db/work-metadata")>(), readWorkMetadataSyncFile: vi.fn(), readWorkMetadataSyncFiles: vi.fn() }));
 vi.mock("@tauri-apps/plugin-http", () => ({ fetch: vi.fn() }));
 import { fetch as nativeFetch } from "@tauri-apps/plugin-http";
 import { installStoredNovelMetadata, listStoredNovelMetadata, readStoredNovelMetadata, readStoredNovelCover } from "../work-metadata";
-import { listNovelMigrations, readContentSyncCache, writeContentSyncCache } from "../../db/queries/content-sync";
+import {
+  listNovelMigrations,
+  readWorkDeletionExclusionsCache,
+  readWorkSyncCache,
+  writeWorkDeletionExclusionsCache,
+  writeWorkSyncCache,
+} from "../../db/queries/content-sync";
 import { readWorkMetadataSyncFile, readWorkMetadataSyncFiles, storedNovelMetadataFingerprint } from "../../db/work-metadata";
 import { readServerWorkDeletionExclusions } from "./deletion-exclusions";
-import { syncWorkMetadata, contentWorkId, canPullWorkMetadata, recordInstalledWorkMetadata, recordDeletedWorkMetadata, runWorkMetadataSyncOperation, workMetadataFingerprint } from "./works";
+import { syncWorkMetadata, contentWorkId, canPullWorkMetadata, recordInstalledWorkMetadata, recordDeletedWorkMetadata, runWorkMetadataSyncOperation, workMetadataFingerprint, parseWorkSyncCache } from "./works";
 import { releaseMigratedTargetMetadataInTestDb } from "../../test/mock-content-sync-ipc";
 
 const metadata = (name = "Book"): NovelMetadataV1 => ({
@@ -38,8 +51,20 @@ let puts: number;
 beforeEach(() => {
   vi.clearAllMocks(); vi.mocked(listNovelMigrations).mockResolvedValue([]); memory.clear(); localCovers.clear(); revisions.clear(); local = []; remote = undefined; remoteCover = undefined; sequence = 0; puts = 0;
   vi.stubGlobal("window", new EventTarget());
-  vi.mocked(readContentSyncCache).mockImplementation(async key => memory.get(key) ?? null);
-  vi.mocked(writeContentSyncCache).mockImplementation(async (key, value) => { memory.set(key, value); });
+  vi.mocked(readWorkSyncCache).mockImplementation(async server => {
+    const raw = memory.get(`norea-content-works:${server}`);
+    return raw ? JSON.parse(raw) : null;
+  });
+  vi.mocked(writeWorkSyncCache).mockImplementation(async (server, value) => {
+    memory.set(`norea-content-works:${server}`, JSON.stringify(value));
+  });
+  vi.mocked(readWorkDeletionExclusionsCache).mockImplementation(async server => {
+    const raw = memory.get(`norea-content-work-deletions:${server}`);
+    return raw ? JSON.parse(raw) : null;
+  });
+  vi.mocked(writeWorkDeletionExclusionsCache).mockImplementation(async (server, value) => {
+    memory.set(`norea-content-work-deletions:${server}`, JSON.stringify(value));
+  });
   vi.mocked(listStoredNovelMetadata).mockImplementation(async () => structuredClone(local));
   vi.mocked(readWorkMetadataSyncFiles).mockImplementation(async rescan => {
     if (rescan) {
@@ -285,15 +310,15 @@ it("keeps a migration hold excluded even when a newer non-deleted server revisio
 it("records an explicit exclusion without rewriting the active synchronization checkpoint", async () => {
   local = [{ directory: "contents/example/book", metadata: metadata() }];
   const id = await contentWorkId(metadata().identity);
-  const save = vi.mocked(writeContentSyncCache).getMockImplementation()!;
+  const save = vi.mocked(writeWorkSyncCache).getMockImplementation()!;
   let failed = false;
-  vi.mocked(writeContentSyncCache).mockImplementation(async (key, value) => {
-    if (!failed && key === "norea-content-works:http://server") { failed = true; throw new Error("Cache write failed"); }
-    return save(key, value);
+  vi.mocked(writeWorkSyncCache).mockImplementation(async (server, value) => {
+    if (!failed && server === "http://server") { failed = true; throw new Error("Cache write failed"); }
+    return save(server, value);
   });
   await recordDeletedWorkMetadata("http://server", { id, sequence: 1, metadata: metadata(), hasCover: false, deleted: true });
   expect(failed).toBe(false);
-  vi.mocked(writeContentSyncCache).mockImplementation(save);
+  vi.mocked(writeWorkSyncCache).mockImplementation(save);
 
   expect((await syncWorkMetadata("http://server", "device", true, undefined, true)).deletedWorks).toEqual(new Set([id]));
   expect(puts).toBe(0);
@@ -303,7 +328,14 @@ it("rejects invalid work deletion responses without changing the sync cache", as
   const id = await contentWorkId(metadata().identity);
   await expect(recordDeletedWorkMetadata("http://server", { id, sequence: 1, metadata: metadata(), hasCover: false, deleted: false })).rejects.toThrow("deletion");
   await expect(recordDeletedWorkMetadata("http://server", { id: "other-work", sequence: 1, metadata: metadata(), hasCover: false, deleted: true })).rejects.toThrow("deletion");
-  expect(writeContentSyncCache).not.toHaveBeenCalled();
+  expect(writeWorkSyncCache).not.toHaveBeenCalled();
+  expect(writeWorkDeletionExclusionsCache).not.toHaveBeenCalled();
+});
+
+it("rejects malformed stored work sync caches", () => {
+  expect(() => parseWorkSyncCache({ cursor: "bad", fingerprints: {}, fileVersions: {}, deleted: {} })).toThrow("invalid");
+  expect(() => parseWorkSyncCache({ cursor: 1, fingerprints: { a: 1 }, fileVersions: {}, deleted: {} })).toThrow("invalid");
+  expect(() => parseWorkSyncCache({ cursor: 1, fingerprints: {}, fileVersions: {}, deleted: { a: "yes" } })).toThrow("invalid");
 });
 
 it("tracks a remote work without requesting its advertised cover", async () => {
@@ -602,7 +634,7 @@ it("uses the local file index and checkpoints a work page without installing rem
   await syncWorkMetadata("http://server", "device", false);
   expect(listStoredNovelMetadata).not.toHaveBeenCalled();
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
-  expect(writeContentSyncCache).toHaveBeenCalledTimes(1);
+  expect(writeWorkSyncCache).toHaveBeenCalledTimes(1);
   const saved = JSON.parse([...memory.values()][0]);
   expect(Object.keys(saved).sort()).toEqual(["cursor", "deleted", "fileVersions", "fingerprints"]);
   expect(saved.fingerprints).toEqual({});
@@ -695,7 +727,7 @@ it("retries a failed second catalog page without advancing the cursor or install
     return fail ? new Response(null, { status: 503 }) : Response.json({ items: [], cursor: 2, hasMore: false });
   });
   await expect(syncWorkMetadata("http://server", "device", false)).rejects.toThrow("503");
-  expect(writeContentSyncCache).not.toHaveBeenCalled();
+  expect(writeWorkSyncCache).not.toHaveBeenCalled();
   fail = false;
   await syncWorkMetadata("http://server", "device", false);
   expect(JSON.parse([...memory.values()][0]).cursor).toBe(2);
@@ -715,7 +747,7 @@ it("does not install gathered history or advance the cursor after cancellation b
     if (cancelled) throw new Error("Content sync cancelled");
   })).rejects.toThrow("Content sync cancelled");
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
-  expect(writeContentSyncCache).not.toHaveBeenCalled();
+  expect(writeWorkSyncCache).not.toHaveBeenCalled();
 });
 
 it("does not reimport a merged source whose original server copy is still pending", async () => {
@@ -736,7 +768,7 @@ it("releases a committed migration target in the caller transaction without losi
   expect(raw.select).toHaveBeenCalledWith(expect.any(String), ["norea-content-works:http://server"]);
   const stored = JSON.parse(vi.mocked(execute).mock.calls[0]![1]![0] as string);
   expect(stored).toEqual({ cursor: 42, deleted: { other: true }, fingerprints: { other: "kept" }, fileVersions: { unrelated: "kept" } });
-  expect(writeContentSyncCache).not.toHaveBeenCalled();
+  expect(writeWorkSyncCache).not.toHaveBeenCalled();
 });
 
 it("shares the work metadata cache across trailing-slash server URLs and preserves server chapters and cover during local upload", async () => {

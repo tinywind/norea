@@ -13,8 +13,13 @@ const mocks = vi.hoisted(() => ({
   settings: { serverUrl: "http://server", deviceName: "Tablet", lookupTimeoutSeconds: 3 },
 }));
 vi.mock("../../db/queries/content-sync", () => ({
-  readContentSyncCache: vi.fn(async (key: string) => mocks.cache.get(key) ?? null),
-  writeContentSyncCache: vi.fn(async (key: string, value: string) => { mocks.cache.set(key, value); }),
+  readWorkOverrideSyncCache: vi.fn(async (server: string) => {
+    const raw = mocks.cache.get(`norea-content-overrides:${server}`);
+    return raw ? JSON.parse(raw) : null;
+  }),
+  writeWorkOverrideSyncCache: vi.fn(async (server: string, value: unknown) => {
+    mocks.cache.set(`norea-content-overrides:${server}`, JSON.stringify(value));
+  }),
 }));
 vi.mock("../../db/queries/novel", () => ({
   findNovelBySource: vi.fn(async (pluginId: string, path: string) => mocks.novels.get(JSON.stringify([pluginId, path])) ?? null),
@@ -235,4 +240,11 @@ it("dispatches norea-content-state-changed when remote overrides apply and repor
   } finally {
     globalThis.window = originalWindow;
   }
+});
+
+it("rejects malformed stored work override sync caches", async () => {
+  mocks.cache.set("norea-content-overrides:http://server", JSON.stringify({ cursor: "bad", synced: {} }));
+  await expect(getWorkOverrideSyncCursor("http://server")).rejects.toThrow("invalid");
+  mocks.cache.set("norea-content-overrides:http://server", JSON.stringify({ cursor: 1, synced: { work: 123 } }));
+  await expect(getWorkOverrideSyncCursor("http://server")).rejects.toThrow("invalid");
 });

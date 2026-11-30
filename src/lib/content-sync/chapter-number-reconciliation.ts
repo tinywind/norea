@@ -1,7 +1,8 @@
-import { invokeDbQuery } from "../../db/ipc";
-import { writeContentSyncCache } from "../../db/queries/content-sync";
 import {
-  SERVER_CHAPTER_RENUMBER_PREFIX,
+  listPendingServerChapterRenumberJobs,
+  saveServerChapterRenumberJob,
+} from "../../db/queries/content-sync";
+import {
   canonicalChapterNumber,
   assertSourceChapterNumberChangesSupported,
   type ServerChapterRenumberJob,
@@ -11,8 +12,11 @@ import type { WorkMigrationSnapshot } from "./novel-migration-types";
 import { contentWorkId, type WorkCatalogEntry } from "./works";
 import { readServerWorkDeletionExclusions, serverWorkDeletionKey } from "./deletion-exclusions";
 
-function parseJob(payload: string): ServerChapterRenumberJob {
-  const job = JSON.parse(payload) as ServerChapterRenumberJob;
+function validateJob(value: unknown): ServerChapterRenumberJob {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Stored server chapter number reconciliation is invalid. Synchronization was held.");
+  }
+  const job = value as ServerChapterRenumberJob;
   if (job.version !== 1 || typeof job.operationId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(job.operationId) ||
       typeof job.serverUrl !== "string" || !job.identity ||
       [job.identity.pluginId, job.identity.novelId, job.identity.novelPath].some(value => typeof value !== "string" || !value) ||
@@ -44,15 +48,12 @@ function parseJob(payload: string): ServerChapterRenumberJob {
 export async function listPendingChapterNumberReconciliations(server: string): Promise<ServerChapterRenumberJob[]> {
   if (!server.trim()) return [];
   const normalizedServer = normalizeContentServerUrl(server);
-  const payloads = await invokeDbQuery<string[]>(
-    "db_content_sync_list_pending_renumber_reconciliations",
-    { readMode: "queued" },
-  );
-  return payloads.map(parseJob).filter(job => normalizeContentServerUrl(job.serverUrl) === normalizedServer);
+  const jobs = await listPendingServerChapterRenumberJobs();
+  return jobs.map(validateJob).filter(job => normalizeContentServerUrl(job.serverUrl) === normalizedServer);
 }
 
 async function saveJob(job: ServerChapterRenumberJob): Promise<void> {
-  await writeContentSyncCache(SERVER_CHAPTER_RENUMBER_PREFIX + job.operationId, JSON.stringify(job));
+  await saveServerChapterRenumberJob(job);
 }
 
 function sameIdentity(left: ServerChapterRenumberJob["identity"] | undefined, right: ServerChapterRenumberJob["identity"]): boolean {
