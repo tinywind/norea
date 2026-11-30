@@ -247,12 +247,18 @@ export const PluginInstallModes = {
   MultiSource: "multiSource",
 } as const;
 
-export const PLUGIN_INSTALL_MODES = ["single", "multiSource"] as const;
+export const PLUGIN_INSTALL_MODES = [
+  PluginInstallModes.Single,
+  PluginInstallModes.MultiSource,
+] as const;
 
 export type PluginInstallMode = (typeof PLUGIN_INSTALL_MODES)[number];
 
 export function isPluginInstallMode(value: unknown): value is PluginInstallMode {
-  return value === "single" || value === "multiSource";
+  return (
+    value === PluginInstallModes.Single ||
+    value === PluginInstallModes.MultiSource
+  );
 }
 
 export interface PluginItem {

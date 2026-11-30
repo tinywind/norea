@@ -1,6 +1,5 @@
 import type { ChapterContentStorageIdentity } from "../../lib/chapter-content/storage-platform";
-import type { DatabaseReadMode } from "../client";
-import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import { invokeDbMutation, invokeDbQuery, type DbReadMode } from "../ipc";
 
 export interface ChapterCleanupSelection {
   reading: "read" | "all";
@@ -42,7 +41,7 @@ export async function listChapterCleanupCandidates(
     afterId?: number;
     limit?: number;
     chapterId?: number;
-    readMode?: DatabaseReadMode;
+    readMode?: DbReadMode;
   } = {},
 ): Promise<ChapterCleanupCandidate[]> {
   if (selection.categories.mode === "selected") {

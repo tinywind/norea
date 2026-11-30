@@ -58,6 +58,7 @@ const MAX_SAFE_INT_I64: i64 = 9_007_199_254_740_991;
 
 pub const SOURCE_CHAPTER_RENUMBER_PREFIX: &str = "norea-source-chapter-renumber:";
 pub const SERVER_CHAPTER_RENUMBER_PREFIX: &str = "norea-content-chapter-number-reconciliation:";
+const NOREA_FOLDER_PATH_PREFIX: &str = "norea-folder:";
 
 const CHAPTER_SELECT_FIELDS: &str = "\
   id, \
@@ -791,7 +792,7 @@ struct CompositionDisplay {
 
 fn is_fetchable_composition_source(source: &ChapterSourceSnapshotDto) -> bool {
     source.plugin_id != LOCAL_PLUGIN_ID
-        && !source.chapter_path.starts_with("norea-folder:")
+        && !source.chapter_path.starts_with(NOREA_FOLDER_PATH_PREFIX)
         && !source.chapter_path.starts_with("norea-composed:")
 }
 
@@ -1218,7 +1219,7 @@ pub async fn get_latest_source_chapter_anchor_in_conn(
     let mut latest: Option<LatestSourceChapterAnchorDto> = None;
     for row in rows {
         let path: String = row.get("path");
-        if path.starts_with("norea-folder:") {
+        if path.starts_with(NOREA_FOLDER_PATH_PREFIX) {
             continue;
         }
         let Some(raw_num): Option<String> = row.get("chapter_number") else {
@@ -3051,10 +3052,6 @@ pub async fn list_chapter_storage_rows_in_conn(
         .collect())
 }
 
-fn canonical_renumber_chapter_number(value: &str) -> Option<String> {
-    canonical_chapter_number_str(value)
-}
-
 fn is_valid_plugin_dir_id(plugin_id: &str) -> bool {
     is_storage_id(plugin_id)
         && !plugin_id.is_empty()
@@ -3079,7 +3076,7 @@ pub(crate) fn chapter_storage_relative_dir_for_work(
         return Err("Plugin-owned novel ID is required for storage.".to_string());
     }
     let seq = match chapter_number {
-        Some(num) => canonical_renumber_chapter_number(num)
+        Some(num) => canonical_chapter_number_str(num)
             .ok_or_else(|| "Chapter storage sequence must be a decimal number.".to_string())?,
         None if position > 0 => position.to_string(),
         None => return Err("Chapter storage sequence must be a nonnegative number.".to_string()),
@@ -3095,7 +3092,7 @@ pub fn assert_source_chapter_number_changes_supported(
     }
     for change in changes {
         for value in [&change.chapter_number, &change.next_chapter_number] {
-            let ok = canonical_renumber_chapter_number(value).as_deref() == Some(value.as_str())
+            let ok = canonical_chapter_number_str(value).as_deref() == Some(value.as_str())
                 && value
                     .parse::<i64>()
                     .is_ok_and(|n| n > 0 && n <= MAX_SAFE_INT_I64);
@@ -3108,7 +3105,7 @@ pub fn assert_source_chapter_number_changes_supported(
         }
         if change.next_path.trim().is_empty()
             || change.next_path.len() > 4096
-            || change.next_path.starts_with("norea-folder:")
+            || change.next_path.starts_with(NOREA_FOLDER_PATH_PREFIX)
         {
             return Err(
                 "Chapter number reconciliation requires an actual source path of at most 4096 characters."
@@ -3141,7 +3138,7 @@ pub fn plan_source_chapter_number_changes(
     let mut source_id_counts: HashMap<String, usize> = HashMap::new();
     for ch in incoming {
         if let Some(ref sid) = ch.source_chapter_id {
-            if let Some(canon) = canonical_renumber_chapter_number(sid) {
+            if let Some(canon) = canonical_chapter_number_str(sid) {
                 *source_id_counts.entry(canon).or_default() += 1;
             }
         }
@@ -3179,17 +3176,17 @@ pub fn plan_source_chapter_number_changes(
             );
         }
         let next_num_raw = format_f64_js(ch.chapter_number);
-        let next_number = canonical_renumber_chapter_number(&next_num_raw)
+        let next_number = canonical_chapter_number_str(&next_num_raw)
             .ok_or_else(|| "Source chapter number is invalid.".to_string())?;
 
         let mut matched = only(stored_by_path.get(ch.path.as_str()))?;
         if matched.is_none() {
-            let folder_key = format!("norea-folder:{next_number}");
+            let folder_key = format!("{NOREA_FOLDER_PATH_PREFIX}{next_number}");
             if let Some(current) = only(stored_by_path.get(folder_key.as_str()))? {
                 if current
                     .chapter_number
                     .as_deref()
-                    .and_then(canonical_renumber_chapter_number)
+                    .and_then(canonical_chapter_number_str)
                     .as_deref()
                     == Some(next_number.as_str())
                 {
@@ -3201,7 +3198,7 @@ pub fn plan_source_chapter_number_changes(
             if let Some(source_id) = ch
                 .source_chapter_id
                 .as_deref()
-                .and_then(canonical_renumber_chapter_number)
+                .and_then(canonical_chapter_number_str)
             {
                 if let Ok(sid_num) = source_id.parse::<f64>() {
                     if sid_num < minimum || sid_num > maximum {
@@ -3211,12 +3208,12 @@ pub fn plan_source_chapter_number_changes(
                                     .to_string(),
                             );
                         }
-                        let legacy_key = format!("norea-folder:{source_id}");
+                        let legacy_key = format!("{NOREA_FOLDER_PATH_PREFIX}{source_id}");
                         if let Some(legacy) = only(stored_by_path.get(legacy_key.as_str()))? {
                             if legacy
                                 .chapter_number
                                 .as_deref()
-                                .and_then(canonical_renumber_chapter_number)
+                                .and_then(canonical_chapter_number_str)
                                 .as_deref()
                                 == Some(source_id.as_str())
                             {
@@ -3237,7 +3234,7 @@ pub fn plan_source_chapter_number_changes(
         let Some(previous_number) = matched
             .chapter_number
             .as_deref()
-            .and_then(canonical_renumber_chapter_number)
+            .and_then(canonical_chapter_number_str)
         else {
             continue;
         };
@@ -3249,7 +3246,7 @@ pub fn plan_source_chapter_number_changes(
             .filter(|row| {
                 row.chapter_number
                     .as_deref()
-                    .and_then(canonical_renumber_chapter_number)
+                    .and_then(canonical_chapter_number_str)
                     .as_deref()
                     == Some(previous_number.as_str())
             })
@@ -3317,7 +3314,7 @@ pub fn plan_source_chapter_number_changes(
                 && (ch
                     .chapter_number
                     .as_deref()
-                    .and_then(canonical_renumber_chapter_number)
+                    .and_then(canonical_chapter_number_str)
                     .as_deref()
                     == Some(change.next_chapter_number.as_str())
                     || ch.path == change.next_path)
@@ -3405,7 +3402,7 @@ pub async fn apply_source_chapter_number_changes_in_tx(
                 && (r.path == change.next_path
                     || r.chapter_number
                         .as_deref()
-                        .and_then(canonical_renumber_chapter_number)
+                        .and_then(canonical_chapter_number_str)
                         .as_deref()
                         == Some(change.next_chapter_number.as_str()))
         });
@@ -3414,7 +3411,7 @@ pub async fn apply_source_chapter_number_changes_in_tx(
                 && ch
                     .chapter_number
                     .as_deref()
-                    .and_then(canonical_renumber_chapter_number)
+                    .and_then(canonical_chapter_number_str)
                     .as_deref()
                     == Some(change.chapter_number.as_str())
         });
@@ -3498,7 +3495,7 @@ pub async fn apply_source_chapter_number_changes_in_tx(
                         JsonValue::String(s) => s.clone(),
                         _ => String::new(),
                     };
-                    if let Some(canon) = canonical_renumber_chapter_number(&num_str) {
+                    if let Some(canon) = canonical_chapter_number_str(&num_str) {
                         if let Some(&replacement) = replacements.get(canon.as_str()) {
                             let rep_num: i64 = replacement.parse().map_err(|_| {
                                 "Stored chapter number mapping is invalid.".to_string()

@@ -2,20 +2,21 @@ import { isStorageId } from "./storage-id";
 import { resolvedChapterStorageDir, resolvedNovelStorageDir } from "./chapter-storage-resolution";
 
 export const CONTENTS_ROOT_DIR = "contents";
+const DECIMAL_CHAPTER_NUMBER_PATTERN = /^\d+(?:\.\d+)?$/;
 
 export interface ChapterStorageNovelPathInput {
-  id?: number | null;
-  name?: string | null;
-  path?: string | null;
-  pluginId?: string | null;
+  id?: number;
+  name?: string;
+  path?: string;
+  pluginId?: string;
   sourceNovelId?: string | null;
 }
 
 export interface ChapterStorageChapterPathInput {
   chapterNumber?: string | null;
-  id?: number | null;
-  name?: string | null;
-  position?: number | null;
+  id?: number;
+  name?: string;
+  position?: number;
 }
 
 function safeSegment(value: string | null | undefined, fallback: string): string {
@@ -30,13 +31,13 @@ function safeSegment(value: string | null | undefined, fallback: string): string
 
 export function chapterStorageDirectoryName(chapter: ChapterStorageChapterPathInput): string {
   const value = chapter.chapterNumber ?? (chapter.position != null && chapter.position > 0 ? chapter.position : undefined);
-  if (typeof value === "string" && !/^\d+(?:\.\d+)?$/.test(value)) throw new Error("Chapter storage sequence must be a decimal number.");
+  if (typeof value === "string" && !DECIMAL_CHAPTER_NUMBER_PATTERN.test(value)) throw new Error("Chapter storage sequence must be a decimal number.");
   const number = Number(value);
   if (value == null || String(value).trim() === "" || !Number.isFinite(number) || number < 0) {
     throw new Error("Chapter storage sequence must be a nonnegative number.");
   }
   const sequence = String(number);
-  if (!/^\d+(?:\.\d+)?$/.test(sequence)) throw new Error("Chapter storage sequence must use decimal notation.");
+  if (!DECIMAL_CHAPTER_NUMBER_PATTERN.test(sequence)) throw new Error("Chapter storage sequence must use decimal notation.");
   return sequence;
 }
 

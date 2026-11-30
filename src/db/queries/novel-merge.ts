@@ -7,8 +7,7 @@ import type {
   NovelMigrationTargetMetadata,
   WorkMigrationSnapshot,
 } from "../../lib/content-sync/novel-migration-types";
-import type { DatabaseReadMode } from "../client";
-import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import { invokeDbMutation, invokeDbQuery, type DbReadMode } from "../ipc";
 
 export type NovelMergeChapterDecision =
   | {
@@ -78,7 +77,7 @@ export async function findNovelMergeTargetPreview(
   pluginId: string,
   path: string,
   sourceNovelId: string,
-  readMode?: DatabaseReadMode,
+  readMode?: DbReadMode,
 ): Promise<NovelMergeTargetPreviewRecord | null> {
   return invokeDbQuery<NovelMergeTargetPreviewRecord | null>(
     "db_novel_merge_find_target_preview",

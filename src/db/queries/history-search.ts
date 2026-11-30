@@ -1,6 +1,5 @@
 import { clampRouteQueryLimit } from "../../lib/performance-budgets";
-import type { DatabaseReadMode } from "../client";
-import { invokeDbQuery } from "../ipc";
+import { invokeDbQuery, type DbReadMode } from "../ipc";
 import type { RecentlyReadEntry } from "./chapter";
 
 export const HISTORY_PAGE_SIZE = 50;
@@ -33,7 +32,7 @@ export async function listReadingHistoryPage({
   cursor?: HistoryCursor | null;
   limit?: number;
   progress?: HistoryProgressFilter;
-  readMode?: DatabaseReadMode;
+  readMode?: DbReadMode;
   search?: string;
 } = {}): Promise<HistoryPage> {
   const pageSize = clampRouteQueryLimit(limit, HISTORY_PAGE_SIZE);

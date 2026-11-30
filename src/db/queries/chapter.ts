@@ -15,8 +15,7 @@ import {
   assertByteBudget,
   clampRouteQueryLimit,
 } from "../../lib/performance-budgets";
-import type { DatabaseReadMode } from "../client";
-import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import { invokeDbMutation, invokeDbQuery, type DbReadMode } from "../ipc";
 import type {
   NovelDownloadGoal,
   RememberedNovelChapter,
@@ -73,7 +72,7 @@ function getUtf8ByteLength(value: string): number {
 
 export async function listChaptersByNovel(
   novelId: number,
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<ChapterListRow[]> {
   return invokeDbQuery<ChapterListRow[]>("db_chapter_list_by_novel", {
     novelId,
@@ -150,7 +149,7 @@ export async function listUnqueuedChapterDownloads(
 
 export async function getChapterById(
   chapterId: number,
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<ChapterRow | null> {
   return invokeDbQuery<ChapterRow | null>("db_chapter_get_by_id", {
     chapterId,
@@ -600,7 +599,7 @@ export async function listLibraryUpdates(
   limit: number = DEFAULT_UPDATES_LIMIT,
   cursor: LibraryUpdatesCursor | null = null,
   scope: LibraryUpdatesScope = "new",
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<LibraryUpdateEntry[]> {
   const normalizedLimit = clampRouteQueryLimit(limit, DEFAULT_UPDATES_LIMIT);
   return invokeDbQuery<LibraryUpdateEntry[]>(
@@ -615,7 +614,7 @@ export async function listLibraryUpdates(
 /** Unread chapters found by checks since `seenAt` (Unix seconds), for the Updates badge. */
 export async function countNewLibraryChaptersSince(
   seenAt: number,
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<number> {
   return invokeDbQuery<number>("db_chapter_count_new_since", {
     seenAt,
@@ -627,7 +626,7 @@ export async function listLibraryUpdatesPage(
   limit: number = DEFAULT_UPDATES_LIMIT,
   cursor: LibraryUpdatesCursor | null = null,
   scope: LibraryUpdatesScope = "new",
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<LibraryUpdatesPage> {
   const normalizedLimit = clampRouteQueryLimit(limit, DEFAULT_UPDATES_LIMIT);
   const rows = await listLibraryUpdates(

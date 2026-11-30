@@ -77,6 +77,16 @@ export interface CopyWorkMigrationChapterRequest {
   };
 }
 
+export const PENDING_NOVEL_MIGRATION_STATUSES = [
+  "pending",
+  "failed",
+  "blocked",
+  "completed",
+] as const;
+
+export type PendingNovelMigrationStatus =
+  (typeof PENDING_NOVEL_MIGRATION_STATUSES)[number];
+
 export interface PendingNovelMigration {
   version: 1;
   operationId: string;
@@ -89,7 +99,7 @@ export interface PendingNovelMigration {
   targetMetadata?: NovelMigrationTargetMetadata;
   targetCoverDeletionRevision?: string;
   pendingCopyRequest?: CopyWorkMigrationChapterRequest;
-  status: "pending" | "failed" | "blocked" | "completed";
+  status: PendingNovelMigrationStatus;
   createdAt: number;
   updatedAt: number;
   attempts: number;

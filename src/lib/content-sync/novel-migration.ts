@@ -21,6 +21,8 @@ export class PendingNovelMigrationError extends Error {
   }
 }
 
+const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
+
 class MigrationReviewRequiredError extends Error {}
 
 function sameIdentity(left: MigrationWorkIdentity, right: MigrationWorkIdentity): boolean {
@@ -118,7 +120,7 @@ function verifiedTargetMetadata(job: PendingNovelMigration): NovelMigrationTarge
   try {
     const parsed = parseNovelMetadata({ schemaVersion: 1, identity: job.target, novel: expected.novel, cover: expected.cover, chapters: {} });
     if (parsed.novel.isLocal || !sameMetadata(parsed.novel, expected.novel) || !sameMetadata(parsed.cover, expected.cover)
-      || (expected.cover === null ? expected.coverSha256 !== null : typeof expected.coverSha256 !== "string" || !/^[a-f0-9]{64}$/.test(expected.coverSha256))) throw new Error();
+      || (expected.cover === null ? expected.coverSha256 !== null : typeof expected.coverSha256 !== "string" || !SHA256_HEX_PATTERN.test(expected.coverSha256))) throw new Error();
   } catch {
     throw new MigrationReviewRequiredError("The captured target metadata proof is invalid. Its original server copy was retained.");
   }
@@ -138,7 +140,7 @@ function targetCoverNeedsRemoval(job: PendingNovelMigration, target: WorkMigrati
   if (!sameIdentity(metadata.identity, job.target) || !sameMetadata(metadata.novel, expected.novel)) {
     throw new MigrationReviewRequiredError("The server target metadata does not match the latest source result. Its original server copy was retained.");
   }
-  if (digest !== null && (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest))) {
+  if (digest !== null && (typeof digest !== "string" || !SHA256_HEX_PATTERN.test(digest))) {
     throw new MigrationReviewRequiredError("The server target cover proof is invalid.");
   }
   if (expected.cover === null) return metadata.cover !== null || digest !== null;

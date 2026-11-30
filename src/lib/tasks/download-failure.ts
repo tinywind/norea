@@ -10,6 +10,10 @@ import { errorHttpStatus, isHttpNotFoundError } from "../http/status-error";
 import { isNetworkUnavailableError } from "../network";
 import { isPluginVpnUnavailableError } from "../plugin-vpn-traffic";
 import { normalizeSourceAccessRequiredError } from "../plugins/source-access";
+import {
+  ChapterCaptureErrorCodes,
+  SourceAccessChallengeKinds,
+} from "../plugins/types";
 import { redactUrlsForLog } from "../url-log";
 
 /** Consecutive single-chapter failures allowed before pausing a source queue. */
@@ -142,7 +146,9 @@ export function isSourceSiteMovedFailure(error: unknown): boolean {
 export function isContentRejectedFailure(error: unknown): boolean {
   return matchesErrorChain(
     error,
-    (current) => errorCode(current) === "content-rejected" || CONTENT_REJECTED.test(describeError(current)),
+    (current) =>
+      errorCode(current) === ChapterCaptureErrorCodes.ContentRejected ||
+      CONTENT_REJECTED.test(describeError(current)),
   );
 }
 
@@ -150,7 +156,9 @@ export function isContentRejectedFailure(error: unknown): boolean {
 export function isSourceForbiddenFailure(error: unknown): boolean {
   if (errorCode(error) === "content-server-request-failed") return false;
   const access = normalizeSourceAccessRequiredError(error);
-  return access ? access.challenge.kind === "forbidden" : errorHttpStatus(error) === 403;
+  return access
+    ? access.challenge.kind === SourceAccessChallengeKinds.Forbidden
+    : errorHttpStatus(error) === 403;
 }
 
 /**

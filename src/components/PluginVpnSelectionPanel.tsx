@@ -140,7 +140,7 @@ export interface PluginVpnUrlTestPresentation {
   values?: Record<string, string | number>;
   tone: UrlTestTone;
   /** The failure reason shown under the badge. */
-  detail: string | null;
+  detail?: string;
   /** Translated guidance shown under the badge instead of `detail`. */
   detailKey?: TranslationKey;
 }
@@ -150,12 +150,12 @@ export function pluginVpnUrlTestPresentation(outcome: PluginVpnUrlTestOutcome, l
   switch (outcome.kind) {
     case "ok":
       return outcome.status === null
-        ? { key: "settings.data.pluginVpn.urlTest.result.okWithoutStatus", values: { ms: outcome.elapsedMs.toLocaleString(locale) }, tone: "ok", detail: null }
-        : { key: "settings.data.pluginVpn.urlTest.result.ok", values: { status: outcome.status, ms: outcome.elapsedMs.toLocaleString(locale) }, tone: "ok", detail: null };
+        ? { key: "settings.data.pluginVpn.urlTest.result.okWithoutStatus", values: { ms: outcome.elapsedMs.toLocaleString(locale) }, tone: "ok" }
+        : { key: "settings.data.pluginVpn.urlTest.result.ok", values: { status: outcome.status, ms: outcome.elapsedMs.toLocaleString(locale) }, tone: "ok" };
     case "httpError":
-      return { key: "settings.data.pluginVpn.urlTest.result.httpError", values: { status: outcome.status, ms: outcome.elapsedMs.toLocaleString(locale) }, tone: "warn", detail: null };
+      return { key: "settings.data.pluginVpn.urlTest.result.httpError", values: { status: outcome.status, ms: outcome.elapsedMs.toLocaleString(locale) }, tone: "warn" };
     case "cloudflareChallenge":
-      return { key: "settings.data.pluginVpn.urlTest.result.cloudflare", values: { status: outcome.status }, tone: "warn", detail: null };
+      return { key: "settings.data.pluginVpn.urlTest.result.cloudflare", values: { status: outcome.status }, tone: "warn" };
     case "connectionFailed":
       return { key: "settings.data.pluginVpn.urlTest.result.connectionFailed", tone: "danger", detail: outcome.reason };
     case "requestFailed":
@@ -164,17 +164,15 @@ export function pluginVpnUrlTestPresentation(outcome: PluginVpnUrlTestOutcome, l
       return {
         key: outcome.stage === "connect" ? "settings.data.pluginVpn.urlTest.result.connectTimedOut" : "settings.data.pluginVpn.urlTest.result.requestTimedOut",
         tone: "danger",
-        detail: null,
       };
     case "credentialsRequired":
-      return { key: "settings.data.pluginVpn.urlTest.result.credentialsRequired", tone: "warn", detail: null };
+      return { key: "settings.data.pluginVpn.urlTest.result.credentialsRequired", tone: "warn" };
     case "inUse":
-      return { key: "settings.data.pluginVpn.urlTest.result.inUse", tone: "warn", detail: null };
+      return { key: "settings.data.pluginVpn.urlTest.result.inUse", tone: "warn" };
     case "browserUnavailable":
       return {
         key: "settings.data.pluginVpn.urlTest.result.browserUnavailable",
         tone: "warn",
-        detail: null,
         detailKey: "settings.data.pluginVpn.urlTest.result.browserUnavailableHelp",
       };
     case "error":

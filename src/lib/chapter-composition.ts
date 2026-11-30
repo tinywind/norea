@@ -1,4 +1,5 @@
-import type { ChapterContentType } from "./chapter-content";
+import { isKnownChapterContentType, type ChapterContentType } from "./chapter-content";
+import { LOCAL_PLUGIN_ID } from "./plugins/types";
 import { isStorageId } from "./storage-id";
 
 /** The upstream values are retained independently of the user's final chapter list. */
@@ -39,7 +40,6 @@ export interface ChapterCompositionV1 {
   entries: ChapterCompositionEntry[];
 }
 
-const CONTENT_TYPES = new Set(["html", "text", "pdf", "markdown", "epub"]);
 const MAX_COMPOSITION_BYTES = 16 * 1024 * 1024;
 
 function object(value: unknown): Record<string, unknown> {
@@ -75,7 +75,7 @@ function parseSource(raw: unknown): ChapterSourceSnapshot {
   if (/^(?:https?:)?\/\//i.test(novelPath) || novelPath.startsWith("norea-folder:")) {
     throw new Error("Chapter composition: expected a source work path");
   }
-  if (!CONTENT_TYPES.has(value.contentType as string)) throw new Error("Chapter composition: invalid source content type");
+  if (!isKnownChapterContentType(value.contentType)) throw new Error("Chapter composition: invalid source content type");
   return {
     pluginId: value.pluginId,
     novelId: value.novelId,
@@ -86,7 +86,7 @@ function parseSource(raw: unknown): ChapterSourceSnapshot {
     name: text(value.name)!,
     position: integer(value.position),
     page: text(value.page)!,
-    contentType: value.contentType as ChapterContentType,
+    contentType: value.contentType,
     releaseTime: text(value.releaseTime, true),
   };
 }
@@ -175,7 +175,7 @@ export function isFetchableCompositionSource(
   source: Pick<ChapterSourceSnapshot, "pluginId" | "chapterPath">,
 ): boolean {
   return (
-    source.pluginId !== "local" &&
+    source.pluginId !== LOCAL_PLUGIN_ID &&
     !NON_FETCHABLE_COMPOSITION_CHAPTER_PREFIXES.some((prefix) =>
       source.chapterPath.startsWith(prefix),
     )

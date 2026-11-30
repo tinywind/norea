@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../../strings/languages/en/app.json";
 import ko from "../../../strings/languages/ko/app.json";
-import type { LibraryNovelSummary } from "../../db/queries/novel";
+import type { LibraryNovelSummary, LibraryStatusFilter } from "../../db/queries/novel";
+import type { NovelStatusValue } from "../../lib/plugins/types";
 
 const locale = vi.hoisted(() => ({ strings: {} as Record<string, string> }));
 vi.mock("../../i18n", () => ({
@@ -62,7 +63,7 @@ function OptionsProbe({
   ],
 }: {
   sources?: Array<{ pluginId: string; pluginName: string | null; totalNovels: number }>;
-  statuses?: Array<{ status: string; totalNovels: number }>;
+  statuses?: LibraryStatusFilter[];
   tags?: Array<{ tag: string; totalNovels: number }>;
 }) {
   rendered = FilterOptions({
@@ -207,8 +208,8 @@ describe("LibraryViewOptions", () => {
           { status: "Ongoing", totalNovels: 34 },
           { status: "Completed", totalNovels: 6 },
           { status: "On Hiatus", totalNovels: 1 },
-          { status: "\uC5F0\uC7AC\uC911", totalNovels: 1 },
-          { status: "Unknown", totalNovels: 2 },
+          { status: "\uC5F0\uC7AC\uC911" as NovelStatusValue, totalNovels: 1 },
+          { status: "Unknown" as NovelStatusValue, totalNovels: 2 },
         ]}
       />,
     );

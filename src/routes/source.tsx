@@ -35,10 +35,7 @@ import { useQuickAddToLibrary } from "../components/browse/use-quick-add";
 import { useInstalledPlugins } from "../components/browse/use-plugin-catalog";
 import { IconButton } from "../components/IconButton";
 import { NearEndSentinel } from "../components/NearEndSentinel";
-import {
-  PluginFilters,
-  type ResolvedFilterValues,
-} from "../components/PluginFilters";
+import { PluginFilters } from "../components/PluginFilters";
 import { ReaderSettingsPanel } from "../components/ReaderSettingsPanel";
 import { SourceAccessNotice } from "../components/SourceAccessVerifyButton";
 import { SourceNovelCover } from "../components/SourceNovelCover";
@@ -62,6 +59,7 @@ import {
   emptySourceFilterValues,
   readSourceFilters,
   writeSourceFilters,
+  type SourceFilterValues,
 } from "../lib/plugins/source-filter-storage";
 import type { NovelItem, Plugin } from "../lib/plugins/types";
 import {
@@ -218,7 +216,7 @@ export function canLoadSourceListing(
   );
 }
 
-function countActiveFilters(filters: ResolvedFilterValues): number {
+function countActiveFilters(filters: SourceFilterValues): number {
   return Object.values(filters).filter((entry) => {
     const value = entry.value;
     if (Array.isArray(value)) return value.length > 0;
@@ -283,7 +281,7 @@ function formatActiveFilter(
 
 export function getActiveFilterLabels(
   schema: Filters,
-  filters: ResolvedFilterValues,
+  filters: SourceFilterValues,
 ): Array<{ key: string; label: string }> {
   return Object.entries(schema).flatMap(([key, filter]) => {
     const label = formatActiveFilter(filter, filters[key]?.value);
@@ -499,14 +497,14 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [readerSettingsOpen, setReaderSettingsOpen] = useState(false);
   const openTaskRef = useRef<TaskHandle<number> | null>(null);
-  const initialFilters = useMemo<ResolvedFilterValues>(
+  const initialFilters = useMemo<SourceFilterValues>(
     () => (plugin?.filters ? readSourceFilters(plugin, plugin.filters) : {}),
     [plugin],
   );
   const [pendingFilters, setPendingFilters] =
-    useState<ResolvedFilterValues>(initialFilters);
+    useState<SourceFilterValues>(initialFilters);
   const [activeFilters, setActiveFilters] =
-    useState<ResolvedFilterValues>(initialFilters);
+    useState<SourceFilterValues>(initialFilters);
   const [filterOwner, setFilterOwner] = useState<Plugin | undefined>(plugin);
 
   useEffect(() => {
@@ -818,7 +816,7 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
     />
   );
 
-  const applyFilters = (filters: ResolvedFilterValues) => {
+  const applyFilters = (filters: SourceFilterValues) => {
     closeSearch();
     setActiveFilters(filters);
     writeSourceFilters(plugin, filters);

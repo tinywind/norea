@@ -17,6 +17,7 @@ use super::{DbMutationEnvelope, ReadMode};
 pub const UNCATEGORIZED_CATEGORY_ID: i64 = -1;
 const CATEGORY_BUSY_RETRIES: u32 = 3;
 const CATEGORY_MEMBERSHIP_CHUNK: usize = 500;
+const CATEGORY_WORK_NOT_FOUND_ERROR: &str = "novel-category:work-not-found";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -443,7 +444,7 @@ pub async fn set_novel_categories_in_tx(
     category_ids: &[i64],
 ) -> Result<(), String> {
     if novel_id <= 0 {
-        return Err("novel-category:work-not-found".to_string());
+        return Err(CATEGORY_WORK_NOT_FOUND_ERROR.to_string());
     }
     let mut unique_category_ids = Vec::new();
     let mut seen_categories = HashSet::new();
@@ -461,7 +462,7 @@ pub async fn set_novel_categories_in_tx(
             .await
             .map_err(|err| format!("db category: check work: {err}"))?;
     if work_exists.is_none() {
-        return Err("novel-category:work-not-found".to_string());
+        return Err(CATEGORY_WORK_NOT_FOUND_ERROR.to_string());
     }
 
     if !unique_category_ids.is_empty() {

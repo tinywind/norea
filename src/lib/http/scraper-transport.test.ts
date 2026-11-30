@@ -17,7 +17,8 @@ import {
   desktopWebviewExtract,
   desktopWebviewFetch,
 } from "./scraper-transport";
-import type { FetchResultWire, PluginFetchPriority } from "./types";
+import type { TaskPriority } from "../tasks/task-types";
+import type { FetchResultWire } from "./types";
 
 const invokeMock = vi.mocked(invoke);
 
@@ -38,7 +39,7 @@ function response(url: string): FetchResultWire {
 function fetchRequest(
   url: string,
   options: {
-    priority?: PluginFetchPriority;
+    priority?: TaskPriority;
     signal?: AbortSignal;
     scraperExecutor?: "immediate" | "pool:0";
   } = {},

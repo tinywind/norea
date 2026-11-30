@@ -1,9 +1,13 @@
 import { invokeDbMutation, invokeDbQuery } from "../../db/ipc";
 import type { ContentSyncCacheRow } from "../../db/schema";
 import { isChapterPayloadInventory, type ChapterPayloadInventory } from "../chapter-content/inventory";
+import { LOCAL_PLUGIN_ID } from "../plugins/types";
 import { canonicalMetadataValue, parseNovelMetadata, type NovelMetadataV1 } from "../work-metadata/schema";
 import { normalizeContentServerUrl } from "./client";
-import type { MigrationWorkIdentity } from "./novel-migration-types";
+import {
+  PENDING_NOVEL_MIGRATION_STATUSES,
+  type MigrationWorkIdentity,
+} from "./novel-migration-types";
 
 export interface MigrationLineageWork {
   id: string;
@@ -57,7 +61,13 @@ export interface WorkMigrationLineage {
   active: boolean;
 }
 
-export type IncomingMigrationStatus = "pending" | "failed" | "blocked" | "completed" | "inactive";
+export const INCOMING_MIGRATION_STATUSES = [
+  ...PENDING_NOVEL_MIGRATION_STATUSES,
+  "inactive",
+] as const;
+
+export type IncomingMigrationStatus =
+  (typeof INCOMING_MIGRATION_STATUSES)[number];
 
 export interface IncomingMigrationSummary {
   version: 1;
@@ -134,7 +144,7 @@ function array(value: unknown): unknown[] {
 function work(value: unknown): MigrationLineageWork {
   const input = object(value);
   const metadata = parseNovelMetadata(input.metadata);
-  if (metadata.novel.isLocal || metadata.identity.pluginId === "local" ||
+  if (metadata.novel.isLocal || metadata.identity.pluginId === LOCAL_PLUGIN_ID ||
       canonical(input.identity) !== canonical(metadata.identity) ||
       /[\u0000-\u001f\u007f]/.test(metadata.identity.novelPath)) return invalid("work identity or metadata");
   const coverSha256 = input.coverSha256 === null ? null : hash(input.coverSha256);
@@ -301,7 +311,7 @@ function parseIncoming(raw: unknown): IncomingMigration {
   const lineage = parseWorkMigrationLineage(input.lineage);
   if (input.version !== 1 || input.operationId !== lineage.operationId || input.sequence !== lineage.sequence ||
       canonical(input.source) !== canonical(lineage.sourceWork.identity) || canonical(input.target) !== canonical(lineage.targetWork.identity) ||
-      typeof input.status !== "string" || !["pending", "failed", "blocked", "completed", "inactive"].includes(input.status) ||
+      typeof input.status !== "string" || !(INCOMING_MIGRATION_STATUSES as readonly string[]).includes(input.status) ||
       (input.status === "inactive") !== !lineage.active) return invalid("stored receipt");
   return {
     version: 1, serverUrl: normalizeContentServerUrl(text(input.serverUrl, "server URL")),
@@ -343,7 +353,7 @@ export function incomingMigrationFromLineage(server: string, entry: WorkMigratio
 
 const receiptKey = (server: string, operationId: string) => INCOMING_MIGRATION_CACHE_PREFIX + JSON.stringify([server, operationId]);
 
-function storedIncoming(row: { cacheKey: string; payload: string }): IncomingMigration {
+function storedIncoming(row: ContentSyncCacheRow): IncomingMigration {
   const parsed = parseIncoming(JSON.parse(row.payload));
   if (row.cacheKey !== receiptKey(parsed.serverUrl, parsed.operationId)) return invalid("receipt cache identity");
   return parsed;

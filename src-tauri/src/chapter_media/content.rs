@@ -5,8 +5,8 @@ use super::media::regular_file_len;
 use super::paths::{
     chapter_number_segment, content_chapter_dir_at, content_chapter_dirs_matching_identity,
     content_chapter_dirs_matching_segments, content_chapter_relative_dir, ensure_contents_nomedia,
-    media_root, relative_storage_path, safe_relative_storage_path, CHAPTER_PARTIAL_CONTENT_FILE,
-    MEDIA_ARCHIVE_FILE,
+    media_root, relative_storage_path, safe_relative_storage_path, CHAPTER_CONTENT_HTML_FILE,
+    CHAPTER_CONTENT_PDF_FILE, CHAPTER_PARTIAL_CONTENT_FILE, MEDIA_ARCHIVE_FILE,
 };
 use super::publication::replace_storage_file;
 use super::types::ChapterContentInspection;
@@ -17,13 +17,19 @@ use std::{
 };
 use tauri::AppHandle;
 
+const CHAPTER_CONTENT_CANDIDATE_FILES: [&str; 3] = [
+    CHAPTER_CONTENT_HTML_FILE,
+    CHAPTER_CONTENT_PDF_FILE,
+    CHAPTER_PARTIAL_CONTENT_FILE,
+];
+
 fn stored_content_path_in_dir(
     chapter_dir: &Path,
     preferred_file_name: &str,
 ) -> Result<Option<PathBuf>, String> {
     crate::content_sync::recover_content_directory(chapter_dir)?;
     let mut file_names = vec![preferred_file_name.to_string()];
-    for file_name in ["content.html", "content.pdf", CHAPTER_PARTIAL_CONTENT_FILE] {
+    for file_name in CHAPTER_CONTENT_CANDIDATE_FILES {
         if !file_names.iter().any(|candidate| candidate == file_name) {
             file_names.push(file_name.to_string());
         }
@@ -213,7 +219,7 @@ fn remove_chapter_content_files_in_dir(
     chapter_dir: &Path,
     keep_path: Option<&Path>,
 ) -> Result<(), String> {
-    for file_name in ["content.html", "content.pdf", CHAPTER_PARTIAL_CONTENT_FILE] {
+    for file_name in CHAPTER_CONTENT_CANDIDATE_FILES {
         let path = chapter_dir.join(file_name);
         if keep_path.is_some_and(|keep_path| path == keep_path) {
             continue;
@@ -263,7 +269,7 @@ pub(super) fn content_chapter_dir_from_context(
     )?;
     match fs::metadata(&preferred_dir) {
         Ok(metadata) if metadata.is_dir() => {
-            if stored_content_path_in_dir(&preferred_dir, "content.html")?.is_some() {
+            if stored_content_path_in_dir(&preferred_dir, CHAPTER_CONTENT_HTML_FILE)?.is_some() {
                 return Ok(Some(preferred_dir));
             }
         }
@@ -289,7 +295,7 @@ pub(super) fn content_chapter_dir_from_context(
     )?;
     let mut matches = Vec::new();
     for chapter_dir in candidate_dirs {
-        if stored_content_path_in_dir(&chapter_dir, "content.html")?.is_some() {
+        if stored_content_path_in_dir(&chapter_dir, CHAPTER_CONTENT_HTML_FILE)?.is_some() {
             matches.push(chapter_dir);
         }
     }

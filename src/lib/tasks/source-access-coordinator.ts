@@ -2,11 +2,12 @@ import {
   isSourceAccessRequiredError,
   sourceAccessScopeKey,
 } from "../plugins/source-access";
-import { useSiteBrowserStore } from "../../store/site-browser";
+import { SourceAccessErrorCodes } from "../plugins/types";
 import {
-  enqueueSourceAccessBrowserTask,
-  type SourceAccessBrowserOutcome,
-} from "./source-tasks";
+  useSiteBrowserStore,
+  type SiteBrowserOutcome,
+} from "../../store/site-browser";
+import { enqueueSourceAccessBrowserTask } from "./source-tasks";
 import {
   taskScheduler,
   type SourceAccessBlock,
@@ -86,7 +87,7 @@ function persistedSourceAccessBlock(value: unknown): SourceAccessBlock | null {
     typeof block.detectedAt === "number" ? block.detectedAt : Number.NaN;
   const accessError = {
     challenge: block.challenge,
-    code: "source-access-required",
+    code: SourceAccessErrorCodes.SourceAccessRequired,
   };
   if (
     !scopeKey ||
@@ -215,7 +216,7 @@ function currentSourceAccessBlock(
 export function applySourceAccessBrowserOutcome(
   scheduler: SourceAccessOutcomeScheduler,
   block: SourceAccessBlock,
-  outcome: SourceAccessBrowserOutcome,
+  outcome: SiteBrowserOutcome,
 ): boolean {
   const current = currentSourceAccessBlock(scheduler, block);
   if (!current) return false;

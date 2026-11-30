@@ -3,11 +3,12 @@ import type { ScraperExecutorId } from "../tasks/scraper-queue";
 import { captureChapterWebView } from "./shims";
 import { sourceAccessErrorFromEnvelope } from "./source-access";
 import browserChallengeDetectorSource from "./browser-challenge-detector.js?raw";
-import type {
-  ChapterAcquisitionPlan,
-  ChapterCaptureLoadStrategy,
-  ChapterPageAcquisitionPlan,
-  TextChapterContentType,
+import {
+  ChapterCaptureLoadStrategies,
+  type ChapterAcquisitionPlan,
+  type ChapterCaptureLoadStrategy,
+  type ChapterPageAcquisitionPlan,
+  type TextChapterContentType,
 } from "./types";
 import {
   nextWebViewInteractionRunId,
@@ -67,11 +68,11 @@ function captureTimeoutMs(value: unknown): number {
 }
 
 function captureLoadStrategy(value: unknown): ChapterCaptureLoadStrategy {
-  if (value === undefined) return "network-idle";
+  if (value === undefined) return ChapterCaptureLoadStrategies.NetworkIdle;
   if (
-    value !== "selector" &&
-    value !== "network-idle" &&
-    value !== "scroll-to-end"
+    value !== ChapterCaptureLoadStrategies.Selector &&
+    value !== ChapterCaptureLoadStrategies.NetworkIdle &&
+    value !== ChapterCaptureLoadStrategies.ScrollToEnd
   ) {
     throw new Error("Chapter acquisition loadStrategy is invalid.");
   }

@@ -14,6 +14,7 @@ import { ListRow } from "./ui/ListRow";
 
 const LONG_PRESS_MS = 500;
 const SKELETON_ITEMS = 12;
+const LIBRARY_GRID_COLUMNS_CSS_VAR = "--norea-library-grid-columns";
 
 interface LibraryGridProps {
   novels: readonly LibraryNovel[];
@@ -79,7 +80,7 @@ export function LibraryGrid({
       data-mode={displayMode}
       style={
         {
-          "--norea-library-grid-columns": novelsPerRow,
+          [LIBRARY_GRID_COLUMNS_CSS_VAR]: novelsPerRow,
         } as CSSProperties
       }
     >
@@ -125,7 +126,7 @@ export function LibraryGridSkeleton({
           aria-hidden="true"
           className="norea-library-grid"
           data-mode={displayMode}
-          style={{ "--norea-library-grid-columns": novelsPerRow } as CSSProperties}
+          style={{ [LIBRARY_GRID_COLUMNS_CSS_VAR]: novelsPerRow } as CSSProperties}
         >
           {items.map((index) => (
             <li className="norea-library-skeleton-card" key={index}>

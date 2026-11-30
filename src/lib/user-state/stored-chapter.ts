@@ -1,12 +1,13 @@
 import { isChapterPayloadInventory, type ChapterPayloadInventory, type ChapterPayloadSnapshot } from "../chapter-content/inventory";
 
 export const STORED_CHAPTER_PREFIX = "norea-stored:";
+const DECIMAL_CHAPTER_NUMBER_PATTERN = /^\d+(?:\.\d+)?$/;
 
 export function storedChapterNumber(value: string | null): string | null {
-  if (value === null || !/^\d+(?:\.\d+)?$/.test(value)) return null;
+  if (value === null || !DECIMAL_CHAPTER_NUMBER_PATTERN.test(value)) return null;
   const number = Number(value);
   const canonical = String(number);
-  return Number.isFinite(number) && /^\d+(?:\.\d+)?$/.test(canonical) ? canonical : null;
+  return Number.isFinite(number) && DECIMAL_CHAPTER_NUMBER_PATTERN.test(canonical) ? canonical : null;
 }
 
 /** Ignore file timestamps and undeclared leftovers; bind all content the reader consumes. */

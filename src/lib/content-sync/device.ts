@@ -21,6 +21,10 @@ export interface ContentCapabilities {
   workDeleteIdentityCheckVersion?: number;
   workCatalogSummaryVersion?: number;
   chapterDigestVersion?: number;
+  deviceBackupVersion?: number;
+  workOverrideVersion?: number;
+  workOverrideCoverVersion?: number;
+  changeOverrideCursorVersion?: number;
 }
 
 interface RegisteredDevice { id: string; deviceName: string }

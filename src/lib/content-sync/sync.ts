@@ -13,6 +13,7 @@ import { reconcilePendingChapterNumbers } from "./chapter-number-reconciliation"
 import { chapterStorageRelativeDir } from "../chapter-storage-path";
 import { inspectChapterPayloadInventory } from "../chapter-content/storage-platform";
 import { resolvedChapterStorageDir } from "../chapter-storage-resolution";
+import { LOCAL_PLUGIN_ID } from "../plugins/types";
 import {
   contentServerRequest, normalizeContentServerUrl, ContentServerError,
 } from "./client";
@@ -277,12 +278,12 @@ async function uploadLocalContent(server: string, token: string, cache: CatalogC
     const isLocalIdentity = (id: string) => {
       try {
         const parsed = JSON.parse(id) as unknown;
-        return Array.isArray(parsed) && parsed[0] === "local";
+        return Array.isArray(parsed) && parsed[0] === LOCAL_PLUGIN_ID;
       } catch {
         return false;
       }
     };
-    const isLocalRow = (row: ContentSyncChapter) => row.pluginId === "local" || row.isLocal;
+    const isLocalRow = (row: ContentSyncChapter) => row.pluginId === LOCAL_PLUGIN_ID || row.isLocal;
     const discoveredRows = [...new Map([...changedRows, ...targetedRows].filter(row => !isLocalRow(row)).map(row => [identity(row), row])).values()];
     const deletedIds = Object.keys(cache.tombstones);
     // Deletion deltas omit chapter numbers, so recheck the work to resolve folder aliases.

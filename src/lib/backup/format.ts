@@ -12,8 +12,17 @@ import { parseChapterComposition, type ChapterCompositionV1 } from "../chapter-c
  * preserving upstream backup zip compatibility.
  */
 
+import {
+  NOVEL_DOWNLOAD_GOAL_KINDS,
+  VPN_GATE_SERVER_VERDICT_VALUES,
+  type VpnGateServerVerdictRow,
+} from "../../db/schema";
 import { isStorageId } from "../storage-id";
-import type { ChapterContentType } from "../chapter-content";
+import {
+  isKnownChapterContentType,
+  isStoredChapterContentType,
+  type ChapterContentType,
+} from "../chapter-content";
 import { parseWorkOverride, type WorkOverrideField } from "../work-metadata/override";
 
 export const BACKUP_FORMAT_VERSION = 7 as const;
@@ -124,7 +133,7 @@ export interface BackupSetting {
 
 export interface BackupVpnGateServerVerdict {
   ip: string;
-  verdict: "works" | "fails";
+  verdict: VpnGateServerVerdictRow["verdict"];
   updatedAt: number;
 }
 
@@ -132,7 +141,7 @@ export interface BackupVpnGateServerVerdict {
 export interface BackupNovelDownloadGoal {
   novelId: number;
   /** `none` is an explicit opt-out that also stops the default keep-ahead. */
-  kind: "keep_ahead" | "all_remaining" | "entire" | "none";
+  kind: (typeof NOVEL_DOWNLOAD_GOAL_KINDS)[number];
   /** Set only for keep-ahead goals. */
   count: number | null;
   updatedAt: number;
@@ -213,14 +222,8 @@ function isChapter(value: unknown): value is BackupChapter {
     typeof value.bookmark === "boolean" &&
     typeof value.progress === "number" &&
     typeof value.isDownloaded === "boolean" &&
-    (value.contentType === "html" ||
-      value.contentType === "pdf" ||
-      value.contentType === "epub") &&
-    (value.sourceContentType === "html" ||
-      value.sourceContentType === "text" ||
-      value.sourceContentType === "pdf" ||
-      value.sourceContentType === "markdown" ||
-      value.sourceContentType === "epub") &&
+    isStoredChapterContentType(value.contentType) &&
+    isKnownChapterContentType(value.sourceContentType) &&
     value.content === null &&
     typeof value.contentBytes === "number" &&
     typeof value.mediaBytes === "number" &&
@@ -347,7 +350,8 @@ function isVpnGateServerVerdict(
   return (
     typeof value.ip === "string" &&
     isVpnServerHost(value.ip) &&
-    (value.verdict === "works" || value.verdict === "fails") &&
+    typeof value.verdict === "string" &&
+    (VPN_GATE_SERVER_VERDICT_VALUES as readonly string[]).includes(value.verdict) &&
     typeof value.updatedAt === "number"
   );
 }
@@ -357,7 +361,8 @@ function isNovelDownloadGoal(value: unknown): value is BackupNovelDownloadGoal {
   const keepAhead = value.kind === "keep_ahead";
   return (
     Number.isSafeInteger(value.novelId) &&
-    (keepAhead || value.kind === "all_remaining" || value.kind === "entire" || value.kind === "none") &&
+    typeof value.kind === "string" &&
+    (NOVEL_DOWNLOAD_GOAL_KINDS as readonly string[]).includes(value.kind) &&
     (keepAhead
       ? Number.isSafeInteger(value.count) && (value.count as number) > 0
       : value.count === null) &&

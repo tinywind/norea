@@ -695,7 +695,7 @@ describe("automatic VPN run admission", () => {
       const ranges = Array.from({ length: work === 12 ? 5 : 6 }, (_, index) => {
         const chapterId = novelId * 100 + index;
         return { id: `${id}-${index}`, profileId: pool[index]!.id, profileHash: pool[index]!.hash, startChapterId: chapterId, endChapterId: chapterId,
-          chapterIds: [chapterId], selectedChapterIds: [chapterId], checkpoint: 0, phase: "paused" as const, userPaused: false, pauseReason: "interrupted",
+          chapterIds: [chapterId], selectedChapterIds: [chapterId], checkpoint: 0, phase: "paused" as const, userPaused: false, pauseReason: "interrupted" as const,
           attemptedProfileIds: [], attemptProfileId: null, generation: 0, challenge: null };
       });
       boundary.plans.set(id, { id, batchId: "device-run", pluginId: "source-test", novelId, title: `Work ${work}`, mode: "parallel",
@@ -732,7 +732,7 @@ describe("automatic VPN run admission", () => {
   it("leases the browsing profile to a worker once its automatic recovery stopped and released it", async () => {
     const foreground = { id: "p0", hash: "hash-p0", ip: "192.0.2.1", protocol: "tcp", approvedAt: 1, approvalSequence: 1 };
     const range = { id: "plan-0-0", profileId: foreground.id, profileHash: foreground.hash, startChapterId: 700, endChapterId: 700,
-      chapterIds: [700], selectedChapterIds: [700], checkpoint: 0, phase: "paused" as const, userPaused: false, pauseReason: "interrupted",
+      chapterIds: [700], selectedChapterIds: [700], checkpoint: 0, phase: "paused" as const, userPaused: false, pauseReason: "interrupted" as const,
       attemptedProfileIds: [], attemptProfileId: null, generation: 0, challenge: null };
     boundary.plans.set("plan-0", { id: "plan-0", batchId: "device-run", pluginId: "source-test", novelId: 7, title: "Work", mode: "parallel",
       policies: { captcha: "nextProfile", cloudflare: "nextProfile" }, createdAt: 1, revision: 0, ranges: [range] });
@@ -2626,7 +2626,7 @@ describe("cancelled recovery cleanup", () => {
           checkpoint: 0,
           phase: "paused" as const,
           userPaused: false,
-          pauseReason: "chapter-failed",
+          pauseReason: "chapter-failed" as const,
           attemptedProfileIds: [],
           attemptProfileId: null,
           generation: 1,

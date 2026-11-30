@@ -14,6 +14,7 @@ import {
 } from "../chapter-content";
 import { clearResolvedChapterStorageDirs } from "../chapter-storage-resolution";
 import { invalidateAllNovelCoverSources } from "../novel-cover-storage";
+import { LOCAL_PLUGIN_ID } from "../plugins/types";
 import { notifyWorkMetadataChanges } from "../work-metadata";
 import { prepareBackupRestore } from "./restore-plan";
 import {
@@ -32,50 +33,16 @@ import {
   type BackupVpnGateServerVerdict,
 } from "./format";
 
-interface GatheredNovelDto {
+interface GatheredNovelDto extends Omit<BackupNovel, "chapterComposition" | "override"> {
   chapterCompositionPayload?: string | null;
   overridePayload?: string | null;
-  id: number;
-  sourceNovelId: string | null;
-  pluginId: string;
-  path: string;
-  name: string;
-  cover: string | null;
-  summary: string | null;
-  author: string | null;
-  artist: string | null;
-  status: string | null;
-  genres: string | null;
   rating: number | null;
-  inLibrary: boolean;
-  isLocal: boolean;
-  createdAt: number;
-  updatedAt: number;
-  libraryAddedAt: number | null;
-  lastReadAt: number | null;
 }
 
-interface GatheredChapterDto {
-  id: number;
-  novelId: number;
-  path: string;
-  name: string;
-  chapterNumber: string | null;
-  position: number;
-  page: string;
-  bookmark: boolean;
-  progress: number;
-  isDownloaded: boolean;
+interface GatheredChapterDto
+  extends Omit<BackupChapter, "sourceContentType" | "contentType" | "content"> {
   sourceContentType: string;
   storedContentType: string | null;
-  contentBytes: number;
-  mediaBytes: number;
-  releaseTime: string | null;
-  readAt: number | null;
-  createdAt: number | null;
-  foundAt: number;
-  foundByCheck: boolean;
-  updatedAt: number;
 }
 
 interface GatheredSnapshotDto {
@@ -88,8 +55,6 @@ interface GatheredSnapshotDto {
   vpnGateServerVerdicts: BackupVpnGateServerVerdict[];
   downloadGoals: BackupNovelDownloadGoal[];
 }
-
-const LOCAL_PLUGIN_ID = "local";
 
 const BACKUP_SETTING_KEYS = new Set([
   "app-appearance-settings",

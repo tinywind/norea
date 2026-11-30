@@ -1,6 +1,7 @@
 import {
   useSiteBrowserStore,
   type SiteBrowserContext,
+  type SiteBrowserOutcome,
 } from "../../store/site-browser";
 import { getPluginBaseUrl } from "../plugins/base-url";
 import { sourceAccessScopeKey } from "../plugins/source-access";
@@ -17,8 +18,6 @@ import {
   type TaskRunContext,
   type TaskSubject,
 } from "./scheduler";
-
-export type SourceAccessBrowserOutcome = "keep-paused" | "verify";
 
 interface SourceTaskOptions<T> {
   plugin: Pick<Plugin, "getBaseUrl" | "id" | "name">;
@@ -192,7 +191,7 @@ export function enqueueSourceAccessBrowserTask(
   plugin: Pick<Plugin, "getBaseUrl" | "id" | "name">,
   block: SourceAccessBlock,
   title: string,
-): TaskHandle<SourceAccessBrowserOutcome> {
+): TaskHandle<SiteBrowserOutcome> {
   const handle = enqueueSiteBrowserTask(
     plugin,
     block.challenge.url,

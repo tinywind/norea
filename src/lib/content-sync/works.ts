@@ -1,4 +1,4 @@
-import { isNovelStatus, normalizeNovelStatus } from "../plugins/types";
+import { isNovelStatus, LOCAL_PLUGIN_ID, normalizeNovelStatus } from "../plugins/types";
 import { canonicalMetadataValue } from "../work-metadata/schema";
 import { mergeIncomingNovelMetadata } from "../work-metadata/merge";
 import { fetch as nativeFetch } from "@tauri-apps/plugin-http";
@@ -387,7 +387,7 @@ async function performWorkMetadataSync(server: string, token: string, upload: bo
     // A file that changed without the cache is never uploaded over the server copy, but it no longer blocks the other works.
     const changedOutsideCache: string[] = [];
     for (const [identity, file] of byIdentity) {
-      if (file.pluginId === "local") continue;
+      if (file.pluginId === LOCAL_PLUGIN_ID) continue;
       if (file.uploadEligible === false) continue;
       const version = workMetadataFileVersion(file)!;
       const id = await contentWorkId({ pluginId: file.pluginId, novelPath: file.path });
@@ -397,7 +397,7 @@ async function performWorkMetadataSync(server: string, token: string, upload: bo
       const latest = await readStoredNovelMetadata(file.directory);
       if (!latest) { cache.fileVersions[identity] = version; dirty = true; continue; }
       const { metadata } = latest;
-      if (metadata.identity.pluginId === "local" || metadata.novel.isLocal) continue;
+      if (metadata.identity.pluginId === LOCAL_PLUGIN_ID || metadata.novel.isLocal) continue;
       const cover = await readStoredNovelCover(file.directory, metadata);
       const current = await workMetadataFingerprint(metadata, cover);
       const currentFile = await readWorkMetadataSyncFile(metadata.identity);

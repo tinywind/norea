@@ -11,6 +11,11 @@ export const CHAPTER_CONTENT_TYPES = [
 
 export type ChapterContentType = (typeof CHAPTER_CONTENT_TYPES)[number];
 
+export const STORED_CHAPTER_CONTENT_TYPES = ["html", "pdf", "epub"] as const;
+
+export type StoredChapterContentType =
+  (typeof STORED_CHAPTER_CONTENT_TYPES)[number];
+
 export const DEFAULT_CHAPTER_CONTENT_TYPE: ChapterContentType = "html";
 
 export const CHAPTER_BINARY_RESOURCE_MEDIA_TYPES = {
@@ -140,6 +145,14 @@ export function isKnownChapterContentType(
   value: unknown,
 ): value is ChapterContentType {
   return CHAPTER_CONTENT_TYPES.includes(value as ChapterContentType);
+}
+
+export function isStoredChapterContentType(
+  value: unknown,
+): value is StoredChapterContentType {
+  return STORED_CHAPTER_CONTENT_TYPES.includes(
+    value as StoredChapterContentType,
+  );
 }
 
 export function isHtmlLikeChapterContentType(

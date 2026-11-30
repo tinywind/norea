@@ -262,18 +262,13 @@ export async function resumeStoppedDownloadGoals(novelIds: readonly number[]): P
 /** The user paused automatic downloads for these novels; downloaded content is kept. */
 export async function stopDownloadGoals(novelIds: readonly number[]): Promise<void> {
   await setNovelDownloadGoals(novelIds, { kind: "none" });
-  await withdrawGoalWork(novelIds);
+  await withdrawDownloadGoalWork(novelIds);
 }
 
 /** Removing a novel from the library ends its goal; queued goal work is withdrawn, downloads are kept. */
 export async function removeDownloadGoals(novelIds: readonly number[]): Promise<void> {
   await setNovelDownloadGoals(novelIds, null);
-  await withdrawGoalWork(novelIds);
-}
-
-/** Cancels queued automatic work after another transaction already cleared the persisted goal. */
-export async function withdrawDownloadGoalWork(novelIds: readonly number[]): Promise<void> {
-  await withdrawGoalWork(novelIds);
+  await withdrawDownloadGoalWork(novelIds);
 }
 
 /** Queued goal chapters for the novels, from this session's submissions and restored automatic tasks. */
@@ -291,7 +286,8 @@ function queuedGoalChapterIds(novelIds: readonly number[]): number[] {
   return [...ids].filter(isChapterDownloadQueued);
 }
 
-async function withdrawGoalWork(novelIds: readonly number[]): Promise<void> {
+/** Cancels queued automatic work after another transaction already cleared the persisted goal. */
+export async function withdrawDownloadGoalWork(novelIds: readonly number[]): Promise<void> {
   for (const novelId of novelIds) {
     for (const requestId of preparingRequestsByNovel.get(novelId) ?? []) cancelChapterDownloadRequest(requestId);
     preparingRequestsByNovel.delete(novelId);

@@ -1,6 +1,7 @@
 import { requestAbortedError } from "./abort";
 import { getDownloadRecoveryPolicy } from "../store/download-recovery";
 import { isAndroidRuntime } from "./tauri-runtime";
+import type { FetchInitWire, FetchResultWire } from "./http/types";
 import type { ScraperExecutorId } from "./tasks/scraper-queue";
 import { androidBridgeAuthority } from "./android-bridge";
 import type { VpnDownloadWorkerRef } from "./tasks/vpn-download-types";
@@ -28,21 +29,6 @@ interface AndroidScraperBridge {
   hide(): void;
   navigate(payload: string): void;
   setBounds(payload: string): void;
-}
-
-interface AndroidFetchInitWire {
-  method?: string;
-  headers?: Record<string, string>;
-  body?: string;
-}
-
-export interface AndroidFetchResultWire {
-  status: number;
-  statusText: string;
-  body?: string;
-  bodyBase64?: string;
-  headers: Record<string, string>;
-  finalUrl: string;
 }
 
 interface NativeEnvelope<T> {
@@ -480,7 +466,7 @@ export function androidScraperCurrentUrl(sourceId: string): Promise<string | nul
 
 export function androidWebviewFetch(
   url: string,
-  init: AndroidFetchInitWire,
+  init: FetchInitWire,
   contextUrl: string | null,
   userAgent: string | null,
   sourceId: string | undefined,
@@ -488,8 +474,8 @@ export function androidWebviewFetch(
   timeoutMs: number,
   signal?: AbortSignal,
   priority?: string,
-): Promise<AndroidFetchResultWire> {
-  return callNetworkNative<AndroidFetchResultWire>(
+): Promise<FetchResultWire> {
+  return callNetworkNative<FetchResultWire>(
     "fetch",
     {
       url,

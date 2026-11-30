@@ -83,10 +83,12 @@ export function chapterNameShowsNumber(
   return new RegExp(`(?<![\\d.])0*${escaped}(?!\\.?\\d)`).test(chapter.name);
 }
 
+const DECIMAL_CHAPTER_NUMBER_PATTERN = /^\d+(?:\.\d+)?$/;
+
 /** The chapter's shown number as a value, or `null` when it is not numeric. */
 export function chapterNumberValue(chapter: ChapterNumberLabel): number | null {
   const text = formatChapterNumber(chapter);
-  return /^\d+(?:\.\d+)?$/.test(text) ? Number(text) : null;
+  return DECIMAL_CHAPTER_NUMBER_PATTERN.test(text) ? Number(text) : null;
 }
 
 /** Chapter list filters; each one on narrows the list, and they combine. */
@@ -168,7 +170,7 @@ export function findChapterForJump(
 ): ChapterListRow | undefined {
   const text = query.trim();
   if (!text) return undefined;
-  if (/^\d+(?:\.\d+)?$/.test(text)) {
+  if (DECIMAL_CHAPTER_NUMBER_PATTERN.test(text)) {
     const value = Number(text);
     const numbered = chapters.find((chapter) => chapterNumberValue(chapter) === value);
     if (numbered) return numbered;

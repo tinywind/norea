@@ -15,11 +15,29 @@ import {
   type LibraryNovelSummary,
 } from "../../db/queries/novel";
 import { MAX_ROUTE_QUERY_ROWS } from "../../lib/performance-budgets";
+import { novelLibraryQueryKey } from "../../lib/reader-query-invalidation";
 import { subscribeChapterDownloadsSettled } from "../../lib/tasks/chapter-download-activity";
 import { type LibrarySortOrder } from "../../store/library";
 const LIBRARY_PAGE_SIZE = Math.min(100, MAX_ROUTE_QUERY_ROWS);
 const LIBRARY_LOAD_MORE_THRESHOLD_PX = 640;
 export const DOWNLOAD_SETTLED_REFRESH_INTERVAL_MS = 1000;
+const LIBRARY_SUMMARY_QUERY_KEY = [...novelLibraryQueryKey, "summary"] as const;
+const LIBRARY_REPAIR_NEEDED_QUERY_KEY = [
+  ...novelLibraryQueryKey,
+  { repairNeededOnly: true },
+] as const;
+const libraryPageQueryKey = (filter: LibraryNovelRefreshFilter & {
+  limit: number;
+  sortOrder: LibrarySortOrder;
+}) => [...novelLibraryQueryKey, filter] as const;
+const librarySummaryQueryKey = (filter: unknown) =>
+  [...LIBRARY_SUMMARY_QUERY_KEY, filter] as const;
+const librarySourcesQueryKey = (filter: unknown) =>
+  [...novelLibraryQueryKey, "sources", filter] as const;
+const libraryStatusesQueryKey = (filter: unknown) =>
+  [...novelLibraryQueryKey, "statuses", filter] as const;
+const libraryTagsQueryKey = (filter: unknown) =>
+  [...novelLibraryQueryKey, "tags", filter] as const;
 const EMPTY_LIBRARY_SUMMARY: LibraryNovelSummary = {
   completeNovels: 0,
   downloadedChapters: 0,
@@ -47,8 +65,8 @@ export function useLibraryQuery(
   useEffect(() => {
     if (!active) return;
     const refresh = () => {
-      void queryClient.invalidateQueries({ queryKey: ["novel", "library", "summary"] });
-      void queryClient.invalidateQueries({ queryKey: ["novel", "library", { repairNeededOnly: true }] });
+      void queryClient.invalidateQueries({ queryKey: LIBRARY_SUMMARY_QUERY_KEY });
+      void queryClient.invalidateQueries({ queryKey: LIBRARY_REPAIR_NEEDED_QUERY_KEY });
     };
     let lastSettledRefreshAt = Number.NEGATIVE_INFINITY;
     let settledRefreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -113,15 +131,11 @@ export function useLibraryQuery(
   const novels = useInfiniteQuery({
     meta: { errorPresentation: "inline" },
     enabled: active,
-    queryKey: [
-      "novel",
-      "library",
-      {
-        ...libraryFilter,
-        limit: LIBRARY_PAGE_SIZE,
-        sortOrder,
-      },
-    ] as const,
+    queryKey: libraryPageQueryKey({
+      ...libraryFilter,
+      limit: LIBRARY_PAGE_SIZE,
+      sortOrder,
+    }),
     initialPageParam: null as LibraryNovelCursor | null,
     queryFn: ({ pageParam }) =>
       listLibraryNovelPage({
@@ -139,7 +153,7 @@ export function useLibraryQuery(
 
   const librarySummary = useQuery({
     enabled: active && libraryRowsLoaded,
-    queryKey: ["novel", "library", "summary", libraryFilter] as const,
+    queryKey: librarySummaryQueryKey(libraryFilter),
     queryFn: () => getLibraryNovelSummary(libraryFilter, "committed"),
     staleTime: Infinity,
   });
@@ -151,28 +165,28 @@ export function useLibraryQuery(
   };
   const tagSummary = useQuery({
     enabled: active && libraryRowsLoaded,
-    queryKey: ["novel", "library", "summary", tagFilter] as const,
+    queryKey: librarySummaryQueryKey(tagFilter),
     queryFn: () => getLibraryNovelSummary(tagFilter, "committed"),
     staleTime: Infinity,
   });
 
   const sourceFilters = useQuery({
     enabled: active && libraryRowsLoaded,
-    queryKey: ["novel", "library", "sources", librarySourceFilter] as const,
+    queryKey: librarySourcesQueryKey(librarySourceFilter),
     queryFn: () => listLibrarySourceFilters(librarySourceFilter, "committed"),
     staleTime: Infinity,
   });
 
   const statusFilters = useQuery({
     enabled: active && libraryRowsLoaded,
-    queryKey: ["novel", "library", "statuses", libraryStatusFilter] as const,
+    queryKey: libraryStatusesQueryKey(libraryStatusFilter),
     queryFn: () => listLibraryStatusFilters(libraryStatusFilter, "committed"),
     staleTime: Infinity,
   });
 
   const tagFilters = useQuery({
     enabled: active && libraryRowsLoaded,
-    queryKey: ["novel", "library", "tags", libraryTagFilter] as const,
+    queryKey: libraryTagsQueryKey(libraryTagFilter),
     queryFn: () => listLibraryTagFilters(libraryTagFilter, "committed"),
     staleTime: Infinity,
   });

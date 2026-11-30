@@ -1,7 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { ChapterContentType } from "../chapter-content";
+import { LOCAL_PLUGIN_ID } from "../plugins/types";
 import { runWorkContentStorageOperation } from "./storage-operation";
 import { ContentServerError } from "./client";
 import { ChapterStorageError } from "../chapter-storage-error";
+
+const CONTENT_SYNC_SERVER_ERROR_PATTERN =
+  /^content sync: server returned (\d{3}): ([\s\S]*)$/;
 
 export interface ContentIdentity {
   pluginId: string;
@@ -16,7 +21,7 @@ export interface PackageManifest {
   layout: "chapter-files";
   identity: ContentIdentity & { novelId: string };
   novel: { name: string; author?: string | null; summary?: string | null; isLocal: boolean };
-  chapter: { name: string; position: number; chapterNumber?: string | null; contentType: "html" | "text" | "markdown" | "pdf" | "epub"; page: string };
+  chapter: { name: string; position: number; chapterNumber?: string | null; contentType: ChapterContentType; page: string };
   bodyPath: string;
   files: { path: string; size: number; modifiedAt: number }[];
 }
@@ -91,7 +96,7 @@ export async function uploadContentChapter(input: {
   stagePath: string;
   signal?: AbortSignal;
 }): Promise<CatalogEntry> {
-  if (input.manifest.identity.pluginId === "local" || input.manifest.novel.isLocal) {
+  if (input.manifest.identity.pluginId === LOCAL_PLUGIN_ID || input.manifest.novel.isLocal) {
     throw new Error("Local files cannot be uploaded to the content server.");
   }
   let onAbort: (() => void) | undefined;
@@ -106,7 +111,7 @@ export async function uploadContentChapter(input: {
       conflictPolicy: input.conflictPolicy,
       storageDir: input.storageDir, stagePath: input.stagePath,
     }).catch(async (error: unknown) => {
-      const rejected = /^content sync: server returned (\d{3}): ([\s\S]*)$/.exec(String(error));
+      const rejected = CONTENT_SYNC_SERVER_ERROR_PATTERN.exec(String(error));
       if (!rejected) throw error;
       const status = Number(rejected[1]);
       if (status === 401) {
@@ -169,7 +174,7 @@ export async function withDownloadedContentChapter<T>(input: {
     }).catch(async (error: unknown) => {
       const storageFailure = nativeChapterStorageError(error);
       if (storageFailure) throw storageFailure;
-      const rejected = /^content sync: server returned (\d{3}): ([\s\S]*)$/.exec(String(error));
+      const rejected = CONTENT_SYNC_SERVER_ERROR_PATTERN.exec(String(error));
       if (!rejected) throw error;
       const status = Number(rejected[1]);
       if (status === 401 && input.token) {

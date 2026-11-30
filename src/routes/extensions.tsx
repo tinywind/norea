@@ -141,12 +141,10 @@ function withoutPendingId(ids: ReadonlySet<string>, id: string): ReadonlySet<str
   return next;
 }
 
-function languageLabel(locale: AppLocale, lang: string): string {
-  return formatPluginLanguageForLocale(locale, lang);
-}
+const PLUGIN_QUERY_KEY = ["plugin"] as const;
 
 function pluginMeta(locale: AppLocale, item: PluginItem): string {
-  return `${languageLabel(locale, item.lang)} · ${item.version}`;
+  return `${formatPluginLanguageForLocale(locale, item.lang)} · ${item.version}`;
 }
 
 export function extensionRowId(pluginId: string): string {
@@ -316,7 +314,7 @@ export function ExtensionsPage({ focusPluginId }: ExtensionsPageProps) {
     () =>
       [...new Set([...pluginLanguageFilter, ...installableEntries.map(({ item }) => item.lang)])]
         .filter((lang) => lang !== "")
-        .sort((a, b) => languageLabel(locale, a).localeCompare(languageLabel(locale, b))),
+        .sort((a, b) => formatPluginLanguageForLocale(locale, a).localeCompare(formatPluginLanguageForLocale(locale, b))),
     [installableEntries, locale, pluginLanguageFilter],
   );
   const filterText = availableFilter.trim().toLocaleLowerCase();
@@ -433,7 +431,7 @@ export function ExtensionsPage({ focusPluginId }: ExtensionsPageProps) {
         run: () => pluginManager.installPlugin(item, repoUrl),
       }).promise,
     onMutate: ({ item }) => setInstallingPluginIds((ids) => withPendingId(ids, item.id)),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["plugin"] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: PLUGIN_QUERY_KEY }),
     onSettled: (_plugin, _error, { item }) =>
       setInstallingPluginIds((ids) => withoutPendingId(ids, item.id)),
   });
@@ -448,7 +446,7 @@ export function ExtensionsPage({ focusPluginId }: ExtensionsPageProps) {
         run: () => pluginManager.updatePlugin(plugin.id, item, repoUrl),
       }).promise,
     onMutate: ({ plugin }) => setUpdatingPluginIds((ids) => withPendingId(ids, plugin.id)),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["plugin"] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: PLUGIN_QUERY_KEY }),
     onSettled: (_plugin, _error, { plugin }) =>
       setUpdatingPluginIds((ids) => withoutPendingId(ids, plugin.id)),
   });
@@ -464,7 +462,7 @@ export function ExtensionsPage({ focusPluginId }: ExtensionsPageProps) {
             subject: { pluginId: plugin.id, url: item.url },
             run: () => pluginManager.updatePlugin(plugin.id, item, repoUrl),
           }).promise;
-          void queryClient.invalidateQueries({ queryKey: ["plugin"] });
+          void queryClient.invalidateQueries({ queryKey: PLUGIN_QUERY_KEY });
         } finally {
           setUpdatingPluginIds((ids) => withoutPendingId(ids, plugin.id));
         }
@@ -506,7 +504,7 @@ export function ExtensionsPage({ focusPluginId }: ExtensionsPageProps) {
       }).promise,
     onMutate: ({ entry }) => setInstallingPluginIds((ids) => withPendingId(ids, entry.item.id)),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["plugin"] });
+      void queryClient.invalidateQueries({ queryKey: PLUGIN_QUERY_KEY });
       setSourceTemplate(null);
       setSourceForm(DEFAULT_SOURCE_INSTANCE_FORM);
     },
@@ -533,7 +531,7 @@ export function ExtensionsPage({ focusPluginId }: ExtensionsPageProps) {
           pluginManager.installPluginFromSource(await file.text(), localPluginSourceUrl(file)),
       }).promise;
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["plugin"] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: PLUGIN_QUERY_KEY }),
   });
 
   const uninstall = useMutation({
@@ -552,7 +550,7 @@ export function ExtensionsPage({ focusPluginId }: ExtensionsPageProps) {
       if (lastUsedPluginId === id) setLastUsedPluginId(null);
       if (pinnedPluginIds.includes(id)) togglePinnedPlugin(id);
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["plugin"] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: PLUGIN_QUERY_KEY }),
     onSettled: (_result, _error, id) =>
       setUninstallingPluginIds((ids) => withoutPendingId(ids, id)),
   });
@@ -1207,7 +1205,7 @@ export function AvailableSection({
             </ChipButton>
             {languages.map((lang) => (
               <ChipButton key={lang} onClick={() => toggleLanguage(lang)} selected={selectedLanguages.includes(lang)}>
-                {languageLabel(locale, lang)}
+                {formatPluginLanguageForLocale(locale, lang)}
               </ChipButton>
             ))}
           </div>
@@ -1249,7 +1247,7 @@ export function AvailableSection({
               : t("extensions.installAction", { name: item.name });
             const repository = labelOf(repoUrl);
             const meta = isMultiSourcePlugin(item)
-              ? languageLabel(locale, item.lang)
+              ? formatPluginLanguageForLocale(locale, item.lang)
               : pluginMeta(locale, item);
             return (
               <ExtensionRow

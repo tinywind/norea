@@ -15,6 +15,7 @@ import {
 import { recordPerformanceObservation } from "./observability";
 
 const GITHUB_API_BASE = "https://api.github.com/repos/tinywind/norea";
+const UPDATE_USER_AGENT_HEADERS = { "User-Agent": "Norea" } as const;
 const DEV_RELEASE_TAG = "dev-0.2";
 const UPDATE_MANIFEST_SCHEMA_VERSION = 1;
 const ANDROID_UPDATE_STREAM_TTL_MS = 30 * 60 * 1000;
@@ -314,7 +315,7 @@ async function installAndroidUpdateViaRendererStream(
   const response = await appFetch(candidate.downloadUrl, {
     headers: {
       Accept: "application/octet-stream",
-      "User-Agent": "Norea",
+      ...UPDATE_USER_AGENT_HEADERS,
     },
   });
   if (!response.ok) {
@@ -458,7 +459,7 @@ async function fetchReleaseUpdateManifest(
   const response = await appFetch(manifestAsset.browser_download_url, {
     headers: {
       Accept: "application/json",
-      "User-Agent": "Norea",
+      ...UPDATE_USER_AGENT_HEADERS,
     },
   });
   if (!response.ok) {

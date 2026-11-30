@@ -1,3 +1,7 @@
+use crate::chapter_media::{
+    CHAPTER_CONTENT_HTML_FILE, CHAPTER_CONTENT_PDF_FILE, CHAPTER_MEDIA_MANIFEST_FILE,
+    CHAPTER_PARTIAL_CONTENT_FILE, MAX_CHAPTER_MEDIA_MANIFEST_BYTES, MEDIA_ARCHIVE_FILE,
+};
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -64,8 +68,8 @@ pub enum ContentPackageChapterContentTypeDto {
 impl ContentPackageChapterContentTypeDto {
     fn body_file_name(self) -> &'static str {
         match self {
-            Self::Pdf => "content.pdf",
-            Self::Html | Self::Text | Self::Markdown | Self::Epub => "content.html",
+            Self::Pdf => CHAPTER_CONTENT_PDF_FILE,
+            Self::Html | Self::Text | Self::Markdown | Self::Epub => CHAPTER_CONTENT_HTML_FILE,
         }
     }
 }
@@ -214,7 +218,7 @@ fn copy_limited(input: &mut impl Read, output: &mut impl Write, limit: u64) -> R
 }
 
 fn read_json(path: &Path, io_failure: &impl Fn(&dyn std::fmt::Display) -> String) -> Result<Value, String> {
-    if fs::metadata(path).map_err(|error| io_failure(&error))?.len() > 16 * 1024 * 1024 {
+    if fs::metadata(path).map_err(|error| io_failure(&error))?.len() > MAX_CHAPTER_MEDIA_MANIFEST_BYTES {
         return Err(failure("manifest exceeds byte limit"));
     }
     let file = File::open(path).map_err(|error| io_failure(&error))?;
@@ -298,8 +302,8 @@ fn inspect_chapter_media_inventory_with_io_failure(
             Err(error) => Err(io_failure(&error)),
         }
     };
-    let manifest_exists = artifact_exists("manifest.json")?;
-    let archive_exists = artifact_exists("media.zip")?;
+    let manifest_exists = artifact_exists(CHAPTER_MEDIA_MANIFEST_FILE)?;
+    let archive_exists = artifact_exists(MEDIA_ARCHIVE_FILE)?;
     if !manifest_exists {
         return if archive_exists {
             Err(failure("chapter media manifest is missing"))
@@ -311,7 +315,7 @@ fn inspect_chapter_media_inventory_with_io_failure(
             })
         };
     }
-    let media = media_files(&read_json(&source.join("manifest.json"), io_failure)?)?;
+    let media = media_files(&read_json(&source.join(CHAPTER_MEDIA_MANIFEST_FILE), io_failure)?)?;
     if media.len() + 2 > MAX_FILES {
         return Err(failure("too many chapter media files"));
     }
@@ -322,7 +326,7 @@ fn inspect_chapter_media_inventory_with_io_failure(
             complete: media.is_empty(),
         });
     }
-    let zip_path = source.join("media.zip");
+    let zip_path = source.join(MEDIA_ARCHIVE_FILE);
     let zip_reader = match crate::chapter_media::open_archive_reader(&zip_path, MAX_MEDIA_ZIP_BYTES) {
         Ok(reader) => reader,
         Err(crate::chapter_media::ArchiveReaderOpenError::TooLarge) => {
@@ -458,7 +462,7 @@ fn install_directory(source: &Path, destination: &Path) -> Result<(), String> {
     let backup = content_backup_path(destination)?;
     if backup.try_exists().map_err(&io_failure)? {
         let mut readable = false;
-        for name in ["content.html", "content.pdf"] {
+        for name in [CHAPTER_CONTENT_HTML_FILE, CHAPTER_CONTENT_PDF_FILE] {
             match fs::metadata(destination.join(name)) {
                 Ok(metadata) if metadata.is_file() => { readable = true; break; }
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(io_failure(error)),
@@ -576,10 +580,17 @@ fn chapter_files(source: &Path) -> Result<Vec<String>, String> {
         return Err(failure("invalid chapter directory"));
     }
     let mut paths = Vec::new();
-    for name in ["content.html", "content.pdf", "manifest.json", "media.zip"] {
+    for name in [
+        CHAPTER_CONTENT_HTML_FILE,
+        CHAPTER_CONTENT_PDF_FILE,
+        CHAPTER_MEDIA_MANIFEST_FILE,
+        MEDIA_ARCHIVE_FILE,
+    ] {
         match fs::symlink_metadata(source.join(name)) {
             Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                if (name == "content.html" || name == "content.pdf") && metadata.len() == 0 {
+                if (name == CHAPTER_CONTENT_HTML_FILE || name == CHAPTER_CONTENT_PDF_FILE)
+                    && metadata.len() == 0
+                {
                     return Err(failure("chapter body must not be empty"));
                 }
                 paths.push(name.to_string());
@@ -589,12 +600,16 @@ fn chapter_files(source: &Path) -> Result<Vec<String>, String> {
             Err(error) => return Err(failure(error)),
         }
     }
-    if !paths.iter().any(|path| path == "content.html" || path == "content.pdf") {
-        let metadata = fs::symlink_metadata(source.join(".chapter-content.partial")).map_err(failure)?;
+    if !paths
+        .iter()
+        .any(|path| path == CHAPTER_CONTENT_HTML_FILE || path == CHAPTER_CONTENT_PDF_FILE)
+    {
+        let metadata =
+            fs::symlink_metadata(source.join(CHAPTER_PARTIAL_CONTENT_FILE)).map_err(failure)?;
         if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() == 0 {
             return Err(failure("chapter body is missing"));
         }
-        if !source.join("manifest.json").is_file() {
+        if !source.join(CHAPTER_MEDIA_MANIFEST_FILE).is_file() {
             return Err(failure("partial chapter media manifest is missing"));
         }
         if has_unarchived_loose_media(source)? {
@@ -604,14 +619,14 @@ fn chapter_files(source: &Path) -> Result<Vec<String>, String> {
         if inventory.declared_count > 0 && inventory.archived_count == 0 {
             return Err(failure("partial chapter media archive is missing"));
         }
-        paths.push(".chapter-content.partial".to_string());
+        paths.push(CHAPTER_PARTIAL_CONTENT_FILE.to_string());
     }
     let mut total = 0;
     for path in &paths {
         let size = fs::metadata(source.join(path)).map_err(failure)?.len();
         let limit = match path.as_str() {
-            "media.zip" => MAX_MEDIA_ZIP_BYTES,
-            "manifest.json" => 16 * 1024 * 1024,
+            MEDIA_ARCHIVE_FILE => MAX_MEDIA_ZIP_BYTES,
+            CHAPTER_MEDIA_MANIFEST_FILE => MAX_CHAPTER_MEDIA_MANIFEST_BYTES,
             _ => MAX_EXPANDED_BYTES,
         };
         if size > limit || size > MAX_EXPANDED_BYTES - total {
@@ -648,7 +663,7 @@ fn snapshot_directory(source: &Path, stage: &Path) -> Result<(), String> {
         let mut total = 0;
         for path in files {
             let input = source.join(&path);
-            let target = destination.join(if path == ".chapter-content.partial" { "content.html" } else { &path });
+            let target = destination.join(if path == CHAPTER_PARTIAL_CONTENT_FILE { CHAPTER_CONTENT_HTML_FILE } else { &path });
             fs::create_dir_all(target.parent().unwrap()).map_err(failure)?;
             let metadata = fs::symlink_metadata(&input).map_err(failure)?;
             if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -811,7 +826,7 @@ fn chapter_file_manifest(
     let body = manifest.chapter.content_type.body_file_name();
     let mut records = Vec::new();
     for path in chapter_files(source)? {
-        if path != body && path != "manifest.json" && path != "media.zip" {
+        if path != body && path != CHAPTER_MEDIA_MANIFEST_FILE && path != MEDIA_ARCHIVE_FILE {
             return Err(failure("chapter file transfer requires the current downloaded file layout"));
         }
         let (size, modified_at) = file_size_and_modified_at(&source.join(&path))?;
@@ -926,7 +941,7 @@ fn upload_chapter_files(
             "upload stopped after sending {} of {total} bytes in {} s (attempt {attempt} of {UPLOAD_ATTEMPTS}): {}",
             sent.load(Ordering::Relaxed), started.elapsed().as_secs(), error_chain(&error),
         )))?;
-        return serde_json::from_reader(checked_response(response)?.take(16 * 1024 * 1024)).map_err(failure);
+        return serde_json::from_reader(checked_response(response)?.take(MAX_CHAPTER_MEDIA_MANIFEST_BYTES)).map_err(failure);
     }
 }
 
@@ -982,8 +997,8 @@ fn download_chapter_files(
         let name = file.path.as_str();
         let size = file.size;
         let limit = match name {
-            "media.zip" => MAX_MEDIA_ZIP_BYTES,
-            "manifest.json" => 16 * 1024 * 1024,
+            MEDIA_ARCHIVE_FILE => MAX_MEDIA_ZIP_BYTES,
+            CHAPTER_MEDIA_MANIFEST_FILE => MAX_CHAPTER_MEDIA_MANIFEST_BYTES,
             _ if name == body => MAX_EXPANDED_BYTES,
             _ => return Err(failure("unexpected chapter file")),
         };
@@ -999,7 +1014,9 @@ fn download_chapter_files(
             .ok_or_else(|| failure("invalid chapter file modification time"))?;
         declared.push((name, size, modified));
     }
-    if !names.contains(body) || (names.contains("media.zip") && !names.contains("manifest.json")) {
+    if !names.contains(body)
+        || (names.contains(MEDIA_ARCHIVE_FILE) && !names.contains(CHAPTER_MEDIA_MANIFEST_FILE))
+    {
         return Err(failure("missing chapter body or media manifest"));
     }
     if total != file_bytes {
@@ -1033,8 +1050,8 @@ fn download_chapter_files(
         &body_metadata,
         "chapter-storage-failed: inspect downloaded content size",
     )?;
-    let media_bytes = if names.contains("media.zip") {
-        let archive_path = destination.join("media.zip");
+    let media_bytes = if names.contains(MEDIA_ARCHIVE_FILE) {
+        let archive_path = destination.join(MEDIA_ARCHIVE_FILE);
         let archive_metadata = fs::metadata(&archive_path)
             .map_err(|error| chapter_storage_failure("inspect downloaded media size", error))?;
         crate::chapter_media::regular_file_len(

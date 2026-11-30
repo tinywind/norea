@@ -20,7 +20,11 @@ import { runContentSyncOperation } from "./content-sync/sync";
 import { contentWorkId, recordDeletedWorkMetadata, type WorkCatalogEntry } from "./content-sync/works";
 import { describeError } from "./errors";
 import { clearNovelCoverDisplayCache } from "./novel-cover-storage";
-import { cancelNovelChapterDownloadWork, deleteDownloadCache } from "./tasks/download-cache-delete";
+import {
+  cancelNovelChapterDownloadWork,
+  deleteDownloadCache,
+  type DownloadCacheDeleteScope,
+} from "./tasks/download-cache-delete";
 
 const DEVICE_CHAPTER_CHUNK_SIZE = 200;
 
@@ -64,16 +68,18 @@ export interface ContentDeletionResult {
   deletedWork?: WorkCatalogEntry;
 }
 
+const DECIMAL_CHAPTER_NUMBER_PATTERN = /^\d+(?:\.\d+)?$/;
+
 export function matchDeletionChapter<T extends Pick<ChapterListRow, "path" | "chapterNumber">>(rows: readonly T[], target: Pick<ServerChapterSummary, "chapterPath" | "chapterNumber">): T | null {
   const exact = rows.filter(row => row.path === target.chapterPath);
   const number = target.chapterNumber;
-  const matches = exact.length ? exact : number != null && /^\d+(?:\.\d+)?$/.test(number)
-    ? rows.filter(row => row.chapterNumber != null && /^\d+(?:\.\d+)?$/.test(row.chapterNumber) && Number(row.chapterNumber) === Number(number)) : [];
+  const matches = exact.length ? exact : number != null && DECIMAL_CHAPTER_NUMBER_PATTERN.test(number)
+    ? rows.filter(row => row.chapterNumber != null && DECIMAL_CHAPTER_NUMBER_PATTERN.test(row.chapterNumber) && Number(row.chapterNumber) === Number(number)) : [];
   if (matches.length > 1) throw new Error("Chapter identity is ambiguous; no chapter was deleted.");
   return matches[0] ?? null;
 }
 
-async function deleteLocalDownloads(scope: "chapter" | "novel" | "all", ids: readonly number[], title: string): Promise<void> {
+async function deleteLocalDownloads(scope: DownloadCacheDeleteScope, ids: readonly number[], title: string): Promise<void> {
   if (scope !== "all" && !ids.length) return;
   const result = await deleteDownloadCache({ scope, targetIds: ids, title });
   if (result.failed || result.cancelled) throw new Error(`Download deletion did not finish: ${result.deleted}/${result.total} deleted, ${result.failed} failed${result.cancelled ? ", cancelled" : ""}.`);

@@ -1,7 +1,11 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { isRecord } from "../lib/type-guards";
-import { parsePortableReaderAnchor, type PortableReaderAnchor } from "../lib/user-state/types";
+import {
+  parsePortableReaderAnchor,
+  type PortableReaderAnchor,
+  type UserStateResumeEffect,
+} from "../lib/user-state/types";
 
 export type ReaderPresetTheme = "paper" | "sepia" | "sage" | "dark" | "amoled";
 export type ReaderTextAlign = "left" | "justify" | "center" | "right";
@@ -216,13 +220,6 @@ export interface ReaderChapterScrollAnchor extends ReaderScrollAnchor {
 
 export const READER_CHAPTER_SCROLL_ANCHOR_LIMIT = 100;
 
-export interface SharedReaderResumeInput {
-  novelId: number;
-  chapterId: number | null;
-  anchor: PortableReaderAnchor | null;
-  openedAt: number | null;
-}
-
 let applyingSharedResume = 0;
 
 export function applySharedReaderState(update: () => void): void {
@@ -308,7 +305,7 @@ interface ReaderState {
   deleteCustomTheme: (themeId: string) => void;
   applyTapZonePreset: (presetId: ReaderTapPresetId) => void;
   setLastReadChapter: (novelId: number, chapterId: number) => void;
-  applySharedResume: (input: SharedReaderResumeInput) => void;
+  applySharedResume: (input: UserStateResumeEffect) => void;
   setNovelPageIndex: (novelId: number, pageIndex: number) => void;
   /** Saves or, with `null`, forgets the scroll anchor of one chapter. */
   setChapterScrollAnchor: (

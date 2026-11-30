@@ -8,8 +8,11 @@ type ChapterDownloadQueryCache = Pick<
   "getQueryData" | "invalidateQueries" | "setQueryData"
 >;
 
+export const chapterQueryKey = ["chapter"] as const;
+export const chapterDetailQueryPrefix = ["chapter", "detail"] as const;
+
 export function chapterDetailQueryKey(chapterId: number) {
-  return ["chapter", "detail", chapterId] as const;
+  return [...chapterDetailQueryPrefix, chapterId] as const;
 }
 
 export function chapterListQueryKey(novelId: number) {
@@ -181,7 +184,7 @@ export function invalidateChapterReadStateQueries(
   return Promise.all([
     invalidate(queryClient, chapterListQueryKey(novelId), true),
     invalidate(queryClient, novelChaptersQueryKey(novelId), true),
-    invalidate(queryClient, ["chapter", "detail"]),
+    invalidate(queryClient, chapterDetailQueryPrefix),
     invalidate(queryClient, novelLibraryQueryKey),
     invalidate(queryClient, chapterHistoryQueryKey),
     invalidate(queryClient, chapterUpdatesQueryKey),

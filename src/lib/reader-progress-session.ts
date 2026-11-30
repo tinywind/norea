@@ -1,6 +1,6 @@
 export interface ReaderProgressPersistenceState {
   activeContent: string | null;
-  chapterId: number | null | undefined;
+  chapterId?: number;
   requestedChapterId: number;
   storedContent: string | null;
 }

@@ -10,6 +10,7 @@ import {
 } from "../chapter-content/storage-platform";
 import { type ChapterPayloadInventory } from "../chapter-content/inventory";
 import { describeError } from "../errors";
+import { LOCAL_PLUGIN_ID } from "../plugins/types";
 import { fetchCleanupServerInventory } from "./chapter-inventory";
 import { fetchServerChapterDigests, fetchServerChapters, type ServerChapterDigestSummary } from "./chapters";
 import { contentServerRequest } from "./client";
@@ -97,7 +98,7 @@ function matchRemoteDigest(
 ): { kind: "match"; remote: ServerChapterDigestSummary } | { kind: "ambiguous" } | { kind: "none" } {
   const exact = byPath.get(row.chapterPath);
   if (exact) return { kind: "match", remote: exact };
-  if (row.pluginId === "local") return { kind: "none" };
+  if (row.pluginId === LOCAL_PLUGIN_ID) return { kind: "none" };
   const number = normalizedNumber(row.chapterNumber);
   if (number === undefined) return { kind: "none" };
   const matches = byNumber.get(number);
@@ -255,7 +256,7 @@ async function scanWithLegacyInventory(
   }
   const rows = (await listContentSyncWorkChapters([JSON.stringify([novel.pluginId, novel.path])]))
     .filter(row => row.novelId === novel.id && (paths.has(row.chapterPath)
-      || (row.pluginId !== "local" && row.chapterNumber != null && numbers.get(String(Number(row.chapterNumber))) === 1)));
+      || (row.pluginId !== LOCAL_PLUGIN_ID && row.chapterNumber != null && numbers.get(String(Number(row.chapterNumber))) === 1)));
   const result: ChapterDifferenceScan = { differences: [], checked: 0, errors: [] };
   const localNumbers = new Map<string, number>();
   for (const row of rows) {
@@ -361,7 +362,7 @@ export async function applyChapterDifferences(
           await downloadServerChapterFromServer(entry, source.serverUrl, { token,
             target: { pluginId: row.pluginId, novelPath: row.novelPath, chapterPath: row.chapterPath }, expectedLocalFingerprint: pinnedFingerprint });
         } else {
-          if (row.pluginId === "local" || row.isLocal) {
+          if (row.pluginId === LOCAL_PLUGIN_ID || row.isLocal) {
             throw new Error("Local files cannot be uploaded to the content server.");
           }
           const storageDir = resolvedChapterStorageDir(row.chapterId) ?? chapterStorageRelativeDir(storageIdentity(row).novel, storageIdentity(row).chapter);

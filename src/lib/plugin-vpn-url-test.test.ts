@@ -118,10 +118,10 @@ describe("plugin VPN URL test runner", () => {
 describe("plugin VPN URL test presentation", () => {
   it("labels each result with its tone and keeps failure reasons", () => {
     expect(pluginVpnUrlTestPresentation({ kind: "ok", status: 200, elapsedMs: 1234 }, "en")).toEqual({
-      key: "settings.data.pluginVpn.urlTest.result.ok", values: { status: 200, ms: "1,234" }, tone: "ok", detail: null,
+      key: "settings.data.pluginVpn.urlTest.result.ok", values: { status: 200, ms: "1,234" }, tone: "ok",
     });
     expect(pluginVpnUrlTestPresentation({ kind: "ok", status: null, elapsedMs: 980 }, "en")).toEqual({
-      key: "settings.data.pluginVpn.urlTest.result.okWithoutStatus", values: { ms: "980" }, tone: "ok", detail: null,
+      key: "settings.data.pluginVpn.urlTest.result.okWithoutStatus", values: { ms: "980" }, tone: "ok",
     });
     expect(pluginVpnUrlTestPresentation({ kind: "cloudflareChallenge", status: 403, elapsedMs: 1 }, "en").tone).toBe("warn");
     expect(pluginVpnUrlTestPresentation({ kind: "connectionFailed", reason: "TLS handshake failed" }, "en")).toMatchObject({
@@ -132,7 +132,6 @@ describe("plugin VPN URL test presentation", () => {
     expect(pluginVpnUrlTestPresentation({ kind: "browserUnavailable" }, "en")).toEqual({
       key: "settings.data.pluginVpn.urlTest.result.browserUnavailable",
       tone: "warn",
-      detail: null,
       detailKey: "settings.data.pluginVpn.urlTest.result.browserUnavailableHelp",
     });
   });

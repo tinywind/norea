@@ -1,4 +1,5 @@
 import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import type { DownloadCacheDeleteScope } from "./download-cache";
 
 /** Automatic download ranges; stored per-novel positive goals are retained as legacy data, while `none` is an explicit pause. */
 export type NovelDownloadGoal =
@@ -104,7 +105,7 @@ export async function listDownloadGoalNovels(
 
 /** Active, unpaused library source novels in a deletion scope that the global automatic policy covers. */
 export async function listGoalNovelIdsForDownloadScope(
-  scope: "chapter" | "novel" | "all",
+  scope: DownloadCacheDeleteScope,
   ids: readonly number[],
   activeFilter: DownloadGoalActiveFilter = { kind: "none" },
 ): Promise<number[]> {

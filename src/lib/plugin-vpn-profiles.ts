@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { VpnGateServerVerdict } from "../db/queries/vpn-gate-server-verdict";
+import type {
+  VpnGateServerVerdict,
+  VpnGateServerVerdictValue,
+} from "../db/queries/vpn-gate-server-verdict";
 import {
   preparePluginVpnProfileChange,
   type PluginVpnServerProtocol,
@@ -72,7 +75,7 @@ export async function captureSavedPluginVpnProfile(
 
 export async function revokeSavedPluginVpnProfile(
   ip: string,
-  verdict: "fails" | null,
+  verdict: Exclude<VpnGateServerVerdictValue, "works"> | null,
 ): Promise<VpnGateServerVerdictMutation> {
   const result = await invoke<VpnGateServerVerdictMutation>("plugin_vpn_revoke_saved_profile", { ip, verdict });
   publishProfilePoolChange();

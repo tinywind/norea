@@ -4,8 +4,7 @@ import {
   materializeChapterComposition,
   setChapterComposition,
 } from "./sql/chapter-composition";
-import type { DatabaseReadMode } from "../db/client";
-import type { DbMutationEnvelope } from "../db/ipc";
+import type { DbMutationEnvelope, DbReadMode } from "../db/ipc";
 import type {
   ApplyNovelMergeInput,
   IncomingMigrationCommit,
@@ -961,7 +960,7 @@ async function applyNovelMergeTx(
 export function createNovelMergeIpcHandler(
   options: NovelMergeIpcBridgeOptions,
 ) {
-  const selectDb = async (readMode?: DatabaseReadMode) =>
+  const selectDb = async (readMode?: DbReadMode) =>
     readMode === "committed" && options.getReadOnlyDb
       ? options.getReadOnlyDb()
       : options.getDb();
@@ -973,7 +972,7 @@ export function createNovelMergeIpcHandler(
     ): Promise<{ handled: true; result: unknown } | { handled: false }> {
       if (command === "db_chapter_composition_get") {
         const db = await selectDb(
-          args.readMode as DatabaseReadMode | undefined,
+          args.readMode as DbReadMode | undefined,
         );
         return {
           handled: true,
@@ -983,7 +982,7 @@ export function createNovelMergeIpcHandler(
 
       if (command === "db_novel_merge_find_target_preview") {
         const db = await selectDb(
-          args.readMode as DatabaseReadMode | undefined,
+          args.readMode as DbReadMode | undefined,
         );
         const [novel] = await db.select<{ id: number }[]>(
           "SELECT id FROM novel WHERE plugin_id=$1 AND (path=$2 OR source_novel_id=$3) ORDER BY CASE WHEN path=$2 THEN 0 ELSE 1 END LIMIT 1",
@@ -1296,7 +1295,7 @@ export function createNovelMergeIpcHandler(
 
       if (command === "db_source_renumber_inspect_work") {
         const db = await selectDb(
-          args.readMode as DatabaseReadMode | undefined,
+          args.readMode as DbReadMode | undefined,
         );
         const [work] = await db.select<
           Array<{
@@ -1337,7 +1336,7 @@ export function createNovelMergeIpcHandler(
 
       if (command === "db_source_renumber_read_chapters") {
         const db = await selectDb(
-          args.readMode as DatabaseReadMode | undefined,
+          args.readMode as DbReadMode | undefined,
         );
         return {
           handled: true,
@@ -1347,7 +1346,7 @@ export function createNovelMergeIpcHandler(
 
       if (command === "db_source_renumber_list_journals") {
         const db = await selectDb(
-          args.readMode as DatabaseReadMode | undefined,
+          args.readMode as DbReadMode | undefined,
         );
         const workId = args.workId as number | null | undefined;
         const rows = await db.select<{ payload: string }[]>(
@@ -1366,7 +1365,7 @@ export function createNovelMergeIpcHandler(
 
       if (command === "db_source_renumber_read_journal") {
         const db = await selectDb(
-          args.readMode as DatabaseReadMode | undefined,
+          args.readMode as DbReadMode | undefined,
         );
         const [row] = await db.select<{ payload: string }[]>(
           "SELECT payload FROM content_sync_cache WHERE cache_key=$1",

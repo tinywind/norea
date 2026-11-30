@@ -1,4 +1,5 @@
 const SEMVER_LIKE = /^v?(\d+(?:\.\d+)*)(?:-([0-9a-z.-]+))?(?:\+[0-9a-z.-]+)?$/i;
+const DIGITS_ONLY_PATTERN = /^\d+$/;
 
 interface ParsedVersion {
   release: number[];
@@ -26,8 +27,8 @@ function compareReleases(left: number[], right: number[]): number {
 }
 
 function comparePrereleaseIdentifier(left: string, right: string): number {
-  const leftNumeric = /^\d+$/.test(left);
-  const rightNumeric = /^\d+$/.test(right);
+  const leftNumeric = DIGITS_ONLY_PATTERN.test(left);
+  const rightNumeric = DIGITS_ONLY_PATTERN.test(right);
   if (leftNumeric && rightNumeric) return Math.sign(Number(left) - Number(right));
   if (leftNumeric) return -1;
   if (rightNumeric) return 1;

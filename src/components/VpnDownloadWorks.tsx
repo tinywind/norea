@@ -12,7 +12,7 @@ import {
   cancelVpnDownloadDraft, cancelVpnDownloadHandoverWork, cancelVpnDownloadRange, openVpnDownloadVerification,
   pauseVpnDownloadWork, resumeVpnDownloadRange, resumeVpnDownloadWork, skipFailedVpnDownloadRange, startVpnDownloadDraft,
 } from "../lib/tasks/vpn-download-runtime";
-import type { VpnDownloadPlan, VpnDownloadRangeState } from "../lib/tasks/vpn-download-types";
+import type { VpnDownloadPauseReason, VpnDownloadPlan, VpnDownloadRangeState } from "../lib/tasks/vpn-download-types";
 import { DownloadWorkStatusLabel, type DownloadWorkStatus } from "./DownloadWorkStatusLabel";
 import { IconButton } from "./IconButton";
 import { SettingsInlineControls } from "./SettingsPrimitives";
@@ -62,7 +62,7 @@ const PHASE_KEYS: Record<VpnDownloadRangeState["phase"], TranslationKey> = {
   paused: "vpnDownload.phase.paused", connecting: "vpnDownload.phase.connecting", running: "vpnDownload.phase.running",
   completed: "vpnDownload.phase.completed", cancelled: "vpnDownload.phase.cancelled",
 };
-const PAUSE_KEYS: Record<string, TranslationKey> = {
+const PAUSE_KEYS: Readonly<Partial<Record<VpnDownloadPauseReason, TranslationKey>>> = {
   "profiles-exhausted": "vpnDownload.reason.exhausted", "profile-unavailable": "vpnDownload.reason.unavailable",
   interrupted: "vpnDownload.reason.interrupted", offline: "network.waiting",
   "challenge-captcha": "vpnDownload.reason.captcha", "challenge-cloudflare": "vpnDownload.reason.cloudflare",
@@ -118,7 +118,7 @@ export function vpnDownloadWorks(snapshot: VpnDownloadRuntimeSnapshot): VpnDownl
 }
 
 /** Reasons a VPN range stops that only the user can resolve; other pauses clear by themselves. */
-const ATTENTION_PAUSES = new Set([
+const ATTENTION_PAUSES: ReadonlySet<VpnDownloadPauseReason> = new Set([
   "profiles-exhausted", "challenge-captcha", "challenge-cloudflare", "challenge-forbidden", "manual-verification",
   "verification-unavailable", "authentication-required", "download-failed", "runtime-error", "site-forbidden", "chapter-failed",
   "source-site-moved", "content-rejected",
@@ -127,7 +127,7 @@ const ATTENTION_PAUSES = new Set([
 /** One status for a VPN work, from its most urgent range, draft or handover state. */
 export function vpnDownloadWorkStatus(work: VpnDownloadWork, snapshot: VpnDownloadRuntimeSnapshot): DownloadWorkStatus {
   if (work.drafts.some(draft => draft.phase === "failed") ||
-    work.unfinished.some(({ range }) => range.phase === "paused" && ATTENTION_PAUSES.has(range.pauseReason ?? ""))) return "attention";
+    work.unfinished.some(({ range }) => range.phase === "paused" && range.pauseReason !== null && ATTENTION_PAUSES.has(range.pauseReason))) return "attention";
   if (work.held || (snapshot.run && snapshot.run.status !== "running")) return "paused";
   if (work.unfinished.some(({ range }) => range.phase === "running" || range.phase === "connecting")) return "downloading";
   if (work.drafts.length > 0) return "preparing";

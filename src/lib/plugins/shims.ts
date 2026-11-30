@@ -25,6 +25,7 @@ import {
 import { isAndroidRuntime } from "../tauri-runtime";
 import browserChallengeDetectorSource from "./browser-challenge-detector.js?raw";
 import { chapterNavigationScript } from "./chapter-navigation";
+import { FilterTypes } from "./filterTypes";
 import {
   createPluginInputsApi,
   deletePluginInputValue,
@@ -377,18 +378,7 @@ function createWebViewNavigate(
     });
 }
 
-/**
- * Filter-input enum values upstream plugins expect from
- * `@libs/filterInputs`. Plugins use these as discriminators when
- * building their `filters` schema.
- */
-export const FilterTypes = {
-  TextInput: "Text",
-  Picker: "Picker",
-  CheckboxGroup: "Checkbox",
-  Switch: "Switch",
-  ExcludableCheckboxGroup: "XCheckbox",
-} as const;
+export { FilterTypes };
 
 export const defaultCover = "https://placehold.co/200x300?text=No+Cover";
 

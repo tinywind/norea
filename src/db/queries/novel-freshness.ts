@@ -1,12 +1,12 @@
-import type { DatabaseReadMode } from "../client";
-import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import { invokeDbMutation, invokeDbQuery, type DbReadMode } from "../ipc";
 import type { NovelFreshness } from "../schema";
+import type { NovelStatusValue } from "../../lib/plugins/types";
 
 export type { NovelFreshness };
 
 export async function getNovelFreshness(
   novelId: number,
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<NovelFreshness | null> {
   return invokeDbQuery<NovelFreshness | null>("db_novel_freshness_get", {
     novelId,
@@ -56,7 +56,7 @@ export interface CheckCandidate {
   /** The current global automatic policy covers this active, unpaused library novel. */
   hasGoal: boolean;
   /** Canonical status override when explicitly set; null follows the source status. */
-  statusOverride: string | null;
+  statusOverride: NovelStatusValue | null;
 }
 
 export async function listCheckCandidates(
@@ -84,7 +84,7 @@ export async function countRecentChecksBySource(
 
 /** When any library novel was last checked for new chapters, for "Last checked" on Updates. */
 export async function getLatestLibraryCheckAt(
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<number | null> {
   return invokeDbQuery<number | null>(
     "db_novel_freshness_get_latest_library_check_at",

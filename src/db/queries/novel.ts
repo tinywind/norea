@@ -1,5 +1,4 @@
-import type { DatabaseReadMode } from "../client";
-import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import { invokeDbMutation, invokeDbQuery, type DbReadMode } from "../ipc";
 import {
   normalizeChapterContentType,
   type ChapterContentType,
@@ -10,9 +9,10 @@ import {
   clampRouteQueryLimit,
   MAX_ROUTE_QUERY_ROWS,
 } from "../../lib/performance-budgets";
+import { LOCAL_PLUGIN_ID, type NovelStatusValue } from "../../lib/plugins/types";
 import type { LibrarySortOrder } from "../../store/library";
 
-export const LOCAL_PLUGIN_ID = "local";
+export { LOCAL_PLUGIN_ID };
 
 export interface LibraryNovelCategory {
   id: number;
@@ -55,7 +55,7 @@ export interface LibraryFilter {
   unreadOnly?: boolean;
   localOnly?: boolean;
   completedOnly?: boolean;
-  statuses?: string[];
+  statuses?: NovelStatusValue[];
   tags?: string[];
   sortOrder?: LibrarySortOrder;
   /** Optional route-level guard for screens that render bounded library windows. */
@@ -94,7 +94,7 @@ export interface LibrarySourceFilter {
 }
 
 export interface LibraryStatusFilter {
-  status: string;
+  status: NovelStatusValue;
   totalNovels: number;
 }
 
@@ -174,7 +174,7 @@ export async function listLibraryNovelIdentities(): Promise<
 
 export async function listLibraryNovelPage(
   filter: LibraryNovelPageFilter = {},
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<LibraryNovelPage> {
   const normalizedLimit = clampRouteQueryLimit(
     filter.limit ?? DEFAULT_LIBRARY_PAGE_LIMIT,
@@ -191,7 +191,7 @@ export async function listLibraryNovelPage(
 
 export async function getLibraryNovelSummary(
   filter: LibraryFilter = {},
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<LibraryNovelSummary> {
   return invokeDbQuery<LibraryNovelSummary>("db_novel_get_library_summary", {
     filter: sanitizeLibraryFilter(filter),
@@ -202,7 +202,7 @@ export async function getLibraryNovelSummary(
 /** Stored chapters of exactly these works, counted like the library's downloaded totals. */
 export async function countLibraryStoredChapters(
   novelIds: readonly number[],
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<number> {
   const unique = [...new Set(novelIds)].filter(Number.isSafeInteger);
   if (unique.length === 0) return 0;
@@ -214,7 +214,7 @@ export async function countLibraryStoredChapters(
 
 export async function listLibrarySourceFilters(
   filter: Omit<LibraryFilter, "limit" | "sortOrder" | "sourceId"> = {},
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<LibrarySourceFilter[]> {
   return invokeDbQuery<LibrarySourceFilter[]>(
     "db_novel_list_library_source_filters",
@@ -227,7 +227,7 @@ export async function listLibrarySourceFilters(
 
 export async function listLibraryStatusFilters(
   filter: Omit<LibraryFilter, "limit" | "sortOrder" | "statuses"> = {},
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<LibraryStatusFilter[]> {
   return invokeDbQuery<LibraryStatusFilter[]>(
     "db_novel_list_library_status_filters",
@@ -240,7 +240,7 @@ export async function listLibraryStatusFilters(
 
 export async function listLibraryTagFilters(
   filter: Omit<LibraryFilter, "limit" | "sortOrder"> = {},
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<LibraryTagFilter[]> {
   return invokeDbQuery<LibraryTagFilter[]>(
     "db_novel_list_library_tag_filters",
@@ -297,7 +297,7 @@ export interface NovelDetailRecord {
   libraryAddedAt: number | null;
   lastReadAt: number | null;
   /** Canonical status override when explicitly set; null follows the source status. */
-  statusOverride: string | null;
+  statusOverride: NovelStatusValue | null;
   /** Raw source-owned metadata preserved underneath user overrides. */
   sourceMetadata?: NovelSourceMetadata;
   categories?: readonly LibraryNovelCategory[];
@@ -310,7 +310,7 @@ export interface NovelSourceKey {
 
 export async function getNovelById(
   id: number,
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<NovelDetailRecord | null> {
   return invokeDbQuery<NovelDetailRecord | null>("db_novel_get_by_id", {
     id,
@@ -320,7 +320,7 @@ export async function getNovelById(
 
 export async function listNovelsByIds(
   ids: readonly number[],
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<NovelDetailRecord[]> {
   const unique = [...new Set(ids)].filter(Number.isSafeInteger);
   if (unique.length === 0) return [];
@@ -343,7 +343,7 @@ export async function findNovelBySource(
 
 export async function listNovelsBySources(
   sources: readonly NovelSourceKey[],
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<NovelDetailRecord[]> {
   const seen = new Set<string>();
   const unique: NovelSourceKey[] = [];

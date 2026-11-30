@@ -214,15 +214,9 @@ export async function installReconciledStoredNovelMetadata(
 async function installStoredNovelMetadataInWorkOperation(input: NovelMetadataV1, coverBytes?: Uint8Array, beforeInstall?: (current: StoredNovelMetadata | null) => Promise<void | false>, reconciliation?: StoredNovelNumberReconciliation, options: InstallStoredNovelMetadataOptions = {}): Promise<InstalledNovelMetadata | null> {
   const metadata = parseNovelMetadata(input);
   if (options.authoritative && !options.preserveLocalCover && metadata.cover && !coverBytes?.length) throw new Error("A migration target cover requires verified cover bytes.");
-  const { invokeDbMutation, invokeDbQuery } = await import("../db/ipc");
+  const { inspectWorkMetadataInstall, installStoredWorkMetadata } = await import("../db/work-metadata");
   if (beforeInstall) {
-    const inspected = await invokeDbQuery<{
-      directory: string;
-      existing: StoredNovelMetadata | null;
-    }>("db_work_metadata_inspect_install", {
-      identity: metadata.identity,
-      serverUrl: null,
-    });
+    const inspected = await inspectWorkMetadataInstall(metadata.identity, null);
     const existing = inspected.existing
       ? {
           directory: inspected.existing.directory,
@@ -232,20 +226,12 @@ async function installStoredNovelMetadataInWorkOperation(input: NovelMetadataV1,
     if (await beforeInstall(existing) === false) return null;
   }
   try {
-    const installed = await invokeDbMutation<{
-      novelId: number;
-      directory: string;
-      metadata: NovelMetadataV1;
-      syncFile: WorkMetadataSyncFile;
-      coverBytes: number[] | null;
-    } | null>("db_work_metadata_install_stored", {
-      input: {
-        metadata,
-        coverBytes: coverBytes ? Array.from(coverBytes) : null,
-        authoritative: options.authoritative ?? false,
-        preserveLocalCover: options.preserveLocalCover ?? false,
-        reconciliation: reconciliation ?? null,
-      },
+    const installed = await installStoredWorkMetadata({
+      metadata,
+      coverBytes: coverBytes ? Array.from(coverBytes) : null,
+      authoritative: options.authoritative ?? false,
+      preserveLocalCover: options.preserveLocalCover ?? false,
+      reconciliation: reconciliation ?? null,
     });
     if (!installed) return null;
     return {

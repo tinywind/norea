@@ -1,5 +1,8 @@
 import type { NovelMergeCompositionEntry } from "../../lib/novel-merge-composition";
-import type { NovelMergeChapterMatching } from "../../lib/novel-merge-matching";
+import type {
+  NovelMergeChapterMatching,
+  NovelMergeMatchTargetChapter,
+} from "../../lib/novel-merge-matching";
 
 export type CompositionSide = "source" | "target";
 
@@ -10,12 +13,6 @@ export interface CompositionSourceChapter {
   isDownloaded: boolean;
   contentBytes?: number;
   progress: number;
-}
-
-export interface CompositionTargetChapter {
-  path: string;
-  name: string;
-  chapterNumber: number;
 }
 
 export interface CompositionSummary {
@@ -49,7 +46,7 @@ function normalizeEntry(entry: NovelMergeCompositionEntry): NovelMergeCompositio
 /** Keep both catalogs. Only established matches share a final chapter. */
 export function createInitialComposition(
   sourceChapters: readonly (Pick<CompositionSourceChapter, "id"> & Partial<Pick<CompositionSourceChapter, "isDownloaded" | "contentBytes">>)[],
-  targetChapters: readonly Pick<CompositionTargetChapter, "path">[],
+  targetChapters: readonly Pick<NovelMergeMatchTargetChapter, "path">[],
   matching: NovelMergeChapterMatching,
 ): NovelMergeCompositionEntry[] {
   const knownSources = new Set(sourceChapters.map(chapter => chapter.id));
@@ -271,7 +268,7 @@ export function moveCompositionEntries(
 export function summarizeComposition(
   entries: readonly NovelMergeCompositionEntry[],
   sourceChapters: readonly Pick<CompositionSourceChapter, "id">[],
-  targetChapters: readonly Pick<CompositionTargetChapter, "path">[],
+  targetChapters: readonly Pick<NovelMergeMatchTargetChapter, "path">[],
 ): CompositionSummary {
   const sources = new Set(entries.flatMap(entry => entry.sourceChapterIds));
   const targets = new Set(entries.flatMap(entry => entry.targetChapterPath === undefined ? [] : [entry.targetChapterPath]));

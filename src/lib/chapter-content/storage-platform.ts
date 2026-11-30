@@ -51,7 +51,9 @@ export interface FastPayloadDeleteResult {
   errors: { path: string; message: string }[];
 }
 
-function cleanupChapterDir(identity: ChapterContentStorageIdentity): string {
+export function chapterPayloadStorageDir(
+  identity: ChapterContentStorageIdentity,
+): string {
   const canonical = chapterStorageRelativeDir(
     { ...identity.novel, id: undefined },
     { ...identity.chapter, id: undefined },
@@ -63,18 +65,12 @@ function cleanupChapterDir(identity: ChapterContentStorageIdentity): string {
   return canonical;
 }
 
-export function chapterPayloadStorageDir(
-  identity: ChapterContentStorageIdentity,
-): string {
-  return cleanupChapterDir(identity);
-}
-
 export async function inspectChapterPayloadInventory(
   identity: ChapterContentStorageIdentity,
   signal?: AbortSignal,
 ): Promise<ChapterPayloadSnapshot> {
   signal?.throwIfAborted();
-  const chapterDir = cleanupChapterDir(identity);
+  const chapterDir = chapterPayloadStorageDir(identity);
   const snapshot = await invoke<ChapterPayloadSnapshot>("chapter_payload_inventory", {
     chapterDir,
   });
@@ -86,7 +82,7 @@ export async function deleteChapterPayload(
   identity: ChapterContentStorageIdentity,
   expectedFingerprint: string,
 ): Promise<ChapterPayloadDeleteResult> {
-  const chapterDir = cleanupChapterDir(identity);
+  const chapterDir = chapterPayloadStorageDir(identity);
   return invoke<ChapterPayloadDeleteResult>("chapter_payload_delete", {
     chapterDir,
     expectedFingerprint,
@@ -98,7 +94,7 @@ export async function deleteChapterPayloadFast(
   signal?: AbortSignal,
 ): Promise<FastPayloadDeleteResult> {
   signal?.throwIfAborted();
-  const chapterDir = cleanupChapterDir(identity);
+  const chapterDir = chapterPayloadStorageDir(identity);
   return invoke<FastPayloadDeleteResult>("chapter_payload_delete_fast", {
     chapterDir,
   });
@@ -106,7 +102,9 @@ export async function deleteChapterPayloadFast(
 
 const CHAPTER_PARTIAL_CONTENT_FILE = ".chapter-content.partial";
 
-function chapterContentExtension(contentType: string | undefined): string {
+function chapterContentExtension(
+  contentType: ChapterContentType | undefined,
+): string {
   if (contentType === "pdf") return "pdf";
   if (contentType === "markdown") return "html";
   if (contentType === "epub") return "html";
@@ -115,7 +113,7 @@ function chapterContentExtension(contentType: string | undefined): string {
 
 export function chapterContentRelativePath(
   novel: ChapterStorageNovelPathInput,
-  chapter: ChapterStorageChapterPathInput & { contentType?: string },
+  chapter: ChapterStorageChapterPathInput & { contentType?: ChapterContentType },
 ): string {
   const extension = chapterContentExtension(chapter.contentType);
   return buildChapterContentRelativePath(novel, chapter, extension);

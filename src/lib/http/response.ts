@@ -1,8 +1,16 @@
 import { base64ToByteChunksCooperatively, base64ToBytes } from "../base64";
 import { SourceAccessRequiredError, sourceAccessErrorFromEnvelope } from "../plugins/source-access";
+import {
+  SourceAccessChallengeKinds,
+  SourceAccessErrorCodes,
+} from "../plugins/types";
 import { type FetchResultWire, type PluginHttpInit } from "./types";
 
 const CLOUDFLARE_BODY_INSPECTION_BYTES = 512 * 1024;
+const TRAILING_DOT_PATTERN = /\.$/;
+const CLOUDFLARE_RAY_ID_PATTERN = /cloudflare ray id/i;
+const CLOUDFLARE_CHALLENGE_PLATFORM_PATTERN =
+  /\/cdn-cgi\/challenge-platform\/|\b(?:cf-chl-|__cf_chl_)/i;
 
 async function bodyFromWire(
   result: FetchResultWire,
@@ -67,13 +75,14 @@ function isCloudflareChallengeResponse(result: FetchResultWire): boolean {
   if (!contentType?.includes("text/html")) return false;
   const body = wireTextBody(result).slice(0, CLOUDFLARE_BODY_INSPECTION_BYTES);
   const title = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(body)?.[1] ?? "";
+  const hasCloudflareRayId = CLOUDFLARE_RAY_ID_PATTERN.test(body);
   const hasCloudflareEvidence =
-    /\/cdn-cgi\/challenge-platform\/|\b(?:cf-chl-|__cf_chl_)|cloudflare ray id/i.test(body);
+    hasCloudflareRayId || CLOUDFLARE_CHALLENGE_PLATFORM_PATTERN.test(body);
   // JavaScript Detections also inject challenge-platform scripts into normal pages.
   return (
     /id=["']challenge-(?:form|running|stage)["']/i.test(body) ||
     (hasCloudflareEvidence && /just a moment|attention required/i.test(title)) ||
-    (/cloudflare ray id/i.test(body) &&
+    (hasCloudflareRayId &&
       /sorry, you have been blocked/i.test(body))
   );
 }
@@ -84,8 +93,8 @@ export function cloudflareAccessError(
   sourceAccessUrl: string,
 ): Error | null {
   if (!isCloudflareChallengeResponse(result)) return null;
-  const requestHost = new URL(requestUrl).hostname.replace(/\.$/, "");
-  const sourceHost = new URL(sourceAccessUrl).hostname.replace(/\.$/, "");
+  const requestHost = new URL(requestUrl).hostname.replace(TRAILING_DOT_PATTERN, "");
+  const sourceHost = new URL(sourceAccessUrl).hostname.replace(TRAILING_DOT_PATTERN, "");
   if (requestHost !== sourceHost) {
     const responseHost = new URL(result.finalUrl || requestUrl).hostname;
     return new Error(
@@ -95,10 +104,10 @@ export function cloudflareAccessError(
   return sourceAccessErrorFromEnvelope(
     {
       ok: false,
-      code: "manual-action-required",
+      code: SourceAccessErrorCodes.ManualActionRequired,
       error: "Cloudflare verification is required.",
       challenge: {
-        kind: "cloudflare",
+        kind: SourceAccessChallengeKinds.Cloudflare,
         url: result.finalUrl || requestUrl,
       },
     },
@@ -113,10 +122,11 @@ export function sourceAccessResponseError(
 ): Error | null {
   if (result.status === 403) {
     const refusedUrl = result.finalUrl || requestUrl;
-    const sourceHost = new URL(sourceAccessUrl).hostname.replace(/\.$/, "");
-    const refusedHost = new URL(refusedUrl).hostname.replace(/\.$/, "");
+    const sourceHost = new URL(sourceAccessUrl).hostname.replace(TRAILING_DOT_PATTERN, "");
+    const refusedHost = new URL(refusedUrl).hostname.replace(TRAILING_DOT_PATTERN, "");
     return new SourceAccessRequiredError("The site refused access (HTTP 403).", {
-      kind: "forbidden", url: refusedHost === sourceHost ? refusedUrl : sourceAccessUrl,
+      kind: SourceAccessChallengeKinds.Forbidden,
+      url: refusedHost === sourceHost ? refusedUrl : sourceAccessUrl,
     });
   }
   return cloudflareAccessError(result, requestUrl, sourceAccessUrl);

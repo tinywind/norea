@@ -18,6 +18,9 @@ use super::transport::{PluginVpnTransportCursor, PluginVpnTransportFailure, Prox
 
 const MAX_TRANSPORT_FAILURES: usize = 64;
 const TRANSPORT_FAILURE_MAX_AGE: Duration = Duration::from_secs(120);
+const HEADER_CONTENT_LENGTH: &str = "content-length";
+const HEADER_TRANSFER_ENCODING: &str = "transfer-encoding";
+const HEADER_CONNECTION: &str = "connection";
 static NEXT_ROUTE_GENERATION: AtomicU64 = AtomicU64::new(1);
 static LOCAL_ROUTERS: OnceLock<Mutex<HashMap<u16, Weak<ProxyRouter>>>> = OnceLock::new();
 
@@ -734,7 +737,7 @@ fn parse_request_head(bytes: &[u8]) -> Result<ProxyRequest, String> {
     let mut transfer_encoding = None;
     let mut connection_headers = Vec::new();
     for (name, value, _) in &headers {
-        if name.eq_ignore_ascii_case("content-length") {
+        if name.eq_ignore_ascii_case(HEADER_CONTENT_LENGTH) {
             if content_length.is_some() {
                 return Err("duplicate proxy request content length".to_string());
             }
@@ -743,11 +746,11 @@ fn parse_request_head(bytes: &[u8]) -> Result<ProxyRequest, String> {
                     .parse::<u64>()
                     .map_err(|_| "invalid proxy request content length".to_string())?,
             );
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+        } else if name.eq_ignore_ascii_case(HEADER_TRANSFER_ENCODING) {
             if transfer_encoding.replace(*value).is_some() {
                 return Err("duplicate proxy request transfer encoding".to_string());
             }
-        } else if name.eq_ignore_ascii_case("connection") {
+        } else if name.eq_ignore_ascii_case(HEADER_CONNECTION) {
             connection_headers.extend(
                 value
                     .split(',')
@@ -763,8 +766,8 @@ fn parse_request_head(bytes: &[u8]) -> Result<ProxyRequest, String> {
         return Err("ambiguous proxy request body framing".to_string());
     }
     if connection_headers.iter().any(|header| {
-        header.eq_ignore_ascii_case("content-length")
-            || header.eq_ignore_ascii_case("transfer-encoding")
+        header.eq_ignore_ascii_case(HEADER_CONTENT_LENGTH)
+            || header.eq_ignore_ascii_case(HEADER_TRANSFER_ENCODING)
     }) {
         return Err("invalid proxy request connection header".to_string());
     }
@@ -781,7 +784,7 @@ fn parse_request_head(bytes: &[u8]) -> Result<ProxyRequest, String> {
         if name.eq_ignore_ascii_case("proxy-authorization")
             || name.eq_ignore_ascii_case("proxy-connection")
             || name.eq_ignore_ascii_case("proxy-authenticate")
-            || name.eq_ignore_ascii_case("connection")
+            || name.eq_ignore_ascii_case(HEADER_CONNECTION)
             || name.eq_ignore_ascii_case("keep-alive")
             || name.eq_ignore_ascii_case("te")
             || name.eq_ignore_ascii_case("trailer")

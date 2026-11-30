@@ -42,6 +42,7 @@ use super::{CapturedResourceHandleResult, FetchInit, FetchResult};
 const SCRAPER_LABEL: &str = "scraper";
 const SCRAPER_BLANK_URL: &str = "about:blank";
 const SCRAPER_HIDE_BLANK_TIMEOUT: Duration = Duration::from_secs(5);
+const EXTRACT_RESULT_HASH_MARKER: &str = "#__norea_result__=";
 
 /// Local HTML file served by Vite (dev) / bundled in dist/ (prod).
 /// Using `WebviewUrl::App` gives the scraper a stable Tauri-served
@@ -2436,8 +2437,7 @@ fn fetch_context_urls(
 }
 
 fn clear_webview_extract_result_marker(scraper: &ScraperWebview, current_url: &str) {
-    let result_marker = "#__norea_result__=";
-    let Some((clean_url, _result)) = current_url.split_once(result_marker) else {
+    let Some((clean_url, _result)) = current_url.split_once(EXTRACT_RESULT_HASH_MARKER) else {
         return;
     };
     let Ok(clean_url_json) = serde_json::to_string(clean_url) else {
@@ -2500,7 +2500,7 @@ fn extract_document_start_script(
     try {{
       window.__noreaExtractResult = String(payload);
       var encoded = encodeURIComponent(String(payload));
-      var marker = "#__norea_result__=" + encoded;
+      var marker = "{EXTRACT_RESULT_HASH_MARKER}" + encoded;
       try {{ history.replaceState(null, "", location.pathname + location.search + marker); }}
       catch (error) {{ location.hash = marker; }}
       location.href = "https://norea.localhost/__norea_scraper_result__/" +
@@ -2670,28 +2670,27 @@ async fn install_webview_extract_before_script(
 }
 
 fn clear_webview_extract_result(scraper: &ScraperWebview, current_url: Option<&str>) {
-    let _ = scraper.eval(
-        r#"(function () {
-  try { window.__noreaExtractResult = null; } catch (error) {}
-  try { window.__noreaExtractRequestId = null; } catch (error) {}
-  try { window.__noreaChapterCaptureRunId = null; window.__noreaChapterLinkTargetUrl = null; } catch (error) {}
-  try {
+    let _ = scraper.eval(format!(
+        r#"(function () {{
+  try {{ window.__noreaExtractResult = null; }} catch (error) {{}}
+  try {{ window.__noreaExtractRequestId = null; }} catch (error) {{}}
+  try {{ window.__noreaChapterCaptureRunId = null; window.__noreaChapterLinkTargetUrl = null; }} catch (error) {{}}
+  try {{
     if (window.__noreaChapterCaptureObserver) window.__noreaChapterCaptureObserver.disconnect();
     window.__noreaChapterCaptureObserver = null;
-  } catch (error) {}
-  try {
-    if ((window.name || "").indexOf("__norea_request__=") === 0) {
+  }} catch (error) {{}}
+  try {{
+    if ((window.name || "").indexOf("__norea_request__=") === 0) {{
       window.name = "";
-    }
-  } catch (error) {}
-  try {
-    if ((location.hash || "").indexOf('#__norea_result__=') === 0) {
+    }}
+  }} catch (error) {{}}
+  try {{
+    if ((location.hash || "").indexOf('{EXTRACT_RESULT_HASH_MARKER}') === 0) {{
       history.replaceState(null, "", location.pathname + location.search);
-    }
-  } catch (error) {}
-})()"#
-            .to_string(),
-    );
+    }}
+  }} catch (error) {{}}
+}})()"#,
+    ));
     if let Some(current_url) = current_url {
         clear_webview_extract_result_marker(scraper, current_url);
     }
@@ -2958,14 +2957,6 @@ pub async fn scraper_take_captured_resource(
 }
 
 #[cfg(target_os = "windows")]
-fn captured_resource_is_cloudflare_challenge(
-    headers: &HashMap<String, String>,
-    body: &[u8],
-) -> bool {
-    crate::webview_resource_capture::response_is_cloudflare_challenge(headers, body)
-}
-
-#[cfg(target_os = "windows")]
 #[tauri::command]
 pub async fn scraper_take_captured_resource_handle(
     app: AppHandle,
@@ -2995,7 +2986,7 @@ pub async fn scraper_take_captured_resource_handle(
     let status_text = resource.status_text;
     let headers = resource.headers;
     let final_url = resource.final_url;
-    let cloudflare_challenge = captured_resource_is_cloudflare_challenge(&headers, &resource.body);
+    let cloudflare_challenge = crate::webview_resource_capture::response_is_cloudflare_challenge(&headers, &resource.body);
     let body = resource.body;
     let (body_handle, body_bytes) = tauri::async_runtime::spawn_blocking(move || {
         let stream_state = app.state::<crate::native_stream::NativeStreamState>();
@@ -3173,7 +3164,6 @@ pub async fn webview_extract(
         .map(|url| url.origin().ascii_serialization());
 
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000));
-    let result_marker = "#__norea_result__=";
     let max_attempts = 2;
 
     // Event-driven wake for the first result via the page's postMessage signal.
@@ -3301,8 +3291,8 @@ pub async fn webview_extract(
                 .map(|decoded| (decoded, None::<String>));
             if extract_result.is_none() {
                 if let Ok(current) = scraper.url().map(|url| url.to_string()) {
-                    if let Some(idx) = current.find(result_marker) {
-                        let encoded = &current[idx + result_marker.len()..];
+                    if let Some(idx) = current.find(EXTRACT_RESULT_HASH_MARKER) {
+                        let encoded = &current[idx + EXTRACT_RESULT_HASH_MARKER.len()..];
                         let decoded = decode_uri_component(encoded)
                             .map_err(|err| format!("webview_extract: decode result: {err}"))?;
                         extract_result = Some((decoded, Some(current)));
@@ -4135,23 +4125,23 @@ mod tests {
         let body =
             b"<!DOCTYPE html><html><title>Just a moment...</title><script src='/cdn-cgi/challenge-platform/h/g'></script></html>";
 
-        assert!(captured_resource_is_cloudflare_challenge(
+        assert!(crate::webview_resource_capture::response_is_cloudflare_challenge(
             &HashMap::new(),
             body
         ));
-        assert!(captured_resource_is_cloudflare_challenge(
+        assert!(crate::webview_resource_capture::response_is_cloudflare_challenge(
             &HashMap::from([("content-type".to_string(), "image/png".to_string())]),
             body
         ));
-        assert!(captured_resource_is_cloudflare_challenge(
+        assert!(crate::webview_resource_capture::response_is_cloudflare_challenge(
             &HashMap::from([("CF-Mitigated".to_string(), "challenge".to_string())]),
             b"binary"
         ));
-        assert!(!captured_resource_is_cloudflare_challenge(
+        assert!(!crate::webview_resource_capture::response_is_cloudflare_challenge(
             &HashMap::from([("content-type".to_string(), "image/png".to_string())]),
             b"\x89PNG\r\ncloudflare"
         ));
-        assert!(!captured_resource_is_cloudflare_challenge(
+        assert!(!crate::webview_resource_capture::response_is_cloudflare_challenge(
             &HashMap::from([("content-type".to_string(), "image/svg+xml".to_string())]),
             b"<svg><text>/cdn-cgi/challenge-platform/</text></svg>"
         ));

@@ -1,4 +1,5 @@
 import { parseChapterComposition, type ChapterCompositionV1 } from "../chapter-composition";
+import { LOCAL_PLUGIN_ID } from "../plugins/types";
 
 export const USER_STATE_VERSION = 1 as const;
 export const USER_STATE_LEGACY_MAX_BATCH = 200;
@@ -144,13 +145,13 @@ export function isLocalUserStateEntity(
   // Library membership is device-local; adding or removing a work on one device
   // must never mutate another device's library shelf or download goals.
   if (entity.kind === "library") return true;
-  if ("work" in entity && entity.work.pluginId === "local") return true;
+  if ("work" in entity && entity.work.pluginId === LOCAL_PLUGIN_ID) return true;
   if (
     entity.kind === "composition" &&
     value &&
     "composition" in value &&
     value.composition.entries.some(entry =>
-      entry.sources.some(source => source.pluginId === "local"),
+      entry.sources.some(source => source.pluginId === LOCAL_PLUGIN_ID),
     )
   ) {
     return true;

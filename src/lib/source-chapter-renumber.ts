@@ -1,5 +1,4 @@
-import type { DatabaseReadMode } from "../db/client";
-import { invokeDbMutation, invokeDbQuery } from "../db/ipc";
+import { invokeDbMutation, invokeDbQuery, type DbReadMode } from "../db/ipc";
 import { base64ToBytes, bytesToBase64 } from "./base64";
 import { chapterStorageRelativeDir, novelStorageRelativeDir } from "./chapter-storage-path";
 import type { ChapterStorageTransferPreparation } from "./chapter-storage-transfer";
@@ -100,11 +99,13 @@ export interface SourceChapterRenumberJournal {
   metadataFiles?: ChapterRenumberMetadataFile[];
 }
 
+const DECIMAL_CHAPTER_NUMBER_PATTERN = /^\d+(?:\.\d+)?$/;
+
 export function canonicalChapterNumber(value: unknown): string | null {
   if ((typeof value !== "string" && typeof value !== "number") ||
-      !/^\d+(?:\.\d+)?$/.test(String(value))) return null;
+      !DECIMAL_CHAPTER_NUMBER_PATTERN.test(String(value))) return null;
   const number = Number(value);
-  return Number.isFinite(number) && /^\d+(?:\.\d+)?$/.test(String(number)) ? String(number) : null;
+  return Number.isFinite(number) && DECIMAL_CHAPTER_NUMBER_PATTERN.test(String(number)) ? String(number) : null;
 }
 
 function byKey<T>(rows: readonly T[], key: (row: T) => string): Map<string, T[]> {
@@ -306,7 +307,7 @@ export function assertSourceChapterNumberChangesSupported(changes: readonly Pick
 export async function inspectSourceRenumberWork(
   pluginId: string,
   path: string,
-  readMode?: DatabaseReadMode,
+  readMode?: DbReadMode,
 ): Promise<SourceRenumberWorkInspection | null> {
   return invokeDbQuery<SourceRenumberWorkInspection | null>(
     "db_source_renumber_inspect_work",
@@ -316,7 +317,7 @@ export async function inspectSourceRenumberWork(
 
 export async function readRenumberChapters(
   novelId: number,
-  readMode?: DatabaseReadMode,
+  readMode?: DbReadMode,
 ): Promise<StoredRenumberChapter[]> {
   return invokeDbQuery<StoredRenumberChapter[]>(
     "db_source_renumber_read_chapters",
@@ -326,7 +327,7 @@ export async function readRenumberChapters(
 
 export async function listSourceChapterRenumberJournals(
   workId?: number,
-  readMode?: DatabaseReadMode,
+  readMode?: DbReadMode,
 ): Promise<string[]> {
   return invokeDbQuery<string[]>("db_source_renumber_list_journals", {
     workId: workId ?? null,
@@ -454,7 +455,7 @@ export async function saveSourceChapterRenumberJournal(job: SourceChapterRenumbe
 
 export async function readSourceChapterRenumberJournal(
   operationId: string,
-  readMode?: DatabaseReadMode,
+  readMode?: DbReadMode,
 ): Promise<SourceChapterRenumberJournal | null> {
   const payload = await invokeDbQuery<string | null>(
     "db_source_renumber_read_journal",

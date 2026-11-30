@@ -122,7 +122,7 @@ interface LibraryState {
   setCompletedOnlyMode: (completedOnlyMode: boolean) => void;
   setRepairNeededOnlyMode: (repairNeededOnlyMode: boolean) => void;
   setSelectedStatuses: (statuses: readonly string[]) => void;
-  toggleStatus: (status: string) => void;
+  toggleStatus: (status: NovelStatusValue) => void;
   setSelectedTags: (tags: readonly string[]) => void;
   toggleTag: (tag: string) => void;
   clearFilters: () => void;

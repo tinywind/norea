@@ -15,8 +15,6 @@ import { useStorageRecoveryStore } from "../store/storage-recovery";
 import { describeError } from "../lib/errors";
 import { notifyWorkMetadataChanges } from "../lib/work-metadata";
 
-export type DatabaseReadMode = "queued" | "committed";
-
 let sessionRecoveryPromise: Promise<void> | null = null;
 let metadataRecoveryRunId = 0;
 let metadataRecoveryActive = false;

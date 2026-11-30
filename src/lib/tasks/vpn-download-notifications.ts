@@ -1,7 +1,7 @@
 import type { TranslationKey } from "../../i18n";
 import { parseTaskNotificationAction, type TaskNotificationAction } from "./native-notification-actions";
 import type { TaskNotificationTranslate } from "./task-notification-model";
-import type { VpnDownloadPlan, VpnDownloadRangeState, VpnDownloadRangeTarget, VpnDownloadRunSnapshot } from "./vpn-download-types";
+import type { VpnDownloadPauseReason, VpnDownloadPlan, VpnDownloadRangeState, VpnDownloadRangeTarget, VpnDownloadRunSnapshot } from "./vpn-download-types";
 
 export interface VpnDownloadNotification {
   id: string;
@@ -13,7 +13,7 @@ export interface VpnDownloadNotification {
   action: TaskNotificationAction;
 }
 
-const MANUAL_PAUSE_KEYS: Readonly<Record<string, TranslationKey>> = {
+const MANUAL_PAUSE_KEYS: Readonly<Partial<Record<VpnDownloadPauseReason, TranslationKey>>> = {
   "profiles-exhausted": "vpnDownload.reason.exhausted",
   "profile-unavailable": "vpnDownload.reason.unavailable",
   interrupted: "vpnDownload.reason.interrupted",
@@ -58,7 +58,7 @@ export type VpnDownloadAttention =
   | { kind: "exhausted"; ranges: number }
   | { kind: "failed"; ranges: VpnDownloadRangeTarget[] };
 
-const FAILED_PAUSES: ReadonlySet<string> = new Set([
+const FAILED_PAUSES: ReadonlySet<VpnDownloadPauseReason> = new Set([
   "authentication-required", "download-failed", "runtime-error", "verification-unavailable", "profile-unavailable", "site-forbidden", "chapter-failed",
   "source-site-moved", "content-rejected",
 ]);

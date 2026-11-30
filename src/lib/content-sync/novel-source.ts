@@ -9,6 +9,7 @@ import {
 } from "../chapter-composition";
 import { isChapterStorageError, withChapterStorageOperation } from "../chapter-storage-error";
 import { pluginManager } from "../plugins/manager";
+import { LOCAL_PLUGIN_ID } from "../plugins/types";
 import type { ChapterDownloadJob } from "../tasks/chapter-download";
 import { ServerChapterMissingError } from "../tasks/download-failure";
 import type { ChapterDownloadPhase } from "../tasks/task-types";
@@ -59,7 +60,7 @@ export async function listServerChapterAvailability(source: ServerNovelSource, s
     const numbers = new Map<number, boolean>();
     const counts = new Map<number, number>();
     for (const chapter of chapters) {
-      if (chapter.chapterNumber == null || !/^\d+(?:\.\d+)?$/.test(chapter.chapterNumber)) continue;
+      if (chapter.chapterNumber == null || !DECIMAL_CHAPTER_NUMBER_PATTERN.test(chapter.chapterNumber)) continue;
       const number = Number(chapter.chapterNumber);
       counts.set(number, (counts.get(number) ?? 0) + 1);
       numbers.set(number, chapter.complete);
@@ -75,6 +76,7 @@ export async function listServerChapterAvailability(source: ServerNovelSource, s
  * A work opened from the content server without an installed source plugin has no source to switch to
  * while it waits, so its lookup gets the ordinary request time instead of the short lookup bound.
  */
+const DECIMAL_CHAPTER_NUMBER_PATTERN = /^\d+(?:\.\d+)?$/;
 const BOUND_WORK_LOOKUP_SECONDS = 30;
 const SERVER_FAILURE_COOLDOWN_MS = 30_000;
 const unavailableServers = new Map<string, number>();
@@ -103,7 +105,7 @@ async function hasInstalledSourceFallback(
       ),
     );
   }
-  if (novel.isLocal || novel.pluginId === "local" || novel.path.startsWith("norea-folder:")) {
+  if (novel.isLocal || novel.pluginId === LOCAL_PLUGIN_ID || novel.path.startsWith("norea-folder:")) {
     return false;
   }
   if (isTauriRuntime()) {
@@ -164,7 +166,7 @@ export async function tryDownloadServerChapter(
   const target = { pluginId: novel.pluginId, novelPath: novel.path, chapterPath: chapter.path };
   const recoveredNumber = /^norea-folder:(\d+(?:\.\d+)?)$/.exec(chapter.path)?.[1];
   const number = chapter.chapterNumber ?? recoveredNumber;
-  const chapterNumber = number && /^\d+(?:\.\d+)?$/.test(number) ? number : undefined;
+  const chapterNumber = number && DECIMAL_CHAPTER_NUMBER_PATTERN.test(number) ? number : undefined;
   const query = new URLSearchParams({ ...target, ...(chapterNumber ? { chapterNumber } : {}) });
   signal?.throwIfAborted();
   onPhase?.("server-lookup");

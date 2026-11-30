@@ -218,7 +218,7 @@ export const novelStatsTable = sqliteTable(
   }),
 );
 
-const NOVEL_DOWNLOAD_GOAL_KINDS = [
+export const NOVEL_DOWNLOAD_GOAL_KINDS = [
   "keep_ahead",
   "all_remaining",
   "entire",
@@ -612,6 +612,8 @@ export const vpnDownloadProfileIssueTable = sqliteTable(
   }),
 );
 
+export const VPN_GATE_SERVER_VERDICT_VALUES = ["works", "fails"] as const;
+
 // VpnGateServerVerdict: the user's latest result for a VPN server, keyed in `ip`
 // by its remote host: a canonical IPv4 address, or the lowercase domain of an
 // imported profile. Every listing with the same host shares it.
@@ -619,7 +621,7 @@ export const vpnGateServerVerdictTable = sqliteTable(
   "vpn_gate_server_verdict",
   {
     ip: text("ip").primaryKey(),
-    verdict: text("verdict", { enum: ["works", "fails"] }).notNull(),
+    verdict: text("verdict", { enum: VPN_GATE_SERVER_VERDICT_VALUES }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp" })
       .notNull()
       .default(sql`(unixepoch())`),
@@ -846,6 +848,7 @@ export type NovelFreshness = typeof novelFreshnessTable.$inferSelect;
 export type ChapterDownloadQueue =
   typeof chapterDownloadQueueTable.$inferSelect;
 export type Repository = typeof repositoryTable.$inferSelect;
+export type RepositoryInsert = typeof repositoryTable.$inferInsert;
 export type InstalledPlugin = typeof installedPluginTable.$inferSelect;
 export type VpnGateServerVerdictRow =
   typeof vpnGateServerVerdictTable.$inferSelect;

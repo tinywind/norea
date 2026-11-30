@@ -14,6 +14,7 @@ import {
   isPluginInputType,
   setPluginInputValue,
   type PluginInputDefinition,
+  type PluginInputValue,
 } from "../lib/plugins/inputs";
 import type { Plugin } from "../lib/plugins/types";
 import {
@@ -22,8 +23,6 @@ import {
 } from "./SettingsPrimitives";
 import { showSettingsToast } from "./settings/settings-toast";
 import { TextButton } from "./TextButton";
-
-type PluginSettingValue = string | boolean;
 
 interface PluginSettingsEditorProps {
   plugin: Plugin;
@@ -85,7 +84,7 @@ function initialValue(
   pluginId: string,
   key: string,
   definition: PluginInputDefinition,
-): PluginSettingValue {
+): PluginInputValue {
   const stored = getPluginInputValue(pluginId, key);
   if (inputType(definition) === "switch") {
     if (stored === "true") return true;
@@ -115,7 +114,7 @@ export function PluginSettingsEditor({
         } => entry !== null),
     [plugin],
   );
-  const [savedValues, setSavedValues] = useState<Record<string, PluginSettingValue>>(
+  const [savedValues, setSavedValues] = useState<Record<string, PluginInputValue>>(
     () =>
       Object.fromEntries(
         settings.map(({ key, definition }) => [

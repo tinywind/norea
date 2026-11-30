@@ -14,8 +14,8 @@ import type { Plugin } from "./plugins/types";
 
 export interface NovelCoverSourceInput extends NovelCoverStorageInput {
   cover: string | null;
-  isLocal?: boolean | null;
-  inLibrary?: boolean | null;
+  isLocal?: boolean;
+  inLibrary?: boolean;
 }
 
 interface NovelCoverSourceOptions {

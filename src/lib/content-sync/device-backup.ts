@@ -39,6 +39,7 @@ export type DeviceBackupPhase = "preparing" | "uploading" | "downloading" | "res
 export class DeviceBackupError extends Error {
   constructor(public code: "unsupported" | "changed" | "invalidResponse" | "busy" | "invalidName") { super(code); }
 }
+const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
 let inFlight = false;
 
 function assertServer(server: string): void {
@@ -57,7 +58,7 @@ function validEntry(value: unknown): value is DeviceBackupEntry {
   return typeof entry.deviceName === "string" && entry.deviceName.length > 0 &&
     Number.isSafeInteger(entry.updatedAt) && entry.updatedAt >= 0 &&
     Number.isSafeInteger(entry.size) && entry.size > 0 && entry.size <= 512 * 1024 * 1024 &&
-    typeof entry.sha256 === "string" && /^[a-f0-9]{64}$/.test(entry.sha256);
+    typeof entry.sha256 === "string" && SHA256_HEX_PATTERN.test(entry.sha256);
 }
 function validVaultInventory(vault: DeviceBackupManifest["vpnVault"]): boolean {
   if (!vault || !vault.index || !Array.isArray(vault.profiles) || vault.profiles.length > 100 ||
@@ -66,15 +67,15 @@ function validVaultInventory(vault: DeviceBackupManifest["vpnVault"]): boolean {
   return entries.every((entry, index) => entry && typeof entry.path === "string" &&
     (index === 0 || /^saved-profiles\/\d{1,3}(?:\.\d{1,3}){3}\.ovpn$/.test(entry.path)) &&
     Number.isSafeInteger(entry.size) && entry.size > 0 && entry.size <= (index === 0 ? 128 * 1024 : 1024 * 1024) &&
-    typeof entry.sha256 === "string" && /^[a-f0-9]{64}$/.test(entry.sha256)) &&
+    typeof entry.sha256 === "string" && SHA256_HEX_PATTERN.test(entry.sha256)) &&
     new Set(entries.map(entry => entry.path)).size === entries.length;
 }
 async function accessWithCapabilities(
   server: string,
   signal?: AbortSignal,
-): Promise<{ token: string; capabilities: ContentCapabilities & { deviceBackupVersion?: number } }> {
+): Promise<{ token: string; capabilities: ContentCapabilities }> {
   assertServer(server);
-  const capabilities = await contentServerRequest<ContentCapabilities & { deviceBackupVersion?: number }>(server, "/capabilities", undefined, "GET", undefined, signal);
+  const capabilities = await contentServerRequest<ContentCapabilities>(server, "/capabilities", undefined, "GET", undefined, signal);
   assertServer(server);
   if (capabilities.apiVersion !== 1 || capabilities.packageVersion !== 1 || capabilities.authentication !== "device-key" || capabilities.deviceBackupVersion !== 1) {
     throw new DeviceBackupError("unsupported");
@@ -202,7 +203,7 @@ export async function restoreDeviceBackup(
       try {
         const receipt = await invoke<DeviceBackupRestoreReceipt>("device_backup_restore", { path });
         nativeCommitted = true;
-        if (!receipt || typeof receipt.id !== "string" || !/^[a-f0-9]{64}$/.test(receipt.id) || !Array.isArray(receipt.settings)) {
+        if (!receipt || typeof receipt.id !== "string" || !SHA256_HEX_PATTERN.test(receipt.id) || !Array.isArray(receipt.settings)) {
           throw new DeviceBackupError("invalidResponse");
         }
         replaceDeviceSettings(receipt.settings);

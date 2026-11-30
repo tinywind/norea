@@ -3,17 +3,12 @@ import { useEffect, useState } from "react";
 import {
   formatTimeForLocale,
   useTranslation,
-  type AppLocale,
 } from "../../i18n";
 interface BatteryManagerLike {
   level: number;
   charging: boolean;
   addEventListener?: (type: string, listener: () => void) => void;
   removeEventListener?: (type: string, listener: () => void) => void;
-}
-
-function formatClock(date: Date, locale: AppLocale): string {
-  return formatTimeForLocale(locale, date);
 }
 
 interface ReaderStatusOverlayProps {
@@ -82,7 +77,7 @@ export function ReaderStatusOverlay({
       <span>{showProgress ? progressLabel : ""}</span>
       <span>
         {showBatteryAndTime
-          ? [battery, formatClock(now, locale)].filter(Boolean).join(" | ")
+          ? [battery, formatTimeForLocale(locale, now)].filter(Boolean).join(" | ")
           : ""}
       </span>
     </Box>

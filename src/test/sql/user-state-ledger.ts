@@ -5,7 +5,7 @@ import {
   type UserStateMergeResult, type UserStateOperation, type UserStateReadResponse, type UserStateRebindMode, type UserStateRecord, type UserStateValue, type UserStateValueMap,
 } from "../../lib/user-state/types";
 import {
-  assertUserStateAvailableInDb, canonicalEntity, chapterReference, chapterWork, hasUserStateSchema, intentFromRow, isBeforeSeedCutoff, isCurrentWorkHeld, loadCurrentHeldSourcesInDb, namespaceFor, nonEmptySourceId, promotePrivateWorkIdentitiesInDb, recordChapterRowsInDb, recordResumeClearedInDb, recordUserStateChangesInDb, requireBinding,
+  assertUserStateAvailableInDb, canonicalEntity, chapterReference, chapterWork, hasUserStateSchema, intentFromRow, isBeforeSeedCutoff, isCurrentWorkHeld, loadCurrentHeldSourcesInDb, buildUserStateNamespace, nonEmptySourceId, promotePrivateWorkIdentitiesInDb, recordChapterRowsInDb, recordResumeClearedInDb, recordUserStateChangesInDb, requireBinding,
   resolveCategoryAlias, seedUserStateInDb, USER_CHAPTER_SELECT, USER_STATE_PRELINK_BASE_REVISION, userStateRestorePausedInDb, workspaceRows,
   type IntentRow, type UserChapterRow, type UserStateDb,
 } from "./user-state-core";
@@ -145,7 +145,7 @@ export async function bindUserStateWorkspaceInDb(
   if (!binding.serverUrl || !binding.workspaceId || !binding.epoch) throw new Error("A complete personal state workspace is required.");
   const seedCutoffMs = options.seedCutoffMs ?? null;
   if (seedCutoffMs !== null && seedCutoffMs < 0) throw new Error("Seed cutoff time must be non-negative.");
-  const namespace = namespaceFor(binding);
+  const namespace = buildUserStateNamespace(binding);
   const existing = (await workspaceRows(db)).find(row => row.serverUrl === binding.serverUrl);
   let seedSuppressed = false;
   if (existing) {
@@ -736,7 +736,7 @@ export async function rebindUserStateWorkspaceInDb(
     throw new Error("Seed cutoff time must be non-negative.");
   }
 
-  const newNs = namespaceFor(binding);
+  const newNs = buildUserStateNamespace(binding);
   const existing = (await workspaceRows(db)).find(row => row.serverUrl === binding.serverUrl);
   const readyKey = "user-state-delta-ready:" + newNs;
 

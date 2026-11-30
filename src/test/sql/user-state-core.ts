@@ -9,7 +9,7 @@ import {
   emitUserStateLedgerChanged,
   installUserStateDeferredNovelRecorder,
   installUserStateDeferredRunner,
-  namespaceFor,
+  buildUserStateNamespace,
   notifyUserStateEffects,
   subscribeUserStateApplied,
   subscribeUserStateChanges,
@@ -24,7 +24,7 @@ export {
   emitUserStateLedgerChanged,
   installUserStateDeferredNovelRecorder,
   installUserStateDeferredRunner,
-  namespaceFor,
+  buildUserStateNamespace,
   notifyUserStateEffects,
   subscribeUserStateApplied,
   subscribeUserStateChanges,
@@ -89,7 +89,7 @@ export async function requireBinding(db: UserStateDb, binding: UserStateBinding)
     "SELECT server_url AS serverUrl,namespace,workspace_id AS workspaceId,epoch,cursor,read_through AS through,last_success_at AS lastSuccessAt,seed_suppressed AS seedSuppressed,seed_cutoff_at AS seedCutoffAt FROM user_state_workspace WHERE server_url=$1",
     [binding.serverUrl],
   );
-  if (!row || row.namespace !== namespaceFor(binding)) throw new Error("The personal state workspace changed. Pending changes were retained.");
+  if (!row || row.namespace !== buildUserStateNamespace(binding)) throw new Error("The personal state workspace changed. Pending changes were retained.");
   return row;
 }
 export async function resolveCategoryAlias(db: UserStateDb, namespace: string, categoryId: string): Promise<string> {

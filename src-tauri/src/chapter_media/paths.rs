@@ -18,12 +18,17 @@ pub(super) const NO_MEDIA_FILE: &str = ".nomedia";
 
 pub(super) const MEDIA_DOWNLOAD_DIR: &str = "media";
 
-pub(super) const MEDIA_ARCHIVE_FILE: &str = "media.zip";
+pub(crate) const MEDIA_ARCHIVE_FILE: &str = "media.zip";
 
+pub(crate) const CHAPTER_MEDIA_MANIFEST_FILE: &str = "manifest.json";
 
-pub(super) const CHAPTER_MEDIA_MANIFEST_FILE: &str = "manifest.json";
+pub(crate) const CHAPTER_CONTENT_HTML_FILE: &str = "content.html";
+
+pub(crate) const CHAPTER_CONTENT_PDF_FILE: &str = "content.pdf";
 
 pub(crate) const CHAPTER_PARTIAL_CONTENT_FILE: &str = ".chapter-content.partial";
+
+pub(crate) const MAX_CHAPTER_MEDIA_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 
 const STORAGE_ROOT_CONFIG_FILE: &str = "chapter-media-storage-root.txt";
 const EXTERNAL_STORAGE_TREE_URI_PREFIX: &str =

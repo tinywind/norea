@@ -10,7 +10,7 @@ import { LOCAL_PLUGIN_ID } from "../plugins/types";
 import { parseWorkOverride, type WorkOverrideV1 } from "../work-metadata/override";
 import { isOverrideCoverFileName } from "../work-metadata/schema";
 import { ContentServerError, contentServerFetch, contentServerRequest, normalizeContentServerUrl, withContentServerLookup } from "./client";
-import { registerContentDevice } from "./device";
+import { registerContentDevice, type ContentCapabilities } from "./device";
 import { isAbortError, requestAbortedError } from "../abort";
 import { isAppActive } from "../app-lifecycle";
 import {
@@ -73,11 +73,14 @@ async function readWorkOverrideCapabilities(server: string, signal?: AbortSignal
   const key = normalizeContentServerUrl(server);
   const known = supportByServer.get(key);
   if (known !== undefined) return known;
-  const capabilities = await contentServerRequest<{
-    workOverrideVersion?: number;
-    workOverrideCoverVersion?: number;
-    changeOverrideCursorVersion?: number;
-  }>(key, "/capabilities", undefined, "GET", undefined, signal);
+  const capabilities = await contentServerRequest<ContentCapabilities>(
+    key,
+    "/capabilities",
+    undefined,
+    "GET",
+    undefined,
+    signal,
+  );
   const resolved: WorkOverrideCapabilities = {
     workOverride: capabilities.workOverrideVersion === 1,
     workOverrideCover: capabilities.workOverrideCoverVersion === 1,

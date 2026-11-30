@@ -90,9 +90,13 @@ export function userStateValueSummary(kind: UserStateKind, value: UserStateValue
   }
 }
 
+const CATEGORY_NAME_COLLISION_PATTERN =
+  /category.*(?:name|collision)|name.*(?:conflict|collision)/i;
+const CATEGORY_MISSING_PATTERN = /category.*(?:deleted|missing)/i;
+
 function reasonLabel(reason: string, deferred: boolean, t: Translate): string {
-  if (/category.*(?:name|collision)|name.*(?:conflict|collision)/i.test(reason)) return t("userState.reason.categoryName");
-  if (/category.*(?:deleted|missing)/i.test(reason)) return t("userState.reason.categoryDeleted");
+  if (CATEGORY_NAME_COLLISION_PATTERN.test(reason)) return t("userState.reason.categoryName");
+  if (CATEGORY_MISSING_PATTERN.test(reason)) return t("userState.reason.categoryDeleted");
   if (/ownership/i.test(reason) || (/storage|body|composition/i.test(reason) && deferred)) return t("userState.reason.storage");
   if (/chapter|catalog|metadata|work.*(?:missing|unknown)|unresolved/i.test(reason) && deferred) return t("userState.reason.metadata");
   return t(deferred ? "userState.reason.deferred" : "userState.reason.conflict");
@@ -165,10 +169,10 @@ function UserStateConflictCard({ conflict, busy, onResolve }: {
   const category = conflict.entity.kind === "category" ? conflict.local as UserStateValueMap["category"] : null;
   const sharedCategory = conflict.shared?.entity.kind === "category"
     ? conflict.shared.value as UserStateValueMap["category"] : null;
-  const needsCategory = category !== null || (conflict.entity.kind === "membership" && /category.*(?:deleted|missing)/i.test(conflict.reason));
+  const needsCategory = category !== null || (conflict.entity.kind === "membership" && CATEGORY_MISSING_PATTERN.test(conflict.reason));
   const [categoryName, setCategoryName] = useState(category?.name || sharedCategory?.name || conflict.categoryName || "");
-  const nameCollision = /category.*(?:name|collision)|name.*(?:conflict|collision)/i.test(conflict.reason);
-  const restoringCategory = (sharedCategory?.deleted === true || /category.*(?:deleted|missing)/i.test(conflict.reason)) && category?.deleted !== true;
+  const nameCollision = CATEGORY_NAME_COLLISION_PATTERN.test(conflict.reason);
+  const restoringCategory = (sharedCategory?.deleted === true || CATEGORY_MISSING_PATTERN.test(conflict.reason)) && category?.deleted !== true;
   const nameRequired = needsCategory && category?.deleted !== true;
   const collidingCategoryName = conflict.shared?.entity.kind === "category"
     && conflict.entity.kind === "category"

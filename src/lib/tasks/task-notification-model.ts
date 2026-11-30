@@ -212,7 +212,7 @@ export class TaskNotificationTracker {
   }
 
   tray(t: TaskNotificationTranslate, snapshot: TaskSnapshot): TrayTaskProgressPayload {
-    return trayPayload(this.groups(t, snapshot), t);
+    return buildTrayTaskProgressForGroups(this.groups(t, snapshot), t);
   }
 
   private syncPausedGroups(snapshot: TaskSnapshot): void {
@@ -457,18 +457,14 @@ export function buildTrayTaskProgressForGroups(
   groups: readonly ActiveTaskNotificationGroup[],
   t: TaskNotificationTranslate,
 ): TrayTaskProgressPayload {
-  return trayPayload(groups, t);
-}
-
-export function buildTrayTaskProgressPayload(snapshot: TaskSnapshot, t: TaskNotificationTranslate): TrayTaskProgressPayload {
-  return trayPayload(buildActiveTaskNotificationGroups(snapshot, t), t);
-}
-
-function trayPayload(groups: readonly ActiveTaskNotificationGroup[], t: TaskNotificationTranslate): TrayTaskProgressPayload {
   return {
     items: groups.map(group => ({ label: group.key === "downloads" ? group.body : `${group.title} - ${group.body}` })),
     summary: groups.length === 0 ? t("tasks.tray.none") : groups.length === 1 ? groups[0].title : t("tasks.notification.title"),
   };
+}
+
+export function buildTrayTaskProgressPayload(snapshot: TaskSnapshot, t: TaskNotificationTranslate): TrayTaskProgressPayload {
+  return buildTrayTaskProgressForGroups(buildActiveTaskNotificationGroups(snapshot, t), t);
 }
 
 /** Automatic backups notify only a failure, with its reason, opening Settings > Backup. */

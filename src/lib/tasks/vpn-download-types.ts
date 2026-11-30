@@ -59,15 +59,51 @@ export interface VpnDownloadWorkerRef {
   generation: number;
 }
 
+export const VPN_DOWNLOAD_RANGE_PHASES = [
+  "paused",
+  "connecting",
+  "running",
+  "completed",
+  "cancelled",
+] as const;
+
+export type VpnDownloadRangePhase = (typeof VPN_DOWNLOAD_RANGE_PHASES)[number];
+
+export const VPN_DOWNLOAD_PAUSE_REASONS = [
+  "profiles-exhausted",
+  "profile-unavailable",
+  "profile-in-use",
+  "interrupted",
+  "offline",
+  "challenge-captcha",
+  "challenge-cloudflare",
+  "challenge-forbidden",
+  "site-forbidden",
+  "manual-verification",
+  "verification-unavailable",
+  "authentication-required",
+  "download-failed",
+  "chapter-failed",
+  "source-site-moved",
+  "content-rejected",
+  "runtime-error",
+  "user-paused",
+  "automatic-off",
+  "cancelled",
+  "work-paused",
+] as const;
+
+export type VpnDownloadPauseReason = (typeof VPN_DOWNLOAD_PAUSE_REASONS)[number];
+
 export interface VpnDownloadRangeState extends VpnDownloadRangePlan {
   id: string;
   /** The profile this range leased last; a scheduling hint only, never a reservation. */
   profileId: string | null;
   profileHash: string | null;
   checkpoint: number;
-  phase: "paused" | "connecting" | "running" | "completed" | "cancelled";
+  phase: VpnDownloadRangePhase;
   userPaused: boolean;
-  pauseReason: string | null;
+  pauseReason: VpnDownloadPauseReason | null;
   attemptedProfileIds: string[];
   consumedReallowRevisions?: Record<string, number>;
   attemptProfileId: string | null;

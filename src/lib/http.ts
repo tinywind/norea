@@ -22,6 +22,6 @@ export {
   type ContextUrlProvider,
   type HttpInit,
   type PluginFetchContext,
-  type PluginFetchPriority,
   type PluginHttpInit,
 } from "./http/types";
+export { type TaskPriority } from "./tasks/task-types";

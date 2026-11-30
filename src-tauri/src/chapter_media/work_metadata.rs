@@ -53,13 +53,9 @@ pub(crate) fn is_override_cover_file(name: &str) -> bool {
     name.strip_prefix("cover.override.").is_some_and(|extension| matches!(extension, "avif" | "bmp" | "gif" | "img" | "jpg" | "jpeg" | "png" | "svg" | "webp"))
 }
 
-fn safe_child(value: &str) -> bool {
-    super::paths::is_storage_id(value)
-}
-
 fn checked_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
     let parts: Vec<_> = relative.split('/').collect();
-    if parts.len() != 4 || parts[0] != "contents" || !parts.iter().all(|s| safe_child(s)) || !super::paths::is_plugin_storage_id(parts[1]) {
+    if parts.len() != 4 || parts[0] != "contents" || !parts.iter().all(|s| super::paths::is_storage_id(s)) || !super::paths::is_plugin_storage_id(parts[1]) {
         return Err("work metadata: invalid file path".into());
     }
     let name = parts[3];
@@ -113,7 +109,7 @@ fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
     super::publication::replace_storage_file(&temporary, path, &backup, "work metadata")
 }
 
-fn list_files(root: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn list_work_metadata_files_at(root: &Path) -> Result<Vec<String>, String> {
     let contents = root.join("contents");
     if !contents.exists() { return Ok(Vec::new()); }
     let mut paths = Vec::new();
@@ -124,7 +120,7 @@ fn list_files(root: &Path) -> Result<Vec<String>, String> {
         for work in fs::read_dir(source.path()).map_err(|e| e.to_string())? {
             let work = work.map_err(|e| e.to_string())?;
             if !work.file_type().map_err(|e| e.to_string())?.is_dir()
-                || !safe_child(&work.file_name().to_string_lossy()) { continue; }
+                || !super::paths::is_storage_id(&work.file_name().to_string_lossy()) { continue; }
             let relative = format!("contents/{}/{}/novel.json", source.file_name().to_string_lossy(), work.file_name().to_string_lossy());
             checked_path(root, &relative)?;
             paths.push(relative);
@@ -134,7 +130,7 @@ fn list_files(root: &Path) -> Result<Vec<String>, String> {
     Ok(paths)
 }
 
-fn list_chapter_files(root: &Path, relative: &str, skipped: &HashSet<String>) -> Result<Vec<String>, String> {
+pub(crate) fn list_work_chapter_files_at(root: &Path, relative: &str, skipped: &HashSet<String>) -> Result<Vec<String>, String> {
     let metadata = checked_path(root, relative)?;
     if !relative.ends_with("/novel.json") { return Err("work metadata: chapter scan requires a work path".into()); }
     let work = metadata.parent().ok_or("work metadata: missing work directory")?;
@@ -151,7 +147,7 @@ fn list_chapter_files(root: &Path, relative: &str, skipped: &HashSet<String>) ->
         if skipped.contains(&format!("{}/{name}", relative.trim_end_matches("/novel.json"))) { continue; }
         if !super::paths::is_chapter_directory_name(&name) { continue; }
         let directory = child.path();
-        for filename in ["content.pdf", "content.html", CHAPTER_PARTIAL_CONTENT_FILE] {
+        for filename in [super::paths::CHAPTER_CONTENT_PDF_FILE, super::paths::CHAPTER_CONTENT_HTML_FILE, CHAPTER_PARTIAL_CONTENT_FILE] {
             if fs::symlink_metadata(directory.join(filename)).is_ok_and(|metadata| metadata.file_type().is_file() && metadata.len() > 0) {
                 paths.push(format!("{}/{name}/{filename}", relative.trim_end_matches("/novel.json")));
                 break;
@@ -163,14 +159,14 @@ fn list_chapter_files(root: &Path, relative: &str, skipped: &HashSet<String>) ->
 }
 
 fn operate(root: &Path, input: WorkMetadataOperation) -> Result<WorkMetadataResult, String> {
-    if input.operation == "list" { return Ok(WorkMetadataResult { paths: Some(list_files(root)?), ..Default::default() }); }
-    if input.operation == "chapters" { return Ok(WorkMetadataResult { paths: Some(list_chapter_files(root, input.path.as_deref().ok_or("work metadata: missing path")?, &input.skip_chapter_directories.unwrap_or_default())?), ..Default::default() }); }
+    if input.operation == "list" { return Ok(WorkMetadataResult { paths: Some(list_work_metadata_files_at(root)?), ..Default::default() }); }
+    if input.operation == "chapters" { return Ok(WorkMetadataResult { paths: Some(list_work_chapter_files_at(root, input.path.as_deref().ok_or("work metadata: missing path")?, &input.skip_chapter_directories.unwrap_or_default())?), ..Default::default() }); }
     if input.operation == "register" {
         let incoming = input.chapter_directories.unwrap_or_default();
         let mut validated = Vec::with_capacity(incoming.len());
         for (id, relative) in incoming {
             let parts: Vec<_> = relative.split('/').collect();
-            if parts.len() != 4 || parts[0] != "contents" || !parts.iter().all(|part| safe_child(part))
+            if parts.len() != 4 || parts[0] != "contents" || !parts.iter().all(|part| super::paths::is_storage_id(part))
                 || !super::paths::is_plugin_storage_id(parts[1])
                 || !super::paths::is_chapter_directory_name(parts[3]) {
                 return Err("work metadata: invalid chapter directory".into());
@@ -344,18 +340,6 @@ pub(crate) fn remove_work_metadata_file_at(root: &Path, relative: &str) -> Resul
     Ok(())
 }
 
-pub(crate) fn list_work_metadata_files_at(root: &Path) -> Result<Vec<String>, String> {
-    list_files(root)
-}
-
-pub(crate) fn list_work_chapter_files_at(
-    root: &Path,
-    relative: &str,
-    skipped: &HashSet<String>,
-) -> Result<Vec<String>, String> {
-    list_chapter_files(root, relative, skipped)
-}
-
 pub(crate) fn discover_work_cover_at(
     root: &Path,
     relative: &str,
@@ -377,7 +361,7 @@ pub(crate) fn register_work_chapter_directories_at(
         let parts: Vec<_> = relative.split('/').collect();
         if parts.len() != 4
             || parts[0] != "contents"
-            || !parts.iter().all(|part| safe_child(part))
+            || !parts.iter().all(|part| super::paths::is_storage_id(part))
             || !super::paths::is_plugin_storage_id(parts[1])
             || !super::paths::is_chapter_directory_name(parts[3])
         {
@@ -431,7 +415,7 @@ mod tests {
         fs::create_dir_all(root.path().join("contents/source/Uninspected/1")).unwrap();
         fs::create_dir_all(root.path().join("contents/source/Ready")).unwrap();
         fs::write(root.path().join("contents/source/Ready/novel.json"), b"{}").unwrap();
-        assert_eq!(list_files(root.path()).unwrap(), [
+        assert_eq!(list_work_metadata_files_at(root.path()).unwrap(), [
             "contents/source/Ready/novel.json", "contents/source/Uninspected/novel.json",
         ]);
     }
@@ -473,7 +457,7 @@ mod tests {
         let root = fixture();
         let path = checked_path(root.path(), "contents/source/Book-source/novel.json").unwrap();
         publish(&path, br#"{"schemaVersion":1}"#).unwrap();
-        assert_eq!(list_files(root.path()).unwrap().len(), 1);
+        assert_eq!(list_work_metadata_files_at(root.path()).unwrap().len(), 1);
         fs::rename(&path, path.with_file_name("novel.json.bak")).unwrap();
         fs::write(path.with_file_name("novel.json.tmp"), b"partial").unwrap();
         assert_eq!(read_file(&path, 100).unwrap().unwrap(), br#"{"schemaVersion":1}"#);
@@ -510,7 +494,7 @@ mod tests {
             "contents/source/Book/7/content.html",
         ]);
         let skipped = HashSet::from(["contents/source/Book/1".to_string()]);
-        let pending = list_chapter_files(root.path(), "contents/source/Book/novel.json", &skipped).unwrap();
+        let pending = list_work_chapter_files_at(root.path(), "contents/source/Book/novel.json", &skipped).unwrap();
         assert_eq!(pending.len(), 4);
         assert!(!pending.iter().any(|path| path.contains("/1/")));
     }
@@ -529,7 +513,7 @@ mod tests {
         fs::write(work.join("3/content.pdf"), b"published pdf").unwrap();
         fs::write(work.join("4/.chapter-content.partial"), b"").unwrap();
 
-        let paths = list_chapter_files(root.path(), "contents/source/Book/novel.json", &HashSet::new()).unwrap();
+        let paths = list_work_chapter_files_at(root.path(), "contents/source/Book/novel.json", &HashSet::new()).unwrap();
         assert_eq!(paths, [
             "contents/source/Book/1/.chapter-content.partial",
             "contents/source/Book/2/content.html",
@@ -538,7 +522,7 @@ mod tests {
         assert_eq!(fs::read(work.join("1/.chapter-content.partial")).unwrap(), b"partial body");
         assert_eq!(fs::read(work.join("2/.chapter-content.partial")).unwrap(), b"retained partial");
         let skipped = HashSet::from(["contents/source/Book/1".to_string()]);
-        assert_eq!(list_chapter_files(root.path(), "contents/source/Book/novel.json", &skipped).unwrap(), paths[1..]);
+        assert_eq!(list_work_chapter_files_at(root.path(), "contents/source/Book/novel.json", &skipped).unwrap(), paths[1..]);
     }
     #[test]
     fn rejects_escape_and_non_metadata_files() {

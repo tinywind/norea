@@ -9,7 +9,7 @@ export interface UserStateRuntime {
   phase: UserStatePhase;
   error: string | null;
   blocked?: boolean;
-  backgroundError?: string | null;
+  backgroundError?: string;
   backgroundBlocked?: boolean;
   revision: number;
   epochMismatch?: UserStateEpochMismatch;

@@ -10,8 +10,10 @@ export interface ChapterCompositionPreparedCopy {
   transfer: ChapterStorageTransferPreparedEntry;
 }
 
+const ASCII_UPPERCASE_PATTERN = /[A-Z]/g;
+
 function sameSource(left: ChapterSourceSnapshot, right: ChapterSourceSnapshot): boolean {
-  return left.pluginId === right.pluginId && left.novelId.replace(/[A-Z]/g, character => character.toLowerCase()) === right.novelId.replace(/[A-Z]/g, character => character.toLowerCase()) &&
+  return left.pluginId === right.pluginId && left.novelId.replace(ASCII_UPPERCASE_PATTERN, character => character.toLowerCase()) === right.novelId.replace(ASCII_UPPERCASE_PATTERN, character => character.toLowerCase()) &&
     (left.sourceChapterId && right.sourceChapterId
       ? left.sourceChapterId === right.sourceChapterId : left.chapterPath === right.chapterPath);
 }
@@ -30,7 +32,7 @@ function sameStoredOwner(previous: ChapterCompositionEntry | undefined, entry: C
     /^(?:(?:norea|local)-folder|norea-composed|norea-source):/.test(entry.path)) return false;
   const source = entry.sources[entry.primarySource];
   return source.pluginId === novel.pluginId && novel.sourceNovelId !== null &&
-    source.novelId.replace(/[A-Z]/g, character => character.toLowerCase()) === novel.sourceNovelId.replace(/[A-Z]/g, character => character.toLowerCase()) &&
+    source.novelId.replace(ASCII_UPPERCASE_PATTERN, character => character.toLowerCase()) === novel.sourceNovelId.replace(ASCII_UPPERCASE_PATTERN, character => character.toLowerCase()) &&
     source.chapterPath === entry.path && sameSource(previous.sources[previous.primarySource], source);
 }
 

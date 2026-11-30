@@ -1,5 +1,4 @@
-import type { DatabaseReadMode } from "../client";
-import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import { invokeDbMutation, invokeDbQuery, type DbReadMode } from "../ipc";
 
 export const UNCATEGORIZED_CATEGORY_ID = -1;
 
@@ -12,7 +11,7 @@ export interface LibraryCategory {
 }
 
 export async function listCategories(
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<LibraryCategory[]> {
   return invokeDbQuery<LibraryCategory[]>("db_category_list", {
     mode: readMode,
@@ -25,7 +24,7 @@ export interface LibraryCategoryCounts {
 }
 
 export async function getLibraryCategoryCounts(
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<LibraryCategoryCounts> {
   return invokeDbQuery<LibraryCategoryCounts>("db_category_get_library_counts", {
     mode: readMode,
@@ -138,7 +137,7 @@ export class NovelCategoryError extends Error {
 
 export async function getNovelCategoryIds(
   novelId: number,
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<number[]> {
   return invokeDbQuery<number[]>("db_category_get_novel_ids", { novelId, mode: readMode });
 }

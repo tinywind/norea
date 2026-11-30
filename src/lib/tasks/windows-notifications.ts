@@ -30,6 +30,37 @@ import {
   type TaskNotificationTranslate,
 } from "./task-notification-model";
 
+export interface TaskNotificationGroupPayload {
+  key: TaskNotificationGroupKey;
+  title: string;
+  body: string;
+  paused: boolean;
+  pausable: boolean;
+  progress?: TaskProgress;
+  pauseLabel: string;
+  resumeLabel: string;
+}
+
+export interface TaskNotificationCompletionPayload {
+  action: TaskNotificationCompletion["action"];
+  key: TaskNotificationGroupKey;
+  title: string;
+  body: string;
+}
+
+export interface TaskNotificationPayload {
+  groups: TaskNotificationGroupPayload[];
+  challenges: SourceAccessNotification[];
+  completions: TaskNotificationCompletionPayload[];
+  cancelledCompletions?: TaskNotificationGroupKey[];
+}
+
+export function reconcileWindowsTaskNotifications(
+  payload: TaskNotificationPayload,
+): Promise<void> {
+  return invoke<void>("task_notification_reconcile", { payload });
+}
+
 interface SentGroupState {
   group: ActiveTaskNotificationGroup;
   lastPercent?: number;
@@ -178,7 +209,7 @@ export function startWindowsTaskNotifications({
     if (retryDelay !== undefined) schedulePublish(retryDelay);
 
     const cancelledCompletions = [...pendingCancelledCompletions];
-    const payload = {
+    const payload: TaskNotificationPayload = {
       groups: presentedGroups.map((group) => ({
         key: group.key,
         title: group.title,
@@ -215,7 +246,7 @@ export function startWindowsTaskNotifications({
     const sentCompletions = new Map(pendingCompletions);
     const sentCancellations = new Set(cancelledCompletions);
     let failed = false;
-    void invoke("task_notification_reconcile", { payload })
+    void reconcileWindowsTaskNotifications(payload)
       .then(() => {
         for (const [key, completion] of sentCompletions) {
           if (pendingCompletions.get(key) === completion) pendingCompletions.delete(key);
@@ -308,8 +339,10 @@ export function startWindowsTaskNotifications({
     unsubscribeBatches();
     unsubscribeSync();
     actionUnlisten?.();
-    void invoke("task_notification_reconcile", {
-      payload: { groups: [], challenges: [], completions: [] },
+    void reconcileWindowsTaskNotifications({
+      groups: [],
+      challenges: [],
+      completions: [],
     }).catch((error) => console.warn("[task-notifications] cleanup failed", error));
   };
 }

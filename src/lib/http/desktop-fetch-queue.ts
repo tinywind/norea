@@ -4,7 +4,8 @@ import {
   subscribeScraperExecutorSignalChanges,
   type ScraperExecutorId,
 } from "../tasks/scraper-queue";
-import type { FetchResultWire, PluginFetchPriority } from "./types";
+import type { TaskPriority } from "../tasks/task-types";
+import type { FetchResultWire } from "./types";
 
 interface PendingOperation<T = unknown> {
   cancellable: boolean;
@@ -26,12 +27,12 @@ interface ExecutorFetchQueue {
 export interface DesktopExecutorOperationOptions {
   cancellable?: boolean;
   ownerSignal?: AbortSignal;
-  priority?: PluginFetchPriority;
+  priority?: TaskPriority;
   signal?: AbortSignal;
 }
 
 const queues = new Map<ScraperExecutorId, ExecutorFetchQueue>();
-const priorityRanks: Record<PluginFetchPriority, number> = {
+const priorityRanks: Record<TaskPriority, number> = {
   interactive: 0,
   user: 1,
   normal: 2,
@@ -154,7 +155,7 @@ export function enqueueDesktopExecutorOperation<T>(
 
 export function enqueueDesktopFetch(
   executor: ScraperExecutorId,
-  priority: PluginFetchPriority | undefined,
+  priority: TaskPriority | undefined,
   signal: AbortSignal | undefined,
   run: () => Promise<FetchResultWire>,
   cancelActive: () => Promise<unknown>,

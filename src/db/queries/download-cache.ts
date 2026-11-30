@@ -1,4 +1,5 @@
 import type { ChapterContentType } from "../../lib/chapter-content";
+import type { TaskStatus } from "../../lib/tasks/task-types";
 import {
   MAX_BACKFILL_PER_RUN,
   clampBackfillLimit,
@@ -12,7 +13,7 @@ export interface DownloadCacheDeleteWork {
   scope: DownloadCacheDeleteScope;
   targetIds: number[];
   title?: string | null;
-  status: string;
+  status: TaskStatus;
   total: number;
   completed: number;
   failed: number;

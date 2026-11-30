@@ -1,13 +1,16 @@
-import type {
-  SourceAccessChallenge,
-  SourceAccessChallengeKind,
+import {
+  ChapterCaptureErrorCodes,
+  SourceAccessChallengeKinds,
+  SourceAccessErrorCodes,
+  type SourceAccessChallenge,
+  type SourceAccessChallengeKind,
 } from "./types";
 
 export type { SourceAccessChallenge, SourceAccessChallengeKind } from "./types";
 
 export interface SourceAccessRequiredErrorShape extends Error {
   challenge: SourceAccessChallenge;
-  code: "source-access-required";
+  code: typeof SourceAccessErrorCodes.SourceAccessRequired;
 }
 
 export class SourceAccessRequiredError
@@ -15,7 +18,7 @@ export class SourceAccessRequiredError
   implements SourceAccessRequiredErrorShape
 {
   readonly challenge: SourceAccessChallenge;
-  readonly code = "source-access-required" as const;
+  readonly code = SourceAccessErrorCodes.SourceAccessRequired;
 
   constructor(message: string, challenge: SourceAccessChallenge) {
     super(message);
@@ -25,7 +28,11 @@ export class SourceAccessRequiredError
 }
 
 function isChallengeKind(value: unknown): value is SourceAccessChallengeKind {
-  return value === "captcha" || value === "cloudflare" || value === "forbidden";
+  return (
+    value === SourceAccessChallengeKinds.Captcha ||
+    value === SourceAccessChallengeKinds.Cloudflare ||
+    value === SourceAccessChallengeKinds.Forbidden
+  );
 }
 
 function safeHttpUrl(value: unknown): URL | null {
@@ -53,7 +60,7 @@ function challengeFromEnvelope(
   envelope: Record<string, unknown>,
   fallbackUrl: string,
 ): SourceAccessChallenge | null {
-  if (envelope.code !== "manual-action-required") return null;
+  if (envelope.code !== SourceAccessErrorCodes.ManualActionRequired) return null;
   if (envelope.challenge === null || typeof envelope.challenge !== "object") {
     return null;
   }
@@ -75,7 +82,9 @@ export function sourceAccessErrorFromEnvelope(
   fallbackUrl: string,
 ): Error {
   const code =
-    typeof envelope.code === "string" ? envelope.code : "capture-failed";
+    typeof envelope.code === "string"
+      ? envelope.code
+      : ChapterCaptureErrorCodes.CaptureFailed;
   const message =
     typeof envelope.error === "string"
       ? envelope.error
@@ -91,7 +100,7 @@ export function isSourceAccessRequiredError(
   if (value === null || typeof value !== "object") return false;
   const error = value as Record<string, unknown>;
   if (
-    error.code !== "source-access-required" ||
+    error.code !== SourceAccessErrorCodes.SourceAccessRequired ||
     error.challenge === null ||
     typeof error.challenge !== "object"
   ) {
@@ -117,15 +126,18 @@ export function normalizeSourceAccessRequiredError(
     const nativeUrl = /\bat\s+(https?:\/\/\S+)\s*$/i.exec(message)?.[1];
     const url = safeHttpUrl(fallbackUrl ?? (typed ? value.challenge.url : nativeUrl));
     return url
-      ? new SourceAccessRequiredError(message, { kind: "forbidden", url: url.href })
+      ? new SourceAccessRequiredError(message, {
+          kind: SourceAccessChallengeKinds.Forbidden,
+          url: url.href,
+        })
       : null;
   }
   if (typed && fallbackUrl === undefined) return value;
   if (value === null || typeof value !== "object") return null;
   const error = value as Record<string, unknown>;
   if (
-    error.code !== "manual-action-required" &&
-    error.code !== "source-access-required"
+    error.code !== SourceAccessErrorCodes.ManualActionRequired &&
+    error.code !== SourceAccessErrorCodes.SourceAccessRequired
   ) {
     return null;
   }
@@ -138,7 +150,7 @@ export function normalizeSourceAccessRequiredError(
   if (!trustedFallback) return null;
   const normalized = sourceAccessErrorFromEnvelope(
     {
-      code: "manual-action-required",
+      code: SourceAccessErrorCodes.ManualActionRequired,
       error:
         typeof error.message === "string"
           ? error.message

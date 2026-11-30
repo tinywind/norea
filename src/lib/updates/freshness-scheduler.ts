@@ -26,8 +26,6 @@ let unsubscribeLifecycle: (() => void) | null = null;
 /** After the user cancels an automatic check, the next one waits for the next interval. */
 let pausedUntilMs = 0;
 
-const isVisible = () => isAppActive();
-
 function isCheckRunning(): boolean {
   return taskScheduler.getSnapshot().records.some((record) =>
     record.kind === "library.checkUpdates" && (record.status === "queued" || record.status === "running"));
@@ -47,7 +45,7 @@ async function isBudgetPaused(): Promise<boolean> {
  */
 export async function runDueChecks(nowMs = Date.now()): Promise<void> {
   const intervalHours = normalizeCheckIntervalHours(useLibraryStore.getState().checkIntervalHours);
-  if (running || intervalHours === 0 || !isVisible() || nowMs < pausedUntilMs || !isNetworkOnline() || isCheckRunning()) return;
+  if (running || intervalHours === 0 || !isAppActive() || nowMs < pausedUntilMs || !isNetworkOnline() || isCheckRunning()) return;
   running = true;
   try {
     if (await isBudgetPaused()) return;

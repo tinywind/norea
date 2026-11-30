@@ -37,7 +37,10 @@ vi.mock("../../i18n", () => ({ useTranslation: () => ({ t: (key: string) => key 
 vi.mock("../../db/queries/chapter", () => ({
   setChaptersReadState: vi.fn(), setRelativeChaptersReadState: vi.fn(), restoreChapterReadStates: mocks.restoreReadStates,
 }));
-vi.mock("../../lib/reader-query-invalidation", () => ({ invalidateChapterReadStateQueries: vi.fn() }));
+vi.mock("../../lib/reader-query-invalidation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/reader-query-invalidation")>()),
+  invalidateChapterReadStateQueries: vi.fn(),
+}));
 vi.mock("../../lib/content-sync/novel-source", () => ({ readServerNovelSource: mocks.binding }));
 vi.mock("../../lib/tasks/chapter-download", () => ({
   enqueueChapterDownload: vi.fn(), enqueueChapterDownloadBatch: vi.fn(), enqueueChapterMediaRepair: vi.fn(),

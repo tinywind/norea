@@ -1,5 +1,5 @@
 import { invokeDbMutation, invokeDbQuery } from "../ipc";
-import type { Repository } from "../schema";
+import type { Repository, RepositoryInsert } from "../schema";
 
 function debugRepositoryQuery(message: string, data?: unknown): void {
   console.debug(`[repository-db] ${message}`, data);
@@ -17,10 +17,7 @@ export async function listRepositories(): Promise<PluginRepository[]> {
   return rows;
 }
 
-export interface AddRepositoryInput {
-  url: string;
-  name?: string | null;
-}
+export type AddRepositoryInput = Pick<RepositoryInsert, "url" | "name">;
 
 /**
  * Appends a repository after the others, enabled. Returns the affected row count

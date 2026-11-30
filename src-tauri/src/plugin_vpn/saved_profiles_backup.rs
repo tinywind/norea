@@ -13,6 +13,13 @@ use std::{
 };
 
 pub(crate) const VAULT_INDEX_ENTRY: &str = "saved-profiles/index.json";
+const SAVED_PROFILES_DIR: &str = "saved-profiles";
+const SAVED_PROFILES_ENTRY_PREFIX: &str = "saved-profiles/";
+const ACTIVE_PROFILE_FILE: &str = "profile.ovpn";
+const STAGED_NEW_PROFILE_FILE: &str = "new-profile.ovpn";
+const STAGED_OLD_PROFILE_FILE: &str = "old-profile.ovpn";
+const STAGED_NEW_VAULT_DIR: &str = "new-vault";
+const STAGED_OLD_VAULT_DIR: &str = "old-vault";
 static NEXT_PUBLICATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -51,7 +58,7 @@ pub(crate) fn vault_backup_entry_limit(path: &str) -> Result<u64, String> {
     if path == VAULT_INDEX_ENTRY {
         return Ok(MAX_INDEX_BYTES as u64);
     }
-    let ip = path.strip_prefix("saved-profiles/").and_then(|name| name.strip_suffix(".ovpn"))
+    let ip = path.strip_prefix(SAVED_PROFILES_ENTRY_PREFIX).and_then(|name| name.strip_suffix(".ovpn"))
         .ok_or_else(|| "unknown VPN vault backup entry".to_string())?;
     validate_ip(ip)?;
     Ok(MAX_PROFILE_BYTES as u64)
@@ -93,7 +100,7 @@ pub(crate) fn read_backup_active_profile(path: &Path) -> Result<Option<Vec<u8>>,
 
 pub(crate) fn read_backup_entry(directory: &Path, entry: &VpnVaultBackupEntry) -> Result<Vec<u8>, String> {
     reject_linked_backup_directory(directory)?;
-    let name = entry.path.strip_prefix("saved-profiles/").ok_or_else(|| "invalid VPN backup path".to_string())?;
+    let name = entry.path.strip_prefix(SAVED_PROFILES_ENTRY_PREFIX).ok_or_else(|| "invalid VPN backup path".to_string())?;
     let bytes = read_private_file(&directory.join(name), vault_backup_entry_limit(&entry.path)? as usize)?;
     if bytes.len() as u64 != entry.size || profile_hash(&bytes) != entry.sha256 {
         return Err("VPN vault backup size or hash does not match".into());
@@ -114,7 +121,7 @@ pub(crate) async fn validate_vault_backup(
         return Err("VPN vault backup metadata and file inventory differ".into());
     }
     let expected: HashSet<&str> = std::iter::once(INDEX_FILE)
-        .chain(manifest.profiles.iter().map(|entry| entry.path.strip_prefix("saved-profiles/").unwrap()))
+        .chain(manifest.profiles.iter().map(|entry| entry.path.strip_prefix(SAVED_PROFILES_ENTRY_PREFIX).unwrap()))
         .collect();
     for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
@@ -123,7 +130,7 @@ pub(crate) async fn validate_vault_backup(
         }
     }
     for profile in &vault.index.profiles {
-        let path = format!("saved-profiles/{}.ovpn", profile.ip);
+        let path = format!("{SAVED_PROFILES_ENTRY_PREFIX}{}.ovpn", profile.ip);
         let entry = manifest.profiles.iter().find(|entry| entry.path == path)
             .ok_or_else(|| "VPN vault backup profile is missing".to_string())?;
         let bytes = read_backup_entry(directory, entry)?;
@@ -166,7 +173,7 @@ impl SavedProfileVault {
             let name = format!("{}.ovpn", profile.ip);
             let bytes = read_private_file(&self.directory.join(&name), MAX_PROFILE_BYTES)?;
             publish_private_file(&directory.join(&name), &bytes)?;
-            manifest.profiles.push(VpnVaultBackupEntry { path: format!("saved-profiles/{name}"), size: bytes.len() as u64, sha256: profile_hash(&bytes) });
+            manifest.profiles.push(VpnVaultBackupEntry { path: format!("{SAVED_PROFILES_ENTRY_PREFIX}{name}"), size: bytes.len() as u64, sha256: profile_hash(&bytes) });
         }
         validate_vault_backup(directory, &manifest, pool, active_profile).await?;
         Ok(manifest)
@@ -208,7 +215,7 @@ impl VpnBackupPublication {
         if let Some(bytes) = profile { super::super::validate_backup_profile(bytes)?; }
         let directory = profile_path.parent().ok_or_else(|| "invalid managed VPN profile path".to_string())?;
         create_private_backup_directory(directory)?;
-        for (name, is_directory) in [("profile.ovpn", false), ("saved-profiles", true)] {
+        for (name, is_directory) in [(ACTIVE_PROFILE_FILE, false), (SAVED_PROFILES_DIR, true)] {
             match fs::symlink_metadata(directory.join(name)) {
                 Ok(metadata) if metadata.file_type().is_symlink() || metadata.is_dir() != is_directory || (!is_directory && !metadata.is_file()) => return Err("managed VPN backup target is not regular".into()),
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.to_string()),
@@ -222,23 +229,23 @@ impl VpnBackupPublication {
         sync_backup_directory(directory)?;
         let mut publication = Self { directory: directory.to_path_buf(), stage, moved_profile: false, moved_vault: false, installed_profile: false, installed_vault: false };
         let result = (|| {
-            let new_vault = publication.stage.join("new-vault");
+            let new_vault = publication.stage.join(STAGED_NEW_VAULT_DIR);
             create_private_backup_directory(&new_vault)?;
             for entry in std::iter::once(&manifest.index).chain(&manifest.profiles) {
                 let bytes = read_backup_entry(vault_directory, entry)?;
-                let name = entry.path.strip_prefix("saved-profiles/").unwrap();
+                let name = entry.path.strip_prefix(SAVED_PROFILES_ENTRY_PREFIX).unwrap();
                 publish_private_file(&new_vault.join(name), &bytes)?;
             }
             SavedProfileVault::open(new_vault.clone())?;
-            if let Some(bytes) = profile { publish_private_file(&publication.stage.join("new-profile.ovpn"), bytes)?; }
-            publication.moved_profile = move_if_present(profile_path, &publication.stage.join("old-profile.ovpn"))?;
-            publication.moved_vault = move_if_present(&directory.join("saved-profiles"), &publication.stage.join("old-vault"))?;
+            if let Some(bytes) = profile { publish_private_file(&publication.stage.join(STAGED_NEW_PROFILE_FILE), bytes)?; }
+            publication.moved_profile = move_if_present(profile_path, &publication.stage.join(STAGED_OLD_PROFILE_FILE))?;
+            publication.moved_vault = move_if_present(&directory.join(SAVED_PROFILES_DIR), &publication.stage.join(STAGED_OLD_VAULT_DIR))?;
             sync_backup_directory(&publication.stage)?;
             sync_backup_directory(directory)?;
-            fs::rename(new_vault, directory.join("saved-profiles")).map_err(|error| error.to_string())?;
+            fs::rename(new_vault, directory.join(SAVED_PROFILES_DIR)).map_err(|error| error.to_string())?;
             publication.installed_vault = true;
             if profile.is_some() {
-                fs::rename(publication.stage.join("new-profile.ovpn"), profile_path).map_err(|error| error.to_string())?;
+                fs::rename(publication.stage.join(STAGED_NEW_PROFILE_FILE), profile_path).map_err(|error| error.to_string())?;
                 publication.installed_profile = true;
             }
             sync_backup_directory(directory)
@@ -258,19 +265,19 @@ impl VpnBackupPublication {
 
     pub(crate) fn rollback(&mut self) -> Result<(), String> {
         if self.installed_profile {
-            fs::rename(self.directory.join("profile.ovpn"), self.stage.join("new-profile.ovpn")).map_err(|error| error.to_string())?;
+            fs::rename(self.directory.join(ACTIVE_PROFILE_FILE), self.stage.join(STAGED_NEW_PROFILE_FILE)).map_err(|error| error.to_string())?;
             self.installed_profile = false;
         }
         if self.installed_vault {
-            fs::rename(self.directory.join("saved-profiles"), self.stage.join("new-vault")).map_err(|error| error.to_string())?;
+            fs::rename(self.directory.join(SAVED_PROFILES_DIR), self.stage.join(STAGED_NEW_VAULT_DIR)).map_err(|error| error.to_string())?;
             self.installed_vault = false;
         }
         if self.moved_profile {
-            fs::rename(self.stage.join("old-profile.ovpn"), self.directory.join("profile.ovpn")).map_err(|error| error.to_string())?;
+            fs::rename(self.stage.join(STAGED_OLD_PROFILE_FILE), self.directory.join(ACTIVE_PROFILE_FILE)).map_err(|error| error.to_string())?;
             self.moved_profile = false;
         }
         if self.moved_vault {
-            fs::rename(self.stage.join("old-vault"), self.directory.join("saved-profiles")).map_err(|error| error.to_string())?;
+            fs::rename(self.stage.join(STAGED_OLD_VAULT_DIR), self.directory.join(SAVED_PROFILES_DIR)).map_err(|error| error.to_string())?;
             self.moved_vault = false;
         }
         sync_backup_directory(&self.directory)?;

@@ -1,5 +1,4 @@
-import type { DatabaseReadMode } from "./client";
-import { invokeDbQuery } from "./ipc";
+import { invokeDbQuery, type DbReadMode } from "./ipc";
 import {
   parseChapterComposition,
   type ChapterCompositionV1,
@@ -7,7 +6,7 @@ import {
 
 export async function readChapterComposition(
   novelId: number,
-  readMode?: DatabaseReadMode,
+  readMode?: DbReadMode,
 ): Promise<ChapterCompositionV1 | null> {
   const row = await invokeDbQuery<ChapterCompositionV1 | null>(
     "db_chapter_composition_get",

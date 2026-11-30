@@ -616,16 +616,16 @@ export async function storeEmbeddedChapterMedia({
   sourceId,
 }: {
   chapterId: number;
-  chapterName?: string | null;
+  chapterName?: string;
   chapterNumber?: string | null;
-  chapterPosition?: number | null;
+  chapterPosition?: number;
   html: string;
-  novelId?: number | null;
-  novelName?: string | null;
+  novelId?: number;
+  novelName?: string;
   sourceNovelId?: string | null;
   resources: EmbeddedChapterMediaResource[];
   signal?: AbortSignal;
-  sourceId?: string | null;
+  sourceId?: string;
 }): Promise<
   Pick<CacheChapterMediaResult, "html" | "mediaBytes" | "storedMediaCount">
 > {
@@ -674,10 +674,10 @@ export async function storeEmbeddedChapterMedia({
         chapterPosition,
         contentType: resource.contentType,
         fileName,
-        novelId: novelId ?? undefined,
+        novelId,
         novelName,
         sourceNovelId,
-        sourceId: sourceId ?? undefined,
+        sourceId,
       }),
     );
     rewrittenHtml = rewrittenHtml.split(resource.placeholder).join(src);
@@ -704,10 +704,10 @@ export async function storeEmbeddedChapterMedia({
         chapterName,
         chapterNumber,
         chapterPosition,
-        novelId: novelId ?? undefined,
+        novelId,
         novelName,
         sourceNovelId,
-        sourceId: sourceId ?? undefined,
+        sourceId,
       }),
     );
   } catch (error) {

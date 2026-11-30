@@ -44,6 +44,7 @@ const ANDROID_TREE_DOCUMENT = /^content:\/\/[^/]+\/tree\/([^/]+)/;
 const ANDROID_PRIMARY_FS_PREFIX = "/storage/emulated/0";
 const ANDROID_REMOVABLE_FS_PATTERN =
   /^\/storage\/([0-9A-Fa-f]{4}-[0-9A-Fa-f]{4})(?:\/(.*))?$/;
+const TRAILING_SLASHES_PATTERN = /\/+$/;
 
 /**
  * A storage folder as people read it. Android storage roots may be a resolved
@@ -56,13 +57,13 @@ export function formatStorageFolder(root: string, internalStorageLabel: string):
     return internalStorageLabel;
   }
   if (root.startsWith(`${ANDROID_PRIMARY_FS_PREFIX}/`)) {
-    const rel = root.slice(ANDROID_PRIMARY_FS_PREFIX.length + 1).replace(/\/+$/, "");
+    const rel = root.slice(ANDROID_PRIMARY_FS_PREFIX.length + 1).replace(TRAILING_SLASHES_PATTERN, "");
     return rel ? `${internalStorageLabel}/${rel}` : internalStorageLabel;
   }
   const removable = ANDROID_REMOVABLE_FS_PATTERN.exec(root);
   if (removable) {
     const volume = removable[1]!;
-    const rel = (removable[2] ?? "").replace(/\/+$/, "");
+    const rel = (removable[2] ?? "").replace(TRAILING_SLASHES_PATTERN, "");
     return rel ? `${volume}/${rel}` : volume;
   }
   const treeId = ANDROID_TREE_DOCUMENT.exec(root)?.[1];

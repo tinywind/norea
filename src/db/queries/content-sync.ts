@@ -1,12 +1,14 @@
 import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import type { ChapterContentType } from "../../lib/chapter-content";
 import { isChapterPayloadInventory, type ChapterPayloadInventory } from "../../lib/chapter-content/inventory";
-import type {
-  CompletedNovelMigrationReconciliation,
-  ExplicitSourceContentDiscard,
-  MigrationWorkIdentity,
-  NovelMigrationTargetMetadata,
-  PendingNovelMigration,
-  WorkMigrationSnapshot,
+import {
+  PENDING_NOVEL_MIGRATION_STATUSES,
+  type CompletedNovelMigrationReconciliation,
+  type ExplicitSourceContentDiscard,
+  type MigrationWorkIdentity,
+  type NovelMigrationTargetMetadata,
+  type PendingNovelMigration,
+  type WorkMigrationSnapshot,
 } from "../../lib/content-sync/novel-migration-types";
 import { normalizeContentServerUrl } from "../../lib/content-sync/client";
 import type { PackageManifest, UploadConflictPolicy } from "../../lib/content-sync/native";
@@ -361,7 +363,7 @@ export async function importContentMetadata(
 
 export async function markContentInstalled(
   chapterId: number,
-  contentType: string,
+  contentType: ChapterContentType,
   contentBytes: number,
   mediaBytes: number,
   mediaComplete: boolean,
@@ -455,7 +457,7 @@ function validateNovelMigration(value: unknown): PendingNovelMigration {
             chapter.decision !== "copy-source" ||
             !chapter.targetChapterPath)),
     ) ||
-    !["pending", "failed", "blocked", "completed"].includes(job.status) ||
+    !(PENDING_NOVEL_MIGRATION_STATUSES as readonly string[]).includes(job.status) ||
     (job.targetCoverDeletionRevision !== undefined &&
       (typeof job.targetCoverDeletionRevision !== "string" ||
         !job.targetCoverDeletionRevision))

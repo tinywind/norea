@@ -3,6 +3,7 @@ import {
   sourceAccessScopeKey,
   type SourceAccessChallenge,
 } from "../plugins/source-access";
+import { SourceAccessErrorCodes } from "../plugins/types";
 
 export interface SourceAccessBlock {
   rangeId?: string;
@@ -166,7 +167,7 @@ export class SourceAccessGate {
         revision <= 0 ||
         !isSourceAccessRequiredError({
           challenge: block.challenge,
-          code: "source-access-required",
+          code: SourceAccessErrorCodes.SourceAccessRequired,
         })
       ) {
         continue;

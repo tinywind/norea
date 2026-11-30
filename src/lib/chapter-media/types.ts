@@ -5,15 +5,15 @@ import { type MediaSrcAttribute } from "./html";
 type ChapterMediaRequestInit = Pick<HttpInit, "body" | "headers" | "method">;
 
 export interface CacheChapterMediaOptions {
-  baseUrl?: string | null;
+  baseUrl?: string;
   chapterId: number;
-  chapterName?: string | null;
+  chapterName?: string;
   chapterNumber?: string | null;
-  chapterPosition?: number | null;
+  chapterPosition?: number;
   contextUrl?: string;
   html: string;
   novelId?: number;
-  novelName?: string | null;
+  novelName?: string;
   sourceNovelId?: string | null;
   onHtmlUpdate?: (html: string) => Promise<void> | void;
   onMediaPatch?: (patches: ChapterMediaElementPatch[]) => Promise<void> | void;
@@ -69,37 +69,37 @@ export interface EmbeddedChapterMediaResource {
 export interface ChapterMediaStoreInput {
   body: Uint8Array | readonly number[];
   chapterId: number;
-  chapterName?: string | null;
+  chapterName?: string;
   chapterNumber?: string | null;
-  chapterPosition?: number | null;
+  chapterPosition?: number;
   contentType?: string | null;
   fileName: string;
   novelId?: number;
-  novelName?: string | null;
+  novelName?: string;
   sourceNovelId?: string | null;
   sourceId?: string;
 }
 
 export interface ChapterMediaArchiveInput {
   chapterId: number;
-  chapterName?: string | null;
+  chapterName?: string;
   chapterNumber?: string | null;
-  chapterPosition?: number | null;
+  chapterPosition?: number;
   novelId?: number;
-  novelName?: string | null;
+  novelName?: string;
   sourceNovelId?: string | null;
   sourceId?: string;
 }
 
 export interface ChapterMediaStorageContext {
   chapterId: number;
-  chapterName?: string | null;
+  chapterName?: string;
   chapterNumber?: string | null;
-  chapterPosition?: number | null;
-  novelId?: number | null;
-  novelName?: string | null;
+  chapterPosition?: number;
+  novelId?: number;
+  novelName?: string;
   sourceNovelId?: string | null;
-  sourceId?: string | null;
+  sourceId?: string;
 }
 
 export interface ChapterMediaManifestFile {

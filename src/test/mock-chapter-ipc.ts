@@ -4,8 +4,7 @@ import {
   materializeChapterComposition,
   setChapterComposition,
 } from "./sql/chapter-composition";
-import type { DatabaseReadMode } from "../db/client";
-import type { DbMutationEnvelope } from "../db/ipc";
+import type { DbMutationEnvelope, DbReadMode } from "../db/ipc";
 import type {
   BulkChapterMutationResult,
   ChapterListRow,
@@ -1539,7 +1538,7 @@ export function createChapterIpcHandler(options: ChapterIpcBridgeOptions) {
       }
 
       if (command === "db_chapter_list_reading_history_page") {
-        const db = await resolveReader(args.readMode as DatabaseReadMode);
+        const db = await resolveReader(args.readMode as DbReadMode);
         const input = (args.input ?? {}) as {
           cursor?: HistoryCursor | null;
           limit?: number;

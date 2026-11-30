@@ -1,3 +1,4 @@
+import type { DownloadRecoveryAction } from "../../store/download-recovery";
 import { isAbortError } from "../abort";
 import { yieldToEventLoop } from "../event-loop";
 import { isPluginVpnUnavailableError } from "../plugin-vpn-traffic";
@@ -18,7 +19,7 @@ import type { SourceAccessBlock } from "./source-access-gate";
 import { isTaskUserCancelledError } from "./task-errors";
 import type { TaskHandle } from "./task-types";
 import type {
-  VpnDownloadPlan, VpnDownloadProfile, VpnDownloadProfileCandidate, VpnDownloadProfileIssue, VpnDownloadProfileIssueCause,
+  VpnDownloadPauseReason, VpnDownloadPlan, VpnDownloadProfile, VpnDownloadProfileCandidate, VpnDownloadProfileIssue, VpnDownloadProfileIssueCause,
   VpnDownloadProfileIssueInput, VpnDownloadRangeState, VpnDownloadRangeTarget, VpnDownloadWorkerRef,
 } from "./vpn-download-types";
 import { isVpnDownloadWorkerSlot, MAX_VPN_DOWNLOAD_WORKERS } from "./vpn-download-types";
@@ -64,7 +65,7 @@ export interface VpnDownloadRuntime {
   recoveryProfile?(job: ChapterDownloadJob): { id: string; hash: string | null } | null;
   /** Whether the job's recovery policy permits switching to another VPN profile after a tunnel connection failure. */
   allowsConnectionProfileFailover?(job: ChapterDownloadJob): boolean;
-  networkRecovery?(job: ChapterDownloadJob, profile: VpnDownloadProfile): { action: "pause" | "retry" | "resetSite" | "nextProfile" | null; usedProfileIds: readonly string[] };
+  networkRecovery?(job: ChapterDownloadJob, profile: VpnDownloadProfile): { action: DownloadRecoveryAction | null; usedProfileIds: readonly string[] };
   connectWorker(worker: VpnDownloadWorkerRef, profile: VpnDownloadProfile, signal: AbortSignal, job?: ChapterDownloadJob): Promise<"connected" | "authentication-required">;
   /** Untested servers to try; empty when automatic servers are off or the list refresh is throttled. */
   findProfileCandidates(options: { poolEmpty: boolean; excludedIps?: ReadonlySet<string> }): Promise<readonly VpnDownloadProfileCandidate[]>;
@@ -119,7 +120,7 @@ interface RangeRuntime {
   epoch: number;
   intent: boolean;
   userHeld: boolean;
-  failureReason?: string;
+  failureReason?: VpnDownloadPauseReason;
   manual: boolean;
   networkHeld: boolean;
   jobs: Map<number, ChapterDownloadJob> | null;
@@ -140,7 +141,7 @@ interface RangeRuntime {
 
 interface HaltRangeTarget {
   range: RangeRuntime;
-  reason: string;
+  reason: VpnDownloadPauseReason;
   userPaused: boolean;
   disconnect: boolean;
   intent: boolean;
@@ -188,9 +189,12 @@ export function isVpnDownloadForbiddenHeld(range: VpnDownloadRangeState): boolea
   return range.challenge?.kind === "forbidden" || range.pauseReason === "site-forbidden";
 }
 
-const SOURCE_STOP_PAUSES = new Set(["source-site-moved", "content-rejected"]);
+const SOURCE_STOP_PAUSES: ReadonlySet<VpnDownloadPauseReason> = new Set([
+  "source-site-moved",
+  "content-rejected",
+]);
 
-const FAILURE_PAUSES = new Set([
+const FAILURE_PAUSES: ReadonlySet<VpnDownloadPauseReason> = new Set([
   "chapter-failed", "download-failed", "runtime-error", "authentication-required", "verification-unavailable",
   "challenge-captcha", "challenge-cloudflare", "manual-verification", "profile-unavailable",
   "source-site-moved", "content-rejected",
@@ -198,7 +202,7 @@ const FAILURE_PAUSES = new Set([
 
 /** A failed range waits for an explicit range resume, including across restarts and bulk actions. */
 export function isVpnDownloadFailureHeld(range: VpnDownloadRangeState): boolean {
-  return isVpnDownloadForbiddenHeld(range) || FAILURE_PAUSES.has(range.pauseReason ?? "");
+  return isVpnDownloadForbiddenHeld(range) || (range.pauseReason !== null && FAILURE_PAUSES.has(range.pauseReason));
 }
 
 function freezePlan(input: VpnDownloadPlan): VpnDownloadPlan {
@@ -223,7 +227,7 @@ export class VpnDownloadCoordinator {
   private readonly writes = new Map<string, Promise<void>>();
   private readonly cancellingPlans = new Set<string>();
   private readonly pausedWorks = new Set<string>();
-  private readonly stoppedSources = new Map<string, string>();
+  private readonly stoppedSources = new Map<string, VpnDownloadPauseReason>();
   private readonly profileIssues = new Map<string, Map<string, VpnDownloadProfileIssue>>();
   private readonly issueLoads = new Map<string, Promise<void>>();
   private readonly pendingExclusions = new Map<string, VpnDownloadProfileIssueInput>();
@@ -918,7 +922,7 @@ export class VpnDownloadCoordinator {
       if (terminal(state)) continue;
       range.manual = false;
       const reason = isVpnDownloadFailureHeld(state) ? state.pauseReason ?? "runtime-error"
-        : range.failureReason === "site-forbidden" || SOURCE_STOP_PAUSES.has(range.failureReason ?? "")
+        : range.failureReason === "site-forbidden" || (range.failureReason !== undefined && SOURCE_STOP_PAUSES.has(range.failureReason))
           ? range.failureReason!
           : "runtime-error";
       range.failureReason = reason;
@@ -1925,14 +1929,14 @@ export class VpnDownloadCoordinator {
 
   private halt(
     range: RangeRuntime,
-    reason: string,
+    reason: VpnDownloadPauseReason,
     userPaused: boolean,
     disconnect: boolean,
     intent: boolean,
     options: { waitForDiscovery?: boolean } = {},
   ): Promise<void> {
     const state = this.state(range);
-    const pauseReason = ["automatic-off", "work-paused", "user-paused"].includes(reason) && (range.failureReason || isVpnDownloadFailureHeld(state))
+    const pauseReason: VpnDownloadPauseReason = ["automatic-off", "work-paused", "user-paused"].includes(reason) && (range.failureReason || isVpnDownloadFailureHeld(state))
       ? range.failureReason ?? (isVpnDownloadForbiddenHeld(state)
         ? state.challenge?.kind === "forbidden" ? "challenge-forbidden" : "site-forbidden"
         : state.pauseReason ?? reason)
@@ -1982,7 +1986,7 @@ export class VpnDownloadCoordinator {
     return lease.closing;
   }
 
-  private async fail(range: RangeRuntime, epoch: number, reason: string, error?: unknown): Promise<void> {
+  private async fail(range: RangeRuntime, epoch: number, reason: VpnDownloadPauseReason, error?: unknown): Promise<void> {
     if (!this.isEpoch(range, epoch)) return;
     if (FAILURE_PAUSES.has(reason) || reason === "site-forbidden") range.failureReason = reason;
     if (error !== undefined && classifyDownloadFailure(error).failureClass === "storage") {
@@ -2011,7 +2015,7 @@ export class VpnDownloadCoordinator {
 
     interface PreparedHalt {
       range: RangeRuntime;
-      pauseReason: string;
+      pauseReason: VpnDownloadPauseReason;
       userPaused: boolean;
       disconnect: boolean;
       epoch: number;
@@ -2025,7 +2029,7 @@ export class VpnDownloadCoordinator {
     for (const target of targets) {
       const { range, reason, userPaused, disconnect, intent } = target;
       const state = this.state(range);
-      const pauseReason = ["automatic-off", "work-paused", "user-paused"].includes(reason) && (range.failureReason || isVpnDownloadFailureHeld(state))
+      const pauseReason: VpnDownloadPauseReason = ["automatic-off", "work-paused", "user-paused"].includes(reason) && (range.failureReason || isVpnDownloadFailureHeld(state))
         ? range.failureReason ?? (isVpnDownloadForbiddenHeld(state)
           ? state.challenge?.kind === "forbidden" ? "challenge-forbidden" : "site-forbidden"
           : state.pauseReason ?? reason)
@@ -2145,14 +2149,14 @@ export class VpnDownloadCoordinator {
       const plan = this.plans.get(range.planId);
       if (!plan || plan.pluginId !== pluginId) return false;
       const state = this.state(range);
-      return !terminal(state) && SOURCE_STOP_PAUSES.has(state.pauseReason ?? "");
+      return !terminal(state) && state.pauseReason !== null && SOURCE_STOP_PAUSES.has(state.pauseReason);
     });
     if (!stillStopped) this.stoppedSources.delete(pluginId);
   }
 
   private async stopForSourceFailure(
     pluginId: string,
-    reason: string,
+    reason: VpnDownloadPauseReason,
     originRange: RangeRuntime,
     originEpoch: number,
     error: unknown,

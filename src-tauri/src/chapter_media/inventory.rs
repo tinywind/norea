@@ -5,6 +5,8 @@ use super::media::{
 };
 use super::paths::{
     media_root, safe_relative_storage_path, validate_chapter_dir_under_storage_root,
+    CHAPTER_CONTENT_HTML_FILE, CHAPTER_CONTENT_PDF_FILE, CHAPTER_MEDIA_MANIFEST_FILE,
+    CHAPTER_PARTIAL_CONTENT_FILE, MAX_CHAPTER_MEDIA_MANIFEST_BYTES, MEDIA_ARCHIVE_FILE,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -21,13 +23,13 @@ const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
 const MAX_TOTAL: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_FILES: usize = 100_000;
 const PAYLOAD_NAMES: &[&str] = &[
-    "content.html",
-    "content.pdf",
-    ".chapter-content.partial",
+    CHAPTER_CONTENT_HTML_FILE,
+    CHAPTER_CONTENT_PDF_FILE,
+    CHAPTER_PARTIAL_CONTENT_FILE,
     "content.html.tmp",
     "content.pdf.tmp",
     ".chapter-content.partial.tmp",
-    "media.zip",
+    MEDIA_ARCHIVE_FILE,
     "media.zip.tmp",
     "media.zip.tmp.zip",
     "media.zip.bak",
@@ -151,20 +153,24 @@ pub(crate) fn compute_storage_signature(dir: &Path) -> Result<Option<String>, St
     let mut pdf_len = 0u64;
     let mut partial_len = 0u64;
 
-    for name in PAYLOAD_NAMES.iter().copied().chain(std::iter::once("manifest.json")) {
+    for name in PAYLOAD_NAMES
+        .iter()
+        .copied()
+        .chain(std::iter::once(CHAPTER_MEDIA_MANIFEST_FILE))
+    {
         let path = dir.join(name);
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_file() => {
                 match name {
-                    "content.html" => {
+                    CHAPTER_CONTENT_HTML_FILE => {
                         has_html = true;
                         html_len = meta.len();
                     }
-                    "content.pdf" => {
+                    CHAPTER_CONTENT_PDF_FILE => {
                         has_pdf = true;
                         pdf_len = meta.len();
                     }
-                    ".chapter-content.partial" => {
+                    CHAPTER_PARTIAL_CONTENT_FILE => {
                         partial_len = meta.len();
                     }
                     _ => {}
@@ -335,7 +341,7 @@ fn fingerprint(dir: &Path, paths: &[PathBuf]) -> Result<(String, u64), String> {
     hash.update(canonical_dir.to_string_lossy().as_bytes());
     let mut bytes = 0u64;
     let mut all = paths.to_vec();
-    let manifest = dir.join("manifest.json");
+    let manifest = dir.join(CHAPTER_MEDIA_MANIFEST_FILE);
     if regular_file(&manifest)?.is_some() {
         all.push(manifest);
     }
@@ -347,15 +353,15 @@ fn fingerprint(dir: &Path, paths: &[PathBuf]) -> Result<(String, u64), String> {
             .to_string_lossy()
             .replace('\\', "/");
         let file = regular_file(&path)?.ok_or("payload changed during inspection")?;
-        let limit = if relative == "manifest.json" {
-            16 * 1024 * 1024
-        } else if relative.contains("media.zip") {
+        let limit = if relative == CHAPTER_MEDIA_MANIFEST_FILE {
+            MAX_CHAPTER_MEDIA_MANIFEST_BYTES
+        } else if relative.contains(MEDIA_ARCHIVE_FILE) {
             MAX_ARCHIVE
         } else {
             MAX_TOTAL
         };
         let digest = digest_reader(file, limit)?;
-        if relative != "manifest.json" {
+        if relative != CHAPTER_MEDIA_MANIFEST_FILE {
             bytes = bytes
                 .checked_add(digest.bytes)
                 .ok_or("payload size overflow")?;
@@ -378,10 +384,10 @@ fn fingerprint(dir: &Path, paths: &[PathBuf]) -> Result<(String, u64), String> {
 }
 
 fn declarations(dir: &Path) -> Result<Option<Vec<String>>, String> {
-    let Some(file) = regular_file(&dir.join("manifest.json"))? else {
+    let Some(file) = regular_file(&dir.join(CHAPTER_MEDIA_MANIFEST_FILE))? else {
         return Ok(None);
     };
-    if file.metadata().map_err(|e| e.to_string())?.len() > 16 * 1024 * 1024 {
+    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_CHAPTER_MEDIA_MANIFEST_BYTES {
         return Ok(None);
     }
     let value: serde_json::Value = match serde_json::from_reader(file) {
@@ -470,13 +476,19 @@ fn inspect_inventory(dir: &Path) -> Result<ChapterPayloadSnapshot, String> {
     }
     let paths = payload_paths(dir)?;
     let (before, payload_bytes) = fingerprint(dir, &paths)?;
-    if paths.contains(&dir.join("content.html")) && paths.contains(&dir.join("content.pdf")) {
+    if paths.contains(&dir.join(CHAPTER_CONTENT_HTML_FILE))
+        && paths.contains(&dir.join(CHAPTER_CONTENT_PDF_FILE))
+    {
         return Err("multiple published chapter bodies are present".into());
     }
-    let body = ["content.html", "content.pdf", ".chapter-content.partial"]
-        .iter()
-        .map(|name| dir.join(name))
-        .find(|path| paths.contains(path));
+    let body = [
+        CHAPTER_CONTENT_HTML_FILE,
+        CHAPTER_CONTENT_PDF_FILE,
+        CHAPTER_PARTIAL_CONTENT_FILE,
+    ]
+    .iter()
+    .map(|name| dir.join(name))
+    .find(|path| paths.contains(path));
     let body = body
         .map(|p| digest_reader(regular_file(&p)?.ok_or("body disappeared")?, MAX_TOTAL))
         .transpose()?
@@ -484,7 +496,7 @@ fn inspect_inventory(dir: &Path) -> Result<ChapterPayloadSnapshot, String> {
     let mut keys = declarations(dir)?;
     let mut stored = HashMap::<String, StoredAsset>::new();
     {
-        let archive_path = dir.join("media.zip");
+        let archive_path = dir.join(MEDIA_ARCHIVE_FILE);
         if let Some(file) = regular_file(&archive_path)? {
             let reported_len = file.metadata().map_err(|e| e.to_string())?.len();
             let reader =
@@ -602,7 +614,7 @@ fn inspect_inventory(dir: &Path) -> Result<ChapterPayloadSnapshot, String> {
     let mut stored_assets: Vec<_> = stored.into_values().collect();
     stored_assets.sort_by(|a, b| a.key.cmp(&b.key));
     let content_bytes = body.as_ref().map_or(0, |item| item.bytes);
-    let archive_path = dir.join("media.zip");
+    let archive_path = dir.join(MEDIA_ARCHIVE_FILE);
     let media_bytes = regular_file(&archive_path)?
         .map(|file| {
             let metadata = file.metadata().map_err(|e| e.to_string())?;
@@ -618,7 +630,7 @@ fn inspect_inventory(dir: &Path) -> Result<ChapterPayloadSnapshot, String> {
         Some(expected) => expected
             .iter()
             .all(|key| stored_keys.contains(key.as_str())),
-        None => !dir.join("manifest.json").exists() && media_bytes == 0,
+        None => !dir.join(CHAPTER_MEDIA_MANIFEST_FILE).exists() && media_bytes == 0,
     };
     let paths_after = payload_paths(dir)?;
     let (after, _) = fingerprint(dir, &paths_after)?;
@@ -806,12 +818,13 @@ fn delete_inventory_fast(dir: &Path) -> Result<FastPayloadDeleteResult, String> 
     }
     let after_paths = payload_paths(dir)?;
     let after_bytes = sum_payload_bytes(&after_paths)?;
-    let html_bytes = regular_file_size_or_zero(&dir.join("content.html"))?;
-    let pdf_bytes = regular_file_size_or_zero(&dir.join("content.pdf"))?;
+    let html_bytes = regular_file_size_or_zero(&dir.join(CHAPTER_CONTENT_HTML_FILE))?;
+    let pdf_bytes = regular_file_size_or_zero(&dir.join(CHAPTER_CONTENT_PDF_FILE))?;
     let content_bytes = html_bytes.max(pdf_bytes);
-    let media_bytes = regular_file_size_or_zero(&dir.join("media.zip"))?;
-    let media_complete =
-        content_bytes > 0 && !dir.join("manifest.json").exists() && media_bytes == 0;
+    let media_bytes = regular_file_size_or_zero(&dir.join(MEDIA_ARCHIVE_FILE))?;
+    let media_complete = content_bytes > 0
+        && !dir.join(CHAPTER_MEDIA_MANIFEST_FILE).exists()
+        && media_bytes == 0;
     Ok(FastPayloadDeleteResult {
         bytes_freed: before_bytes.saturating_sub(after_bytes),
         snapshot: FastPayloadSnapshot {

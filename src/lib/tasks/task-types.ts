@@ -36,12 +36,15 @@ export function taskNotificationGroupForKind(
   }
 }
 
-export type TaskPriority =
-  | "interactive"
-  | "user"
-  | "normal"
-  | "deferred"
-  | "background";
+export const TASK_PRIORITIES = [
+  "interactive",
+  "user",
+  "normal",
+  "deferred",
+  "background",
+] as const;
+
+export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 
 export type TaskStatus =
   | "queued"

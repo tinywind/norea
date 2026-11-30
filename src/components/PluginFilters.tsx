@@ -8,21 +8,12 @@ import { CheckIcon, MinusIcon } from "./ui/icons";
 import { ChipButton } from "./ChipButton";
 import { useTranslation } from "../i18n";
 import { FilterTypes, type Filters } from "../lib/plugins/filterTypes";
-
-/**
- * Resolved filter values keyed by filter id. Shape matches
- * `FilterToValues<Filters>` — each entry carries `{ type, value }`.
- * Plain object so React state can do shallow-equal comparisons.
- */
-export type ResolvedFilterValues = Record<
-  string,
-  { type: FilterTypes; value: unknown }
->;
+import type { SourceFilterValues } from "../lib/plugins/source-filter-storage";
 
 interface PluginFiltersProps {
   schema: Filters;
-  values: ResolvedFilterValues;
-  onChange: (next: ResolvedFilterValues) => void;
+  values: SourceFilterValues;
+  onChange: (next: SourceFilterValues) => void;
 }
 
 function emptyFilterValue(def: Filters[string]): unknown {
@@ -55,11 +46,11 @@ export function nextExcludableState(state: ExcludableState): ExcludableState {
 }
 
 function setEntry(
-  values: ResolvedFilterValues,
+  values: SourceFilterValues,
   key: string,
   type: FilterTypes,
   value: unknown,
-): ResolvedFilterValues {
+): SourceFilterValues {
   return { ...values, [key]: { type, value } };
 }
 

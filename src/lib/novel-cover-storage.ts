@@ -1,5 +1,6 @@
 import { novelStorageRelativeDir, type ChapterStorageNovelPathInput } from "./chapter-storage-path";
-import { pluginMediaFetch, type PluginFetchPriority } from "./http";
+import { pluginMediaFetch } from "./http";
+import type { TaskPriority } from "./tasks/task-types";
 import { getPluginBaseUrl } from "./plugins/base-url";
 import type { Plugin } from "./plugins/types";
 import { isTauriRuntime } from "./tauri-runtime";
@@ -8,6 +9,7 @@ import { coverContentType, MAX_NOVEL_COVER_BYTES } from "./work-metadata/schema"
 import { runWorkContentStorageOperation } from "./content-sync/storage-operation";
 
 const NOVEL_COVER_BASENAME = "cover";
+const CONTENT_TYPE_HEADER = "content-type";
 const DEFAULT_COVER_EXTENSION = "img";
 const NOREA_MEDIA_SRC_PREFIX = "http://norea-media.localhost/";
 const PERSISTENT_SOURCE_COVER_CACHE_NAME = "norea-source-covers-v1";
@@ -102,7 +104,7 @@ export interface NovelCoverSaveOptions {
   refresh?: boolean;
   /** A complete source result explicitly has no cover. */
   clearMissing?: boolean;
-  priority?: PluginFetchPriority;
+  priority?: TaskPriority;
   signal?: AbortSignal;
 }
 
@@ -412,7 +414,7 @@ export async function resolveNovelCoverDisplaySource(
     );
   }
   const contentType = normalizeContentType(
-    response.headers.get("content-type"),
+    response.headers.get(CONTENT_TYPE_HEADER),
   );
   if (contentType && isCoverDocumentContentType(contentType)) {
     throw new Error(
@@ -482,7 +484,7 @@ export async function saveNovelCoverFromSource(
 }
 
 interface NovelCoverFetchOptions {
-  priority?: PluginFetchPriority;
+  priority?: TaskPriority;
   signal?: AbortSignal;
 }
 
@@ -635,7 +637,7 @@ async function fetchNovelCoverForStorage(
   }
 
   const contentType = normalizeContentType(
-    response.headers.get("content-type"),
+    response.headers.get(CONTENT_TYPE_HEADER),
   );
   if (contentType && isCoverDocumentContentType(contentType)) {
     throw new Error(
@@ -817,7 +819,7 @@ async function readPersistentSourceCover(
     const matched = await cache.match(cacheUrl);
     if (!matched) return null;
     const contentType = normalizeContentType(
-      matched.headers.get("content-type"),
+      matched.headers.get(CONTENT_TYPE_HEADER),
     );
     if (contentType && isCoverDocumentContentType(contentType)) {
       await cache.delete(cacheUrl).catch(() => undefined);
@@ -850,7 +852,7 @@ async function writePersistentSourceCover(
   const cacheUrl = persistentSourceCoverCacheUrl(pluginId, sourceUrl);
   try {
     const response = new Response(body, {
-      headers: contentType ? { "content-type": contentType } : undefined,
+      headers: contentType ? { [CONTENT_TYPE_HEADER]: contentType } : undefined,
       status: 200,
     });
     await cache.put(cacheUrl, response);

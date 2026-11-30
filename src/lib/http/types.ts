@@ -1,11 +1,5 @@
 import { type ScraperExecutorId } from "../tasks/scraper-queue";
-
-export type PluginFetchPriority =
-  | "interactive"
-  | "user"
-  | "normal"
-  | "deferred"
-  | "background";
+import { type TaskPriority } from "../tasks/task-types";
 
 export interface HttpInit {
   method?: string;
@@ -30,7 +24,7 @@ export interface PluginFetchContext {
   scraperExecutor?: ScraperExecutorId;
   /** Internal absolute deadline shared across media retries; never sent to a source. */
   vpnReadyDeadline?: number;
-  priority?: PluginFetchPriority;
+  priority?: TaskPriority;
 }
 
 export type PluginHttpInit = HttpInit & PluginFetchContext;

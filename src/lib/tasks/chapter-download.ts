@@ -119,6 +119,8 @@ import {
   setDownloadRecoveryReconciler,
 } from "./chapter-download-batch-interceptor";
 
+const HTTP_URL_PATTERN = /^https?:\/\//i;
+
 export interface ChapterDownloadJob {
   id: number;
   vpnBatchId?: string;
@@ -2062,7 +2064,7 @@ export function enqueueChapterMediaRepair(
       }
       const chapterUrl = plugin ? absolutePluginUrl(plugin, sourceJob.chapterPath) : null;
       const baseUrl = plugin
-        ? chapterUrl && /^https?:\/\//i.test(chapterUrl) ? chapterUrl : getPluginBaseUrl(plugin)
+        ? chapterUrl && HTTP_URL_PATTERN.test(chapterUrl) ? chapterUrl : getPluginBaseUrl(plugin)
         : undefined;
       const repairHtml = restoreProtectedRemoteChapterMediaSources(content, baseUrl);
       const pending = await withChapterDownloadWrite(chapter.id, signal, () => markChapterMediaRepairPending(chapter.id));
@@ -2084,7 +2086,7 @@ export function enqueueChapterMediaRepair(
           if (serverAvailable) setChapterDownloadPhase?.("server-download");
           const serverAsset = await fetchServerMedia(file, mediaSignal);
           if (serverAsset) return serverAsset;
-          if (!plugin || !/^https?:\/\//i.test(file.sourceUrl)) {
+          if (!plugin || !HTTP_URL_PATTERN.test(file.sourceUrl)) {
             throw new Error(`No source is available to repair media asset: ${file.fileName}`);
           }
           if (!sourceAccessStarted) {

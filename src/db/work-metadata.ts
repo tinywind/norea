@@ -10,6 +10,8 @@ import {
   listStoredNovelMetadata,
   parseNovelMetadata,
   type NovelMetadataV1,
+  type StoredNovelMetadata,
+  type StoredNovelNumberReconciliation,
 } from "../lib/work-metadata";
 import { runWorkContentStorageOperation } from "../lib/content-sync/storage-operation";
 import {
@@ -226,6 +228,49 @@ export async function readWorkMetadataSyncFile(
       novelPath: identity.novelPath,
       readMode: "queued",
     },
+  );
+}
+
+export interface WorkMetadataInspectInstallResult {
+  directory: string;
+  existing: StoredNovelMetadata | null;
+}
+
+export interface WorkMetadataInstallStoredInput {
+  metadata: NovelMetadataV1;
+  coverBytes: number[] | null;
+  authoritative: boolean;
+  preserveLocalCover: boolean;
+  reconciliation: StoredNovelNumberReconciliation | null;
+}
+
+export interface WorkMetadataInstallStoredResult {
+  novelId: number;
+  directory: string;
+  metadata: NovelMetadataV1;
+  syncFile: WorkMetadataSyncFile;
+  coverBytes: number[] | null;
+}
+
+export async function inspectWorkMetadataInstall(
+  identity: NovelMetadataV1["identity"],
+  serverUrl: string | null = null,
+): Promise<WorkMetadataInspectInstallResult> {
+  return invokeDbQuery<WorkMetadataInspectInstallResult>(
+    "db_work_metadata_inspect_install",
+    {
+      identity,
+      serverUrl,
+    },
+  );
+}
+
+export async function installStoredWorkMetadata(
+  input: WorkMetadataInstallStoredInput,
+): Promise<WorkMetadataInstallStoredResult | null> {
+  return invokeDbMutation<WorkMetadataInstallStoredResult | null>(
+    "db_work_metadata_install_stored",
+    { input },
   );
 }
 

@@ -10,7 +10,12 @@ import {
 import { type NovelDetailRecord } from "../../db/queries/novel";
 import { useTranslation } from "../../i18n";
 import { prepareContentDeletion, runContentDeletion } from "../../lib/content-deletion";
-import { invalidateChapterReadStateQueries } from "../../lib/reader-query-invalidation";
+import {
+  chapterQueryKey,
+  downloadCacheQueryKey,
+  invalidateChapterReadStateQueries,
+  novelLibraryQueryKey,
+} from "../../lib/reader-query-invalidation";
 import { showErrorToast } from "../../lib/runtime/error-toast";
 import {
   enqueueChapterMediaRepair,
@@ -40,9 +45,9 @@ export function useNovelChapterActions(
   const offerToStopDownloadGoals = useStopDownloadGoalsOffer();
   const invalidateDeletedChapters = () => {
     void queryClient.invalidateQueries({ queryKey: chaptersKey(id) });
-    void queryClient.invalidateQueries({ queryKey: ["chapter"] });
-    void queryClient.invalidateQueries({ queryKey: ["download-cache"] });
-    void queryClient.invalidateQueries({ queryKey: ["novel", "library"] });
+    void queryClient.invalidateQueries({ queryKey: chapterQueryKey });
+    void queryClient.invalidateQueries({ queryKey: downloadCacheQueryKey });
+    void queryClient.invalidateQueries({ queryKey: novelLibraryQueryKey });
   };
   const showDeleteError = (error: Error) => {
     showErrorToast(
@@ -147,9 +152,9 @@ export function useNovelChapterActions(
       void queryClient.invalidateQueries({
         queryKey: chaptersKey(id),
       });
-      void queryClient.invalidateQueries({ queryKey: ["chapter"] });
-      void queryClient.invalidateQueries({ queryKey: ["download-cache"] });
-      void queryClient.invalidateQueries({ queryKey: ["novel", "library"] });
+      void queryClient.invalidateQueries({ queryKey: chapterQueryKey });
+      void queryClient.invalidateQueries({ queryKey: downloadCacheQueryKey });
+      void queryClient.invalidateQueries({ queryKey: novelLibraryQueryKey });
     },
   });
 

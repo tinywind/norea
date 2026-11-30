@@ -27,9 +27,10 @@ export type ServerCompleteChapterResult =
   | { ok: false; reason: "server-missing" | "not-complete" };
 
 const FOLDER_CHAPTER_PATH = /^norea-folder:(\d+(?:\.\d+)?)$/;
+const DECIMAL_CHAPTER_NUMBER_PATTERN = /^\d+(?:\.\d+)?$/;
 
 function numericChapterValue(value: string | null | undefined): string | undefined {
-  return value != null && /^\d+(?:\.\d+)?$/.test(value) ? value : undefined;
+  return value != null && DECIMAL_CHAPTER_NUMBER_PATTERN.test(value) ? value : undefined;
 }
 
 export function cleanupServerUrl(candidate: ChapterCleanupCandidate, fallback: string): string {
@@ -117,8 +118,7 @@ export async function fetchCleanupServerInventory(candidate: ChapterCleanupCandi
   return withContentServerLookup(async deadline => {
     const token = await registerContentDevice(serverUrl, settings.deviceName, deadline);
     const { novel, chapter } = candidate.identity;
-    const number = chapter.chapterNumber ?? String(chapter.position ?? "");
-    const chapterNumber = /^\d+(?:\.\d+)?$/.test(number) ? number : undefined;
+    const chapterNumber = numericChapterValue(chapter.chapterNumber ?? String(chapter.position ?? ""));
     const query = new URLSearchParams({ pluginId: novel.pluginId, novelPath: candidate.novelPath, chapterPath: candidate.chapterPath, ...(presenceOnly ? { includeUnavailable: "true" } : {}), ...(chapterNumber ? { chapterNumber } : {}) });
     const entry = await contentServerRequest<CatalogEntry>(serverUrl, `/catalog/chapter?${query}`, token, "GET", undefined, deadline);
     const identity = entry?.manifest?.identity;

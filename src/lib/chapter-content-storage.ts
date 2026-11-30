@@ -1,5 +1,4 @@
-import type { DatabaseReadMode } from "../db/client";
-import { invokeDbQuery } from "../db/ipc";
+import { invokeDbQuery, type DbReadMode } from "../db/ipc";
 import {
   adoptStoredChapterContentMetadata,
   markStoredChapterContentMissing,
@@ -119,7 +118,7 @@ function storageMetadata(
 
 async function getChapterStorageRow(
   chapterId: number,
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<ChapterStorageRow | null> {
   return invokeDbQuery<ChapterStorageRow | null>("db_chapter_get_storage_row", {
     chapterId,
@@ -191,7 +190,7 @@ async function inspectStoredChapterArtifactsForRow(
 
 async function reconcileStoredChapterStorageRow(
   row: ChapterStorageRow,
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<ReconciledStoredChapterContent> {
   const artifacts = await inspectStoredChapterArtifactsForRow(row);
   let content: string | null = null;
@@ -251,7 +250,7 @@ async function reconcileStoredChapterStorageRow(
 
 async function reconcileStoredChapterContentState(
   chapterId: number,
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<ReconciledStoredChapterContent> {
   if (!isTauriRuntime()) {
     return {
@@ -287,7 +286,7 @@ export async function reconcileStoredChapterContent(
 
 export async function readStoredChapterContentMirror(
   chapterId: number,
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<string | null> {
   return (await reconcileAndReadStoredChapterContent(chapterId, readMode))
     .content;
@@ -295,7 +294,7 @@ export async function readStoredChapterContentMirror(
 
 export async function reconcileAndReadStoredChapterContent(
   chapterId: number,
-  readMode: DatabaseReadMode = "queued",
+  readMode: DbReadMode = "queued",
 ): Promise<ReconciledStoredChapterContent> {
   const reconciled = await reconcileStoredChapterContentState(
     chapterId,

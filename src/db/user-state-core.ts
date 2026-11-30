@@ -59,7 +59,7 @@ export async function waitForUserStateDeferredApply(): Promise<void> {
   await deferredTask;
 }
 
-export const namespaceFor = (binding: UserStateBinding): string =>
+export const buildUserStateNamespace = (binding: UserStateBinding): string =>
   canonicalUserStateJson([binding.serverUrl, binding.workspaceId, binding.epoch]);
 
 export function subscribeUserStateChanges(

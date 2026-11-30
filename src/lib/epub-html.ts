@@ -273,12 +273,15 @@ const EPUB_SVG_ATTRIBUTES = new Set([
   "y2",
 ]);
 
-function bytesToArray(bytes: Uint8Array): number[] {
-  return Array.from(bytes);
-}
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: false });
+const URI_SCHEME_PATTERN = /^[a-z][a-z\d+\-.]*:/i;
+const DATA_URI_PATTERN = /^data:/i;
+const URL_QUERY_OR_HASH_PATTERN = /[?#]/;
+const WHITESPACE_GLOBAL_PATTERN = /\s+/g;
+const WHITESPACE_SPLIT_PATTERN = /\s+/;
 
 function utf8Decode(bytes: Uint8Array): string {
-  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  return UTF8_DECODER.decode(bytes);
 }
 
 function normalizeZipPath(path: string): string {
@@ -309,13 +312,13 @@ function directoryName(path: string): string {
 }
 
 function extensionName(path: string): string {
-  const cleanPath = path.split(/[?#]/, 1)[0] ?? "";
+  const cleanPath = path.split(URL_QUERY_OR_HASH_PATTERN, 1)[0] ?? "";
   const dotIndex = cleanPath.lastIndexOf(".");
   return dotIndex < 0 ? "" : cleanPath.slice(dotIndex).toLowerCase();
 }
 
 function baseName(path: string): string {
-  const cleanPath = path.split(/[?#]/, 1)[0] ?? path;
+  const cleanPath = path.split(URL_QUERY_OR_HASH_PATTERN, 1)[0] ?? path;
   const slashIndex = cleanPath.lastIndexOf("/");
   return slashIndex < 0 ? cleanPath : cleanPath.slice(slashIndex + 1);
 }
@@ -328,7 +331,7 @@ function safeFileName(value: string): string {
 }
 
 function joinZipPath(basePath: string, href: string): string {
-  if (/^[a-z][a-z\d+\-.]*:/i.test(href)) return "";
+  if (URI_SCHEME_PATTERN.test(href)) return "";
   const baseParts =
     basePath && !href.startsWith("/") ? basePath.split("/") : [];
   const hrefParts = href.split("#")[0]?.split("?")[0] ?? "";
@@ -435,19 +438,19 @@ function packageMetadataFromOpf(
     $("metadata title, dc\\:title")
       .first()
       .text()
-      .replace(/\s+/g, " ")
+      .replace(WHITESPACE_GLOBAL_PATTERN, " ")
       .trim() || fallbackTitle;
   const author =
     $("metadata creator, dc\\:creator")
       .first()
       .text()
-      .replace(/\s+/g, " ")
+      .replace(WHITESPACE_GLOBAL_PATTERN, " ")
       .trim() || undefined;
   const language =
     $("metadata language, dc\\:language")
       .first()
       .text()
-      .replace(/\s+/g, " ")
+      .replace(WHITESPACE_GLOBAL_PATTERN, " ")
       .trim() || undefined;
   const direction = $("spine")
     .first()
@@ -467,7 +470,7 @@ function chapterNameFromHtml(html: string, fallback: string): string {
     $("title, h1, h2, h3")
       .first()
       .text()
-      .replace(/\s+/g, " ")
+      .replace(WHITESPACE_GLOBAL_PATTERN, " ")
       .trim() || fallback;
   return title;
 }
@@ -592,7 +595,7 @@ function normalizeSrcset(
     .map((candidate) => candidate.trim())
     .filter(Boolean)
     .map((candidate) => {
-      const [source = "", ...descriptor] = candidate.split(/\s+/);
+      const [source = "", ...descriptor] = candidate.split(WHITESPACE_SPLIT_PATTERN);
       return { descriptor: descriptor.join(" "), source };
     })
     .filter((candidate) => candidate.source !== "");
@@ -735,8 +738,8 @@ async function sanitizeCss(
       }
       if (node.type === "Url") {
         const value = node.value.trim();
-        if (!value || value.startsWith("#") || /^data:/i.test(value)) return;
-        if (/^[a-z][a-z\d+\-.]*:/i.test(value)) {
+        if (!value || value.startsWith("#") || DATA_URI_PATTERN.test(value)) return;
+        if (URI_SCHEME_PATTERN.test(value)) {
           node.value = "";
           return;
         }
@@ -829,8 +832,8 @@ async function sanitizeStyleAttribute(
       }
       if (node.type !== "Url") return;
       const value = node.value.trim();
-      if (!value || value.startsWith("#") || /^data:/i.test(value)) return;
-      if (/^[a-z][a-z\d+\-.]*:/i.test(value)) {
+      if (!value || value.startsWith("#") || DATA_URI_PATTERN.test(value)) return;
+      if (URI_SCHEME_PATTERN.test(value)) {
         node.value = "";
         return;
       }
@@ -855,7 +858,7 @@ async function rewriteResourceAttribute(
   if (
     !rawValue ||
     rawValue.startsWith("#") ||
-    /^[a-z][a-z\d+\-.]*:/i.test(rawValue)
+    URI_SCHEME_PATTERN.test(rawValue)
   ) {
     return;
   }
@@ -878,7 +881,7 @@ async function rewriteSrcsetAttribute(
   if (!rawSrcset) return;
   const candidates = await Promise.all(
     normalizeSrcset(rawSrcset).map(async (candidate) => {
-      if (/^[a-z][a-z\d+\-.]*:/i.test(candidate.source)) return null;
+      if (URI_SCHEME_PATTERN.test(candidate.source)) return null;
       const path = joinZipPath(directoryName(basePath), candidate.source);
       const placeholder = path ? await registerResource(context, path) : null;
       return placeholder ? { ...candidate, source: placeholder } : null;
@@ -905,7 +908,7 @@ async function linkedCssFromDocument(
   const links = $("link[href]").toArray();
   for (const element of links) {
     const rel = $(element).attr("rel")?.toLowerCase() ?? "";
-    if (!rel.split(/\s+/).includes("stylesheet")) continue;
+    if (!rel.split(WHITESPACE_SPLIT_PATTERN).includes("stylesheet")) continue;
     const href = $(element).attr("href")?.trim();
     if (!href) continue;
     const path = joinZipPath(directoryName(sectionPath), href);
@@ -989,7 +992,7 @@ async function convertSection(
     if (sanitized) {
       const className = `norea-epub-inline-style-${inlineStyleRules.length + 1}`;
       const classes = ($(element).attr("class") ?? "")
-        .split(/\s+/)
+        .split(WHITESPACE_SPLIT_PATTERN)
         .filter(Boolean);
       classes.push(className);
       $(element).attr("class", classes.join(" "));
@@ -1092,7 +1095,7 @@ export async function convertEpubToHtml(
   bytes: Uint8Array,
   options: { fallbackTitle: string },
 ): Promise<EpubHtmlConversion> {
-  const zipBytes = bytesToArray(bytes);
+  const zipBytes = Array.from(bytes);
   const entries = entryMapByName(await listZipEntries(zipBytes));
   if (!entries.has("META-INF/container.xml")) {
     throw new Error("EPUB archive is missing META-INF/container.xml.");

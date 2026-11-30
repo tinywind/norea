@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { REQUEST_CANCELLED_ERROR, requestAbortedError } from "../abort";
 import { cancelAndroidScraperExecutor } from "../android-scraper";
 import { type ScraperExecutorId } from "../tasks/scraper-queue";
+import { type TaskPriority } from "../tasks/task-types";
 import { isAndroidRuntime } from "../tauri-runtime";
 import {
   beginDesktopFetchCancellation,
@@ -12,10 +13,9 @@ import { getConfiguredSourceRequestTimeoutMs } from "./request-timeout";
 import {
   type FetchInitWire,
   type FetchResultWire,
-  type PluginFetchPriority,
 } from "./types";
 
-function headerUserAgent(
+export function scraperUserAgent(
   headers: Record<string, string> | undefined,
 ): string | null {
   if (!headers) return null;
@@ -26,12 +26,6 @@ function headerUserAgent(
     }
   }
   return null;
-}
-
-export function scraperUserAgent(
-  headers: Record<string, string> | undefined,
-): string | null {
-  return headerUserAgent(headers);
 }
 
 export function requestTimeoutMs(timeoutMs: number | undefined): number {
@@ -101,7 +95,7 @@ interface DesktopWebviewFetchRequest {
   readonly timeoutMs: number;
   readonly signal: AbortSignal | undefined;
   readonly ownerSignal?: AbortSignal;
-  readonly priority?: PluginFetchPriority;
+  readonly priority?: TaskPriority;
 }
 
 export async function desktopWebviewFetch({
