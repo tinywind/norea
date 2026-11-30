@@ -17,7 +17,8 @@ const scheduler = vi.hoisted(() => ({
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke }));
 vi.mock("../../db/queries/chapter", () => ({ getChapterById: vi.fn() }));
-vi.mock("../../db/queries/download-cache", () => ({
+vi.mock("../../db/queries/download-cache", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../db/queries/download-cache")>()),
   listNonLocalDownloadCacheDeleteChapters: queries.listNonLocalDownloadCacheDeleteChapters,
   listNonLocalOrdinaryQueuedDownloadChapterIds: queries.listNonLocalOrdinaryQueuedDownloadChapterIds,
 }));
@@ -34,6 +35,7 @@ vi.mock("./scheduler", () => ({ taskScheduler: scheduler }));
 
 import {
   deleteDownloadCache,
+  startDownloadCacheDeleteWorkExecutor,
   type DownloadCacheDeleteResult,
   type DownloadCacheDeleteWork,
 } from "./download-cache-delete";
@@ -62,6 +64,8 @@ const deleted: DownloadCacheDeleteResult = {
   workId: "work-1", total: 1, deleted: 1, failed: 0, cancelled: false,
 };
 
+const envelope = <T>(value: T) => ({ value, effects: {} });
+
 beforeEach(() => {
   vi.clearAllMocks();
   clearAuthoritativeStorageDirs();
@@ -76,10 +80,11 @@ beforeEach(() => {
   scheduler.getSnapshot.mockReturnValue({ records: [] });
   scheduler.waitForSourceTaskSettlement.mockResolvedValue(undefined);
   native.invoke.mockImplementation(async (command: string) => {
-    if (command === "chapter_download_queue_remove") return;
-    if (command === "download_cache_delete_work_enqueue") return createWork("work-1");
-    if (command === "download_cache_delete_work_cancel") return;
-    if (command === "download_cache_delete_work_run") return deleted;
+    if (command === "chapter_download_queue_remove") return envelope(null);
+    if (command === "download_cache_delete_work_enqueue") return envelope(createWork("work-1"));
+    if (command === "download_cache_delete_work_cancel") return envelope(null);
+    if (command === "download_cache_delete_work_run") return envelope(deleted);
+    if (command === "download_cache_delete_work_list_resumable") return [];
     throw new Error(`Unexpected invoke command: ${command}`);
   });
 });
@@ -89,7 +94,7 @@ describe("deleteDownloadCache", () => {
     const finished = deferred<DownloadCacheDeleteResult>();
     const invoke = native.invoke.getMockImplementation()!;
     native.invoke.mockImplementation(async (...args: unknown[]) => {
-      if (args[0] === "download_cache_delete_work_run") return finished.promise;
+      if (args[0] === "download_cache_delete_work_run") return envelope(await finished.promise);
       return invoke(...args);
     });
     const options = { existingWork: createWork("work-1"), scope: "chapter" as const, title: "Delete chapter" };
@@ -148,7 +153,7 @@ describe("deleteDownloadCache", () => {
     })));
     const invokeDefault = native.invoke.getMockImplementation()!;
     native.invoke.mockImplementation(async (command: string, args?: unknown) => command === "download_cache_delete_work_enqueue"
-      ? { ...createWork("work-1"), scope: "novel", targetIds: [3], total: 3 }
+      ? envelope({ ...createWork("work-1"), scope: "novel", targetIds: [3], total: 3 })
       : invokeDefault(command, args));
 
     await expect(deleteDownloadCache({
@@ -177,8 +182,8 @@ describe("deleteDownloadCache", () => {
   it("preserves native deletion failures", async () => {
     const failure = new Error("Native deletion failed");
     native.invoke.mockImplementation(async (command: string) => {
-      if (command === "chapter_download_queue_remove") return;
-      if (command === "download_cache_delete_work_enqueue") return createWork("work-1");
+      if (command === "chapter_download_queue_remove") return envelope(null);
+      if (command === "download_cache_delete_work_enqueue") return envelope(createWork("work-1"));
       if (command === "download_cache_delete_work_run") throw failure;
       throw new Error(`Unexpected invoke command: ${command}`);
     });
@@ -198,8 +203,11 @@ describe("deleteDownloadCache", () => {
 
   it("does not create deletion work after cancellation during target queue removal", async () => {
     const removed = deferred<void>();
-    native.invoke.mockImplementation((command: string) => {
-      if (command === "chapter_download_queue_remove") return removed.promise;
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "chapter_download_queue_remove") {
+        await removed.promise;
+        return envelope(null);
+      }
       throw new Error(`Unexpected invoke command: ${command}`);
     });
     const controller = new AbortController();
@@ -217,9 +225,9 @@ describe("deleteDownloadCache", () => {
   it("cancels native work created after the deletion was aborted", async () => {
     const created = deferred<DownloadCacheDeleteWork>();
     native.invoke.mockImplementation(async (command: string) => {
-      if (command === "chapter_download_queue_remove") return;
-      if (command === "download_cache_delete_work_enqueue") return created.promise;
-      if (command === "download_cache_delete_work_cancel") return;
+      if (command === "chapter_download_queue_remove") return envelope(null);
+      if (command === "download_cache_delete_work_enqueue") return envelope(await created.promise);
+      if (command === "download_cache_delete_work_cancel") return envelope(null);
       throw new Error(`Unexpected invoke command: ${command}`);
     });
     const controller = new AbortController();
@@ -240,12 +248,15 @@ describe("deleteDownloadCache", () => {
     const started = deferred<void>();
     const cancelled = deferred<void>();
     native.invoke.mockImplementation(async (command: string) => {
-      if (command === "chapter_download_queue_remove") return;
-      if (command === "download_cache_delete_work_enqueue") return createWork("work-1");
-      if (command === "download_cache_delete_work_cancel") return cancelled.promise;
+      if (command === "chapter_download_queue_remove") return envelope(null);
+      if (command === "download_cache_delete_work_enqueue") return envelope(createWork("work-1"));
+      if (command === "download_cache_delete_work_cancel") {
+        await cancelled.promise;
+        return envelope(null);
+      }
       if (command === "download_cache_delete_work_run") {
         started.resolve();
-        return run.promise;
+        return envelope(await run.promise);
       }
       throw new Error(`Unexpected invoke command: ${command}`);
     });
@@ -264,5 +275,22 @@ describe("deleteDownloadCache", () => {
     cancelled.resolve();
     await rejected;
     expect(native.invoke).toHaveBeenCalledWith("download_cache_delete_work_cancel", { workId: "work-1" });
+  });
+
+  it("resumes pending native work through the download-cache query wrapper", async () => {
+    const invokeDefault = native.invoke.getMockImplementation()!;
+    native.invoke.mockImplementation(async (command: string, args?: unknown) =>
+      command === "download_cache_delete_work_list_resumable"
+        ? [createWork("work-1")]
+        : invokeDefault(command, args),
+    );
+
+    await startDownloadCacheDeleteWorkExecutor("Delete downloaded content");
+
+    expect(native.invoke).toHaveBeenCalledWith("download_cache_delete_work_list_resumable");
+    expect(native.invoke).toHaveBeenCalledWith("download_cache_delete_work_run", {
+      workId: "work-1",
+      clearFiles: true,
+    });
   });
 });

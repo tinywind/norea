@@ -27,7 +27,8 @@ const schedulerMocks = vi.hoisted(() => ({
 const queueMocks = vi.hoisted(() => ({ list: vi.fn(), adopt: vi.fn() }));
 const failureQueryMocks = vi.hoisted(() => ({ clearScheduledRetries: vi.fn(async () => 0) }));
 vi.mock("../../db/queries/chapter-download-failure", () => ({ clearScheduledChapterDownloadRetries: failureQueryMocks.clearScheduledRetries }));
-vi.mock("../../db/queries/chapter-download-queue", () => ({
+vi.mock("../../db/queries/chapter-download-queue", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../db/queries/chapter-download-queue")>()),
   listOrdinaryChapterDownloadJobs: queueMocks.list,
   adoptOrdinaryChapterDownloadJobs: queueMocks.adopt,
 }));
@@ -67,6 +68,8 @@ vi.mock("../../db/queries/novel", () => ({
 }));
 vi.mock("../../db/work-metadata", () => ({
   refreshStoredNovelChapterDownloads: vi.fn(),
+  forgetNovelMetadataFile: vi.fn(),
+  rememberKnownNovelMetadataFile: vi.fn(),
 }));
 vi.mock("../../store/browse", () => ({
   useBrowseStore: {
@@ -310,7 +313,7 @@ beforeEach(() => {
             backendQueueValues.set((job as { id: number }).id, job);
           }
         }
-        return Promise.resolve(undefined);
+        return Promise.resolve({ value: null, effects: {} });
       }
       if (command === "chapter_download_queue_remove") {
         const chapterIds = Array.isArray(args?.chapterIds)
@@ -321,7 +324,7 @@ beforeEach(() => {
             backendQueueValues.delete(chapterId);
           }
         }
-        return Promise.resolve(undefined);
+        return Promise.resolve({ value: null, effects: {} });
       }
       if (command === "chapter_download_queue_lease") {
         const excludedPlugins = new Set(
@@ -341,8 +344,8 @@ beforeEach(() => {
           if (typeof record.pluginId === "string" && excludedPlugins.has(record.pluginId)) return false;
           return true;
         });
-        if (typeof args?.limit !== "number") return Promise.resolve(values);
-        return Promise.resolve(values.slice(0, args.limit));
+        if (typeof args?.limit !== "number") return Promise.resolve({ value: values, effects: {} });
+        return Promise.resolve({ value: values.slice(0, args.limit), effects: {} });
       }
       return Promise.reject(new Error(`unexpected invoke: ${command}`));
     },

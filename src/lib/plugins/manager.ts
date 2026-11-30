@@ -247,7 +247,16 @@ export class PluginManager {
   private readonly installed = new Map<string, Plugin>();
   private readonly runtimeHandles = new Map<string, PluginRuntimeHandle>();
   private readonly publishers = new Map<string, string | null>();
+  private readonly installedAt = new Map<string, number>();
   private installedLoadPromise: Promise<void> | null = null;
+
+  private compareInstalledIds(leftId: string, rightId: string): number {
+    const installedOrder =
+      (this.installedAt.get(rightId) ?? 0) -
+      (this.installedAt.get(leftId) ?? 0);
+    if (installedOrder !== 0) return installedOrder;
+    return leftId < rightId ? -1 : leftId > rightId ? 1 : 0;
+  }
 
   /**
    * Fetch a repository index URL and return the PluginItem[] list.
@@ -482,6 +491,7 @@ export class PluginManager {
     this.installed.set(plugin.id, plugin);
     this.runtimeHandles.set(plugin.id, handle);
     this.publishers.set(plugin.id, repositoryUrl);
+    this.installedAt.set(plugin.id, Math.floor(Date.now() / 1000));
   }
 
   /**
@@ -505,6 +515,7 @@ export class PluginManager {
     this.installed.clear();
     this.runtimeHandles.clear();
     this.publishers.clear();
+    this.installedAt.clear();
     await this.loadInstalledFromDb();
   }
 
@@ -540,6 +551,7 @@ export class PluginManager {
         this.runtimeHandles.set(row.id, handle);
         this.installed.set(row.id, createLazyPluginProxy(handle));
         this.publishers.set(row.id, row.repositoryUrl);
+        this.installedAt.set(row.id, row.installedAt);
       } catch (error) {
         console.warn(
           `[PluginManager] failed to reload '${row.id}' from DB:`,
@@ -572,11 +584,15 @@ export class PluginManager {
   }
 
   listInstalledPluginMetadata(): InstalledPluginMetadata[] {
-    return [...this.runtimeHandles.values()].map((handle) => ({
-      ...handle.item,
-      sourceHash: handle.sourceHash,
-      loadedExecutors: handle.loadedExecutors(),
-    }));
+    return [...this.runtimeHandles.values()]
+      .sort((left, right) =>
+        this.compareInstalledIds(left.item.id, right.item.id),
+      )
+      .map((handle) => ({
+        ...handle.item,
+        sourceHash: handle.sourceHash,
+        loadedExecutors: handle.loadedExecutors(),
+      }));
   }
 
   getPluginForExecutor(id: string, executor: ScraperExecutorId): Plugin {
@@ -607,12 +623,15 @@ export class PluginManager {
     this.installed.delete(id);
     this.runtimeHandles.delete(id);
     this.publishers.delete(id);
+    this.installedAt.delete(id);
     clearPluginInputValues(id);
     return true;
   }
 
   list(): Plugin[] {
-    return [...this.installed.values()];
+    return [...this.installed.values()].sort((left, right) =>
+      this.compareInstalledIds(left.id, right.id),
+    );
   }
 
   has(id: string): boolean {

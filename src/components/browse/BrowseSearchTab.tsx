@@ -107,7 +107,9 @@ export function retryOnSourceAccessConfirmed(
 }
 
 function sortPluginsByName(plugins: readonly Plugin[]): Plugin[] {
-  return [...plugins].sort((a, b) => a.name.localeCompare(b.name));
+  return [...plugins].sort(
+    (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+  );
 }
 
 /** Pinned sources first, then by result count; or by source name. */
@@ -117,10 +119,20 @@ export function sortSourceResults(
   pinnedPluginIds: readonly string[],
 ): SourceResult[] {
   return [...rows].sort((a, b) => {
-    if (sort === "name") return a.plugin.name.localeCompare(b.plugin.name);
+    if (sort === "name") {
+      return (
+        a.plugin.name.localeCompare(b.plugin.name) ||
+        a.plugin.id.localeCompare(b.plugin.id)
+      );
+    }
     const pinned =
       Number(pinnedPluginIds.includes(b.plugin.id)) - Number(pinnedPluginIds.includes(a.plugin.id));
-    return pinned || b.result.novels.length - a.result.novels.length;
+    return (
+      pinned ||
+      b.result.novels.length - a.result.novels.length ||
+      a.plugin.name.localeCompare(b.plugin.name) ||
+      a.plugin.id.localeCompare(b.plugin.id)
+    );
   });
 }
 

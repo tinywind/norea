@@ -1,18 +1,14 @@
 import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import type { Repository } from "../schema";
 
 function debugRepositoryQuery(message: string, data?: unknown): void {
   console.debug(`[repository-db] ${message}`, data);
 }
 
-export interface PluginRepository {
-  id: number;
-  url: string;
-  name: string | null;
+/** Persisted repository row with Unix-seconds `addedAt` over Rust IPC. */
+export type PluginRepository = Omit<Repository, "addedAt"> & {
   addedAt: number;
-  /** 1 is first. The first enabled repository listing a plugin id wins. */
-  priority: number;
-  enabled: boolean;
-}
+};
 
 /** Every repository, in priority order. */
 export async function listRepositories(): Promise<PluginRepository[]> {

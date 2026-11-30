@@ -21,9 +21,11 @@ vi.mock("../../db/queries/content-sync", () => ({
   listContentSyncChapters: mocks.rows,
   contentIdentity: (...parts: string[]) => JSON.stringify(parts),
 }));
+vi.mock("../../db/queries/chapter-digest", () => ({
+  resolveChapterPayloadDigests: mocks.resolveDigests,
+}));
 vi.mock("../chapter-content/storage-platform", () => ({
   inspectChapterPayloadInventory: mocks.inspect,
-  resolveChapterPayloadDigests: mocks.resolveDigests,
   chapterPayloadStorageDir: mocks.storageDir,
 }));
 vi.mock("./chapter-inventory", () => ({ fetchCleanupServerInventory: mocks.inventory }));

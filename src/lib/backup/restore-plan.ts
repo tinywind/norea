@@ -1,20 +1,24 @@
 import { includedChapterCompositionEntries, parseChapterComposition } from "../chapter-composition";
 import { storedChapterContentType } from "../chapter-content";
 import { invokeDbQuery } from "../../db/ipc";
+import type {
+  WorkMetadataDirectoryCacheRow,
+  WorkMetadataFileCacheRow,
+} from "../../db/schema";
 import { storedNovelMetadataFingerprint } from "../../db/work-metadata";
 import { bytesToBase64 } from "../base64";
 import { chapterStorageDirectoryName } from "../chapter-storage-path";
 import { listStoredNovelChapters, listStoredNovelMetadata, readStoredNovelCover, type StoredNovelChapter } from "../work-metadata";
-import type { BackupChapter, BackupManifest, BackupNovel } from "./format";
+import type { BackupChapter, BackupManifest } from "./format";
 
 interface CachedChapterDirectory {
   pluginId: string; novelPath: string; chapterPath: string; directory: string;
   storedContentType: string | null; contentBytes: number; mediaBytes: number;
 }
-interface RestoredMetadataFile { pluginId: string; path: string; novelId: number; directory: string; fingerprint: string }
-interface RestoredChapterDirectory { chapterId: number; novelId: number; directory: string }
+type RestoredMetadataFile = WorkMetadataFileCacheRow;
+type RestoredChapterDirectory = WorkMetadataDirectoryCacheRow;
 export interface BackupRestorePlan {
-  manifest: BackupManifest & { novels: (BackupNovel & { rating?: number | null })[] };
+  manifest: BackupManifest;
   cache: { files: RestoredMetadataFile[]; chapters: RestoredChapterDirectory[] };
 }
 
@@ -51,7 +55,7 @@ export async function prepareBackupRestore(snapshot: BackupManifest): Promise<Ba
     let novel = byIdentity.get(identityKey(pluginId, novelPath));
     if (!novel) {
       novel = { id: nextNovelId++, pluginId, sourceNovelId: metadata.identity.novelId, path: novelPath, name: metadata.novel.name, cover: null,
-        summary: null, author: null, artist: null, status: null, genres: null, inLibrary: false, isLocal: metadata.novel.isLocal,
+        summary: null, author: null, artist: null, status: null, genres: null, rating: null, inLibrary: false, isLocal: metadata.novel.isLocal,
         createdAt: now, updatedAt: now, libraryAddedAt: null, lastReadAt: null };
       plan.manifest.novels.push(novel);
       byIdentity.set(identityKey(pluginId, novelPath), novel);

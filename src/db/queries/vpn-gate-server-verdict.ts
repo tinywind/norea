@@ -1,4 +1,5 @@
 import { invokeDbQuery } from "../ipc";
+import type { VpnGateServerVerdictRow } from "../schema";
 import {
   captureSavedPluginVpnProfile,
   revokeSavedPluginVpnProfile,
@@ -6,14 +7,15 @@ import {
   type VpnGateServerVerdictMutation,
 } from "../../lib/plugin-vpn-profiles";
 
-export type VpnGateServerVerdictValue = "works" | "fails";
+export type VpnGateServerVerdictValue = VpnGateServerVerdictRow["verdict"];
 
-export interface VpnGateServerVerdict {
-  /** The server's remote host: a VPN Gate IPv4 address or an imported profile's host. */
-  ip: string;
-  verdict: VpnGateServerVerdictValue;
+/** Persisted VPN server verdict with Unix-seconds `updatedAt` over Rust IPC. */
+export type VpnGateServerVerdict = Omit<
+  VpnGateServerVerdictRow,
+  "updatedAt"
+> & {
   updatedAt: number;
-}
+};
 
 export async function listVpnGateServerVerdicts(): Promise<
   VpnGateServerVerdict[]

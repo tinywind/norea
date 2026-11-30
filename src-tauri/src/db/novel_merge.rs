@@ -60,7 +60,7 @@ fn now_unix_millis() -> i64 {
 }
 
 fn is_known_chapter_content_type(value: &str) -> bool {
-    matches!(value, "html" | "pdf")
+    matches!(value, "html" | "pdf" | "epub")
 }
 
 fn is_valid_hex_sha256(value: &str) -> bool {
@@ -3210,5 +3210,96 @@ mod tests {
         verify_source_chapter_renumber_recovery_in_conn(&mut conn, &created)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn apply_novel_merge_accepts_epub_stored_content_type_and_rejects_unknown() {
+        let test_db = open_test_db().await;
+        with_write_tx(test_db.db.writer(), TxOptions::default(), |conn, _ctx| {
+            Box::pin(async move {
+                sqlx::query(
+                    "INSERT INTO novel (id, plugin_id, source_novel_id, path, name, in_library) \
+                     VALUES \
+                       (1, 'source-a', 'a-1', '/a', 'Source A', 1), \
+                       (2, 'source-b', 'b-1', '/b', 'Target B', 1)",
+                )
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO chapter (id, novel_id, path, name, chapter_number, position, is_downloaded, content_type, stored_content_type, content_bytes) \
+                     VALUES \
+                       (11, 1, '/a/1', 'Ch 1', '1', 1, 1, 'epub', 'epub', 256), \
+                       (21, 2, '/b/1', 'Ch 1', '1', 1, 0, 'epub', NULL, 0)",
+                )
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+
+        let make_input = |content_type: &str| ApplyNovelMergeInputDto {
+            source_novel_id: 1,
+            target_novel_id: 2,
+            decisions: vec![NovelMergeChapterDecisionDto::Map {
+                source_chapter_id: 11,
+                target_chapter_path: "/b/1".to_string(),
+            }],
+            prepared_downloads: vec![PreparedNovelMergeDownloadDto {
+                source_chapter_id: 11,
+                content_type: content_type.to_string(),
+                content_bytes: 256,
+                media_bytes: 0,
+                transferred_from_source: true,
+                media_complete: Some(true),
+                target_inventory: None,
+                target_inventory_body_only: None,
+            }],
+            composition: None,
+            prepared_composition_copies: Vec::new(),
+            reading_state_source_path_by_target_path: HashMap::new(),
+            skip_source_content_chapter_ids: Vec::new(),
+            content_sync_server_url: None,
+            content_sync_source_snapshot: None,
+            content_sync_target_metadata: None,
+            incoming_migration_commit: None,
+            storage_transfer_token: None,
+        };
+
+        let rejected = with_write_tx(test_db.db.writer(), TxOptions::default(), {
+            let input = make_input("docx");
+            move |conn, ctx| {
+                Box::pin(async move {
+                    apply_novel_merge_in_tx(&MetadataRoot::None, conn, ctx, &input).await
+                })
+            }
+        })
+        .await;
+        assert!(rejected
+            .unwrap_err()
+            .contains("Prepared download content type is unsupported"));
+
+        let merged = with_write_tx(test_db.db.writer(), TxOptions::default(), {
+            let input = make_input("epub");
+            move |conn, ctx| {
+                Box::pin(async move {
+                    apply_novel_merge_in_tx(&MetadataRoot::None, conn, ctx, &input).await
+                })
+            }
+        })
+        .await
+        .expect("epub merge should succeed")
+        .value;
+        assert_eq!(merged.transferred_downloads, 1);
+
+        let stored_type: Option<String> =
+            sqlx::query_scalar("SELECT stored_content_type FROM chapter WHERE id = 21")
+                .fetch_one(test_db.db.writer())
+                .await
+                .unwrap();
+        assert_eq!(stored_type.as_deref(), Some("epub"));
     }
 }

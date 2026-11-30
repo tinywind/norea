@@ -5,7 +5,8 @@ const native = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke }));
 vi.mock("../../db/queries/chapter", () => ({ getChapterById: vi.fn() }));
 vi.mock("../../db/queries/novel", () => ({ getNovelById: vi.fn() }));
-vi.mock("../../db/queries/download-cache", () => ({
+vi.mock("../../db/queries/download-cache", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../db/queries/download-cache")>()),
   listNonLocalDownloadCacheDeleteChapters: vi.fn(async () => [{
     id: 7,
     contentBytes: 128,
@@ -39,21 +40,27 @@ function deferred() {
 beforeEach(() => {
   vi.clearAllMocks();
   native.invoke.mockImplementation(async (command: string) => {
-    if (command === "chapter_download_queue_remove") return;
+    if (command === "chapter_download_queue_remove") return { value: null, effects: {} };
     if (command === "download_cache_delete_work_enqueue") {
       return {
-        id: "delete-7",
-        scope: "chapter",
-        targetIds: [7],
-        status: "queued",
-        total: 1,
-        completed: 0,
-        failed: 0,
-        cancelRequested: false,
+        value: {
+          id: "delete-7",
+          scope: "chapter",
+          targetIds: [7],
+          status: "queued",
+          total: 1,
+          completed: 0,
+          failed: 0,
+          cancelRequested: false,
+        },
+        effects: {},
       };
     }
     if (command === "download_cache_delete_work_run") {
-      return { workId: "delete-7", total: 1, deleted: 1, failed: 0, cancelled: false };
+      return {
+        value: { workId: "delete-7", total: 1, deleted: 1, failed: 0, cancelled: false },
+        effects: {},
+      };
     }
     throw new Error(`Unexpected command: ${command}`);
   });

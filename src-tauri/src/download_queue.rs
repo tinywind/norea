@@ -5,20 +5,7 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use tauri::State;
 
 use crate::database::AppDatabase;
-
-const CREATE_DOWNLOAD_QUEUE_TABLE_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS chapter_download_queue (
-  chapter_id integer PRIMARY KEY NOT NULL,
-  job_json text NOT NULL,
-  created_at_ms integer NOT NULL,
-  updated_at_ms integer NOT NULL,
-  leased_at_ms integer,
-  attempt_count integer DEFAULT 0 NOT NULL
-)"#;
-
-const CREATE_DOWNLOAD_QUEUE_CREATED_INDEX_SQL: &str = r#"
-CREATE INDEX IF NOT EXISTS chapter_download_queue_created_idx
-ON chapter_download_queue (created_at_ms, chapter_id)"#;
+use crate::db::{DbMutationEffects, DbMutationEnvelope};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,19 +49,7 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-async fn ensure_queue_schema(pool: &SqlitePool) -> Result<(), String> {
-    sqlx::query(CREATE_DOWNLOAD_QUEUE_TABLE_SQL)
-        .execute(pool)
-        .await
-        .map_err(|err| format!("download queue: create table: {err}"))?;
-    sqlx::query(CREATE_DOWNLOAD_QUEUE_CREATED_INDEX_SQL)
-        .execute(pool)
-        .await
-        .map_err(|err| format!("download queue: create created index: {err}"))?;
-    Ok(())
-}
-
-async fn insert_queue_job(
+async fn upsert_queue_job(
     executor: impl sqlx::Executor<'_, Database = Sqlite>,
     job: &ChapterDownloadQueueJob,
     created_at_ms: u64,
@@ -117,31 +92,37 @@ async fn insert_queue_job(
             Err(sqlx::Error::Protocol("ordinary enqueue cannot overwrite VPN download ownership".into()))
         }
     })
-    .map_err(|err| format!("download queue: insert job: {err}"))
+    .map_err(|err| format!("download queue: upsert job: {err}"))
 }
 
 #[tauri::command]
 pub async fn chapter_download_queue_enqueue(
     db: State<'_, AppDatabase>,
     jobs: Vec<ChapterDownloadQueueJob>,
-) -> Result<(), String> {
-    if jobs.is_empty() {
-        return Ok(());
+) -> Result<DbMutationEnvelope<()>, String> {
+    if !jobs.is_empty() {
+        enqueue_queue_jobs(db.writer(), &jobs, now_ms()).await?;
     }
 
-    enqueue_queue_jobs(db.writer(), &jobs, now_ms()).await
+    Ok(DbMutationEnvelope {
+        value: (),
+        effects: DbMutationEffects::default(),
+    })
 }
 
 #[tauri::command]
 pub async fn chapter_download_queue_remove(
     db: State<'_, AppDatabase>,
     chapter_ids: Vec<i64>,
-) -> Result<(), String> {
-    if chapter_ids.is_empty() {
-        return Ok(());
+) -> Result<DbMutationEnvelope<()>, String> {
+    if !chapter_ids.is_empty() {
+        remove_queue_jobs(db.writer(), &chapter_ids).await?;
     }
 
-    remove_queue_jobs(db.writer(), &chapter_ids).await
+    Ok(DbMutationEnvelope {
+        value: (),
+        effects: DbMutationEffects::default(),
+    })
 }
 
 /// Bound IDs per statement; SQLite builds can cap bound variables as low as 999.
@@ -174,7 +155,7 @@ async fn enqueue_queue_jobs_once(
         .await
         .map_err(|err| format!("download queue: begin enqueue: {err}"))?;
     for job in jobs {
-        insert_queue_job(&mut *tx, job, now, now).await?;
+        upsert_queue_job(&mut *tx, job, now, now).await?;
     }
     tx.commit()
         .await
@@ -248,14 +229,18 @@ pub async fn chapter_download_queue_lease(
     limit: Option<usize>,
     excluded_plugin_ids: Option<Vec<String>>,
     excluded_chapter_ids: Option<Vec<i64>>,
-) -> Result<Vec<ChapterDownloadQueueJob>, String> {
-    lease_queue_jobs_filtered(
+) -> Result<DbMutationEnvelope<Vec<ChapterDownloadQueueJob>>, String> {
+    let jobs = lease_queue_jobs_filtered(
         db.writer(),
         limit,
         excluded_plugin_ids.as_deref().unwrap_or(&[]),
         excluded_chapter_ids.as_deref().unwrap_or(&[]),
     )
-    .await
+    .await?;
+    Ok(DbMutationEnvelope {
+        value: jobs,
+        effects: DbMutationEffects::default(),
+    })
 }
 
 #[cfg(test)]
@@ -414,6 +399,16 @@ mod tests {
     use super::*;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
+    async fn ensure_queue_schema(pool: &SqlitePool) -> Result<(), String> {
+        for migration in crate::database::schema_migrations() {
+            sqlx::raw_sql(migration.sql)
+                .execute(pool)
+                .await
+                .map_err(|err| format!("download queue test: apply migration {}: {err}", migration.version))?;
+        }
+        Ok(())
+    }
+
     fn job(id: i64, plan: Option<&str>, range: Option<&str>) -> ChapterDownloadQueueJob {
         serde_json::from_value(serde_json::json!({
             "id": id, "pluginId": "source", "chapterPath": format!("/{id}"), "title": "Chapter",
@@ -442,7 +437,7 @@ mod tests {
             .await
             .unwrap();
         ensure_queue_schema(&pool).await.unwrap();
-        insert_queue_job(&pool, &job(41, None, None), 1, 1)
+        upsert_queue_job(&pool, &job(41, None, None), 1, 1)
             .await
             .unwrap();
 
@@ -537,7 +532,7 @@ mod tests {
             .await
             .unwrap();
         ensure_queue_schema(&pool).await.unwrap();
-        insert_queue_job(&pool, &job(31, None, None), 1, 1)
+        upsert_queue_job(&pool, &job(31, None, None), 1, 1)
             .await
             .unwrap();
 
@@ -582,7 +577,7 @@ mod tests {
             .await
             .unwrap();
         ensure_queue_schema(&writer).await.unwrap();
-        insert_queue_job(&writer, &job(11, None, None), 1, 1)
+        upsert_queue_job(&writer, &job(11, None, None), 1, 1)
             .await
             .unwrap();
 
@@ -622,7 +617,7 @@ mod tests {
         sqlx::query("INSERT INTO chapter_download_queue VALUES(5,?1,1,2,NULL,0)")
             .bind(r#"{"id":5,"pluginId":"source","chapterPath":"/5","title":"Pending","vpnBatchId":"pending-batch"}"#)
             .execute(&pool).await.unwrap();
-        insert_queue_job(&pool, &job(6, None, None), 3, 4).await.unwrap();
+        upsert_queue_job(&pool, &job(6, None, None), 3, 4).await.unwrap();
         assert_eq!(lease_queue_jobs(&pool, Some(1)).await.unwrap().iter().map(|job| job.id).collect::<Vec<_>>(), vec![6]);
         assert_eq!(lease_queue_jobs(&pool, None).await.unwrap().iter().map(|job| job.id).collect::<Vec<_>>(), vec![6]);
         remove_queue_jobs(&pool, &[5, 6]).await.unwrap();
@@ -639,11 +634,11 @@ mod tests {
         let payload = r#"{"id":5,"pluginId":"source","chapterPath":"/5","title":"Pending","vpnBatchId":"pending-batch"}"#;
         sqlx::query("INSERT INTO chapter_download_queue VALUES(5,?1,1,2,NULL,0)")
             .bind(payload).execute(&pool).await.unwrap();
-        assert!(insert_queue_job(&pool, &job(5, None, None), 3, 4).await.is_err());
+        assert!(upsert_queue_job(&pool, &job(5, None, None), 3, 4).await.is_err());
         assert_eq!(sqlx::query_scalar::<_, String>("SELECT job_json FROM chapter_download_queue WHERE chapter_id=5")
             .fetch_one(&pool).await.unwrap(), payload);
-        insert_queue_job(&pool, &job(6, None, None), 3, 4).await.unwrap();
-        assert!(insert_queue_job(&pool, &pending_job(6, "another-batch"), 5, 6).await.is_err());
+        upsert_queue_job(&pool, &job(6, None, None), 3, 4).await.unwrap();
+        assert!(upsert_queue_job(&pool, &pending_job(6, "another-batch"), 5, 6).await.is_err());
         pool.close().await;
     }
 
@@ -653,7 +648,7 @@ mod tests {
         ensure_queue_schema(&pool).await.unwrap();
         let ids: Vec<i64> = (1..=2_500).collect();
         for id in &ids {
-            insert_queue_job(&pool, &job(*id, None, None), *id as u64, *id as u64).await.unwrap();
+            upsert_queue_job(&pool, &job(*id, None, None), *id as u64, *id as u64).await.unwrap();
         }
         assert_eq!(lease_queue_jobs(&pool, None).await.unwrap().len(), 2_500);
         assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM chapter_download_queue WHERE attempt_count = 1")
@@ -668,10 +663,10 @@ mod tests {
     async fn native_lease_leaves_enrolled_jobs_unleased() {
         let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
         ensure_queue_schema(&pool).await.unwrap();
-        insert_queue_job(&pool, &job(1, Some("plan"), Some("range")), 1, 1).await.unwrap();
-        insert_queue_job(&pool, &job(2, None, None), 2, 2).await.unwrap();
-        insert_queue_job(&pool, &job(3, Some("plan"), None), 0, 0).await.unwrap();
-        insert_queue_job(&pool, &job(4, None, Some("range")), 0, 0).await.unwrap();
+        upsert_queue_job(&pool, &job(1, Some("plan"), Some("range")), 1, 1).await.unwrap();
+        upsert_queue_job(&pool, &job(2, None, None), 2, 2).await.unwrap();
+        upsert_queue_job(&pool, &job(3, Some("plan"), None), 0, 0).await.unwrap();
+        upsert_queue_job(&pool, &job(4, None, Some("range")), 0, 0).await.unwrap();
         let limited = lease_queue_jobs(&pool, Some(1)).await.unwrap();
         assert_eq!(limited.iter().map(|job| job.id).collect::<Vec<_>>(), vec![2]);
         let all = lease_queue_jobs(&pool, None).await.unwrap();
@@ -712,9 +707,9 @@ mod tests {
             source_fallback: None,
             title: format!("Chapter {id}"),
         };
-        insert_queue_job(&pool, &make_job(1, "source-a"), 1, 1).await.unwrap();
-        insert_queue_job(&pool, &make_job(2, "source-b"), 2, 2).await.unwrap();
-        insert_queue_job(&pool, &make_job(3, "source-b"), 3, 3).await.unwrap();
+        upsert_queue_job(&pool, &make_job(1, "source-a"), 1, 1).await.unwrap();
+        upsert_queue_job(&pool, &make_job(2, "source-b"), 2, 2).await.unwrap();
+        upsert_queue_job(&pool, &make_job(3, "source-b"), 3, 3).await.unwrap();
 
         let leased = lease_queue_jobs_filtered(&pool, None, &["source-a".to_string()], &[2])
             .await
@@ -737,17 +732,17 @@ mod tests {
     async fn enqueue_cannot_steal_enrolled_queue_ownership() {
         let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
         ensure_queue_schema(&pool).await.unwrap();
-        insert_queue_job(&pool, &job(1, Some("plan"), Some("range")), 1, 1).await.unwrap();
-        assert!(insert_queue_job(&pool, &job(1, None, None), 2, 2).await.is_err());
+        upsert_queue_job(&pool, &job(1, Some("plan"), Some("range")), 1, 1).await.unwrap();
+        assert!(upsert_queue_job(&pool, &job(1, None, None), 2, 2).await.is_err());
         remove_queue_jobs(&pool, &[1]).await.unwrap();
-        assert!(insert_queue_job(&pool, &job(1, Some("other"), Some("other")), 2, 2).await.is_err());
+        assert!(upsert_queue_job(&pool, &job(1, Some("other"), Some("other")), 2, 2).await.is_err());
         let stored: String = sqlx::query_scalar("SELECT job_json FROM chapter_download_queue WHERE chapter_id=1")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(serde_json::from_str::<serde_json::Value>(&stored).unwrap()["vpnPlanId"], "plan");
-        insert_queue_job(&pool, &job(2, None, None), 1, 1).await.unwrap();
-        assert!(insert_queue_job(&pool, &job(2, Some("plan"), Some("range")), 2, 2).await.is_err());
+        upsert_queue_job(&pool, &job(2, None, None), 1, 1).await.unwrap();
+        assert!(upsert_queue_job(&pool, &job(2, Some("plan"), Some("range")), 2, 2).await.is_err());
         lease_queue_jobs(&pool, None).await.unwrap();
-        insert_queue_job(&pool, &job(2, None, None), 2, 2).await.unwrap();
+        upsert_queue_job(&pool, &job(2, None, None), 2, 2).await.unwrap();
         assert_eq!(sqlx::query_as::<_, (i64, i64, Option<i64>, i64)>(
             "SELECT created_at_ms,updated_at_ms,leased_at_ms,attempt_count FROM chapter_download_queue WHERE chapter_id=2")
             .fetch_one(&pool).await.unwrap(), (1,2,None,0));

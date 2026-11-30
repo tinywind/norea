@@ -17,10 +17,6 @@ vi.mock("./restore-plan", () => ({ prepareBackupRestore: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
-
-vi.mock("../chapter-content-storage", () => ({
-  writeStoredChapterContentMirror: vi.fn(),
-}));
 vi.mock("../../store/download-goals", () => ({
   DOWNLOAD_GOAL_SETTINGS_KEY: "download-goal-settings",
   useDownloadGoalSettingsStore: { persist: { rehydrate: vi.fn() } },
@@ -41,7 +37,6 @@ import { cancelWorkMetadataRecovery } from "../../db/client";
 import { useDownloadRecoveryStore } from "../../store/download-recovery";
 import { restoreWorkMetadataDirectoriesFromRust } from "../../db/work-metadata";
 import { prepareBackupRestore } from "./restore-plan";
-import { writeStoredChapterContentMirror } from "../chapter-content-storage";
 import {
   BACKUP_FORMAT_VERSION,
   encodeBackupManifest,
@@ -52,9 +47,6 @@ import { runContentStorageOperation } from "../content-sync/storage-operation";
 import { serializeUserStateSynchronization } from "../user-state/maintenance";
 
 const invokeMock = vi.mocked(invoke);
-const writeStoredChapterContentMirrorMock = vi.mocked(
-  writeStoredChapterContentMirror,
-);
 const originalLocalStorageDescriptor = Object.getOwnPropertyDescriptor(
   globalThis,
   "localStorage",
@@ -72,6 +64,7 @@ const RAW_NOVEL = {
   artist: null,
   status: null,
   genres: null,
+  rating: null,
   inLibrary: true,
   isLocal: false,
   createdAt: 1_700_000_000,
@@ -89,7 +82,6 @@ const RAW_CHAPTER = {
   position: 1,
   page: "1",
   bookmark: false,
-  unread: true,
   progress: 0,
   isDownloaded: false,
   sourceContentType: "text",
@@ -164,13 +156,12 @@ function primeGather(
 
 beforeEach(() => {
   vi.clearAllMocks();
-  invokeMock.mockResolvedValue(undefined);
+  invokeMock.mockResolvedValue({ value: null, effects: {} });
   vi.mocked(prepareBackupRestore).mockImplementation(async (manifest) => ({
     manifest,
     cache: { files: [], chapters: [] },
   }));
   vi.mocked(restoreWorkMetadataDirectoriesFromRust).mockResolvedValue(undefined);
-  writeStoredChapterContentMirrorMock.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -234,7 +225,7 @@ describe("gatherBackupSnapshot", () => {
     primeGather(
       [RAW_CHAPTER],
       [RAW_CATEGORY],
-      [{ ...RAW_NOVEL, isLocal: true }],
+      [{ ...RAW_NOVEL, isLocal: true, rating: 4.5 }],
     );
     const manifest = await gatherBackupSnapshot();
 
@@ -242,6 +233,7 @@ describe("gatherBackupSnapshot", () => {
     expect(manifest.novels[0]?.inLibrary).toBe(true);
     // Non-local plugin must never report isLocal: true.
     expect(manifest.novels[0]?.isLocal).toBe(false);
+    expect(manifest.novels[0]?.rating).toBe(4.5);
     expect(manifest.chapters[0]?.bookmark).toBe(false);
     expect(manifest.chapters[0]?.progress).toBe(0);
     expect(manifest.chapters[0]?.isDownloaded).toBe(false);
@@ -369,8 +361,8 @@ describe("applyBackupSnapshot", () => {
   it("keeps content sync waiting until the database restore settles", async () => {
     const manifest = await gatherForTest();
     let release: () => void = () => undefined;
-    invokeMock.mockImplementationOnce(() => new Promise<void>((resolve) => {
-      release = resolve;
+    invokeMock.mockImplementationOnce(() => new Promise<{ value: null; effects: Record<string, never> }>((resolve) => {
+      release = () => resolve({ value: null, effects: {} });
     }));
     const restore = applyBackupSnapshot(manifest);
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledOnce());
@@ -397,7 +389,6 @@ describe("applyBackupSnapshot", () => {
       cacheJson: JSON.stringify({ files: [], chapters: [] }),
     });
     expect(restoreWorkMetadataDirectoriesFromRust).toHaveBeenCalledExactlyOnceWith(true);
-    expect(writeStoredChapterContentMirrorMock).not.toHaveBeenCalled();
   });
 
   it("sends a novel override to the native restore upgraded to canonical status", async () => {
@@ -426,7 +417,6 @@ describe("applyBackupSnapshot", () => {
       manifestJson: encodeBackupManifest(manifest),
       cacheJson: JSON.stringify({ files: [], chapters: [] }),
     });
-    expect(writeStoredChapterContentMirrorMock).not.toHaveBeenCalled();
   });
 
   it("leaves chapter files alone for downloaded chapters without inline bodies", async () => {
@@ -446,7 +436,6 @@ describe("applyBackupSnapshot", () => {
       manifestJson: encodeBackupManifest(manifest),
       cacheJson: JSON.stringify({ files: [], chapters: [] }),
     });
-    expect(writeStoredChapterContentMirrorMock).not.toHaveBeenCalled();
   });
 
   it("restores backed up settings without touching unrelated localStorage", async () => {
@@ -497,7 +486,7 @@ describe("applyBackupSnapshot", () => {
       if (command === "backup_restore_snapshot") {
         return Promise.reject(failure);
       }
-      return Promise.resolve(undefined);
+      return Promise.resolve({ value: null, effects: {} });
     });
 
     await expect(applyBackupSnapshot(manifest)).rejects.toThrow(failure);

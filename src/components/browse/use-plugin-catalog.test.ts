@@ -47,6 +47,7 @@ import {
   applyAutomaticExtensionUpdates,
   refreshStaleRepositoryIndexesAtLaunch,
   resetLaunchRepositoryIndexRefreshForTests,
+  sortPluginsByName,
 } from "./use-plugin-catalog";
 
 const NOW = 2_000_000;
@@ -160,5 +161,20 @@ describe("applyAutomaticExtensionUpdates", () => {
 
     await expect(applyAutomaticExtensionUpdates(new QueryClient())).resolves.toEqual([]);
     expect(enqueueMainTask).not.toHaveBeenCalled();
+  });
+});
+
+describe("sortPluginsByName", () => {
+  it("tie-breaks plugins with equal names deterministically by id", () => {
+    const plugins = [
+      { ...ITEM, apiVersion: "0.2" as const, id: "source-z", name: "Shared Source" },
+      { ...ITEM, apiVersion: "0.2" as const, id: "source-a", name: "Shared Source" },
+      { ...ITEM, apiVersion: "0.2" as const, id: "source-m", name: "Alpha Source" },
+    ];
+    expect(sortPluginsByName(plugins).map((plugin) => plugin.id)).toEqual([
+      "source-m",
+      "source-a",
+      "source-z",
+    ]);
   });
 });

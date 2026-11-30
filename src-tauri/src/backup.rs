@@ -768,6 +768,8 @@ async fn restore_metadata_cache(
         "work_metadata_reading_state",
         "chapter_download_queue",
         "download_cache_work",
+        "vpn_download_plan",
+        "vpn_download_profile_issue",
     ] {
         sqlx::query(AssertSqlSafe(format!("DELETE FROM {table}")))
             .execute(&mut **tx)
@@ -998,7 +1000,7 @@ pub async fn backup_pack_bytes(manifest_json: String) -> Result<Vec<u8>, String>
     .await
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupGatheredNovelDto {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1016,6 +1018,7 @@ pub struct BackupGatheredNovelDto {
     pub artist: Option<String>,
     pub status: Option<String>,
     pub genres: Option<String>,
+    pub rating: Option<f64>,
     pub in_library: bool,
     pub is_local: bool,
     pub created_at: i64,
@@ -1110,7 +1113,7 @@ pub struct BackupGatheredNovelDownloadGoalDto {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupGatheredSnapshotDto {
     pub novels: Vec<BackupGatheredNovelDto>,
@@ -1151,6 +1154,7 @@ async fn gather_backup_snapshot_in_tx(
             artist,
             status,
             genres,
+            rating,
             in_library,
             is_local,
             created_at,
@@ -1185,6 +1189,7 @@ async fn gather_backup_snapshot_in_tx(
             artist: row.get("artist"),
             status: row.get("status"),
             genres: row.get("genres"),
+            rating: crate::db::decode_sqlite_opt_f64(&row, "rating"),
             in_library: row.get::<i64, _>("in_library") != 0,
             created_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
@@ -1470,7 +1475,7 @@ pub async fn backup_restore_snapshot(
     db: State<'_, AppDatabase>,
     manifest_json: String,
     cache_json: String,
-) -> Result<(), String> {
+) -> Result<crate::db::DbMutationEnvelope<()>, String> {
     let manifest: BackupRestoreManifest = serde_json::from_str(&manifest_json)
         .map_err(|err| format!("backup_restore_snapshot: parse manifest: {err}"))?;
     let cache: BackupRestoreCache = serde_json::from_str(&cache_json)
@@ -1481,6 +1486,11 @@ pub async fn backup_restore_snapshot(
         .await
         .map_err(|err| format!("backup_restore_snapshot: begin transaction: {err}"))?;
 
+    if let Err(error) = crate::db::tx::recover_metadata_files_in_tx(db.writer(), &mut tx).await {
+        let _ = tx.rollback().await;
+        return Err(error);
+    }
+
     if let Err(error) = execute_restore_snapshot(&mut tx, manifest, &cache).await {
         let _ = tx.rollback().await;
         return Err(error);
@@ -1489,7 +1499,12 @@ pub async fn backup_restore_snapshot(
     tx.commit()
         .await
         .map_err(|err| format!("backup_restore_snapshot: commit transaction: {err}"))?;
-    Ok(())
+    // Return empty effects so restoreBackupSnapshot retains its explicit
+    // post-commit directory restore, cover invalidation, and store rehydration order.
+    Ok(crate::db::DbMutationEnvelope {
+        value: (),
+        effects: crate::db::DbMutationEffects::default(),
+    })
 }
 
 /// Read the current manifest-only archive. Missing or extra entries are errors.
@@ -2514,10 +2529,10 @@ mod tests {
     async fn gather_snapshot_exports_all_tables_with_booleans_and_stable_category_ids() {
         let pool = restore_pool().await;
         sqlx::raw_sql(
-            "INSERT INTO novel(id, plugin_id, source_novel_id, path, name, in_library, is_local, created_at, updated_at, library_added_at)
+            "INSERT INTO novel(id, plugin_id, source_novel_id, path, name, rating, in_library, is_local, created_at, updated_at, library_added_at)
              VALUES
-                (1, 'demo', 'src-1', '/n/1', 'Remote Novel', 1, 1, 100, 101, 102),
-                (2, 'local', 'local-2', 'local-2', 'Local Novel', 0, 1, 200, 201, NULL);
+                (1, 'demo', 'src-1', '/n/1', 'Remote Novel', 4.5, 1, 1, 100, 101, 102),
+                (2, 'local', 'local-2', 'local-2', 'Local Novel', NULL, 0, 1, 200, 201, NULL);
              INSERT INTO novel_chapter_composition(novel_id, payload)
              VALUES (1, '{\"version\":1,\"updatedAt\":5,\"entries\":[]}');
              INSERT INTO novel_override(novel_id, payload)
@@ -2548,6 +2563,7 @@ mod tests {
 
         assert_eq!(snapshot.novels.len(), 2);
         assert!(snapshot.novels[0].in_library);
+        assert_eq!(snapshot.novels[0].rating, Some(4.5));
         // Non-local plugin must never report is_local = true even if integer column is 1.
         assert!(!snapshot.novels[0].is_local);
         assert_eq!(
@@ -2560,6 +2576,7 @@ mod tests {
         );
         assert!(!snapshot.novels[1].in_library);
         assert!(snapshot.novels[1].is_local);
+        assert_eq!(snapshot.novels[1].rating, None);
         assert_eq!(snapshot.novels[1].override_payload, None);
 
         assert_eq!(snapshot.chapters.len(), 1);
@@ -2624,6 +2641,76 @@ mod tests {
                 media_bytes: 3,
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn restore_snapshot_clears_vpn_download_plans_and_profile_issues_and_preserves_rating() {
+        let pool = restore_pool().await;
+        sqlx::raw_sql(
+            "INSERT INTO novel(id, plugin_id, path, name) VALUES (99, 'demo', '/old', 'Old');
+             INSERT INTO chapter_download_queue(chapter_id, job_json, created_at_ms, updated_at_ms)
+               VALUES (500, '{\"id\":500,\"vpnPlanId\":\"plan-1\",\"vpnRangeId\":\"range-1\"}', 1, 1);
+             INSERT INTO download_cache_work(id, scope, target_ids_json, status, created_at_ms, updated_at_ms)
+               VALUES ('work-1', 'all', '[]', 'queued', 1, 1);
+             INSERT INTO vpn_download_plan(id, payload, revision)
+               VALUES ('plan-1', '{\"id\":\"plan-1\",\"novelId\":99,\"chapterIds\":[500]}', 1);
+             INSERT INTO vpn_download_profile_issue(batch_id, ip, profile_id, profile_hash, plan_id, range_id, generation, cause, recorded_at, excluded, revision)
+               VALUES ('batch-1', '198.51.100.1', 'prof-1', 'hash-1', 'plan-1', 'range-1', 0, 'captcha', 10, 1, 1);",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed pre-restore queue and vpn plan state");
+
+        let manifest: BackupRestoreManifest = serde_json::from_value(serde_json::json!({
+            "version": 7,
+            "novels": [{
+                "id": 1,
+                "pluginId": "demo",
+                "path": "/n/1",
+                "name": "Rated Novel",
+                "rating": 4.25,
+                "inLibrary": true,
+                "isLocal": false,
+                "createdAt": 1,
+                "updatedAt": 1
+            }],
+            "chapters": [],
+            "categories": [],
+            "novelCategories": [],
+            "repositories": [],
+            "installedPlugins": [],
+            "vpnGateServerVerdicts": [],
+            "downloadGoals": []
+        }))
+        .expect("parse restore manifest");
+
+        let mut tx = pool.begin().await.expect("begin");
+        execute_restore_snapshot(&mut tx, manifest, &BackupRestoreCache::default())
+            .await
+            .expect("restore");
+        tx.commit().await.expect("commit");
+
+        for table in [
+            "chapter_download_queue",
+            "download_cache_work",
+            "vpn_download_plan",
+            "vpn_download_profile_issue",
+        ] {
+            let count: i64 =
+                sqlx::query_scalar(AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(&pool)
+                    .await
+                    .expect("count table");
+            assert_eq!(count, 0, "{table} must be cleared on portable backup restore");
+        }
+
+        let mut tx = pool.begin().await.expect("begin gather");
+        let gathered = gather_backup_snapshot_in_tx(&mut tx)
+            .await
+            .expect("gather after restore");
+        tx.commit().await.expect("commit gather");
+        assert_eq!(gathered.novels.len(), 1);
+        assert_eq!(gathered.novels[0].rating, Some(4.25));
     }
 
 }

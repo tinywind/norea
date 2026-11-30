@@ -1371,7 +1371,8 @@ pub async fn list_library_source_filters_in_conn(
          GROUP BY pluginId, pluginName \
          ORDER BY \
            CASE WHEN pluginId = '{LOCAL_PLUGIN_ID}' THEN 1 ELSE 0 END ASC, \
-           COALESCE(pluginName, pluginId) COLLATE NOCASE ASC",
+           COALESCE(pluginName, pluginId) COLLATE NOCASE ASC, \
+           pluginId ASC",
         library_rows_cte(&conditions)
     );
     let rows = bind_sql_params(sqlx::query(AssertSqlSafe(sql)), &params)
@@ -4127,5 +4128,37 @@ mod tests {
             assert_eq!(by_id.categories, novel.categories);
             assert_eq!(by_source.categories, novel.categories);
         }
+    }
+
+    #[tokio::test]
+    async fn library_source_filters_tie_break_equal_names_by_plugin_id() {
+        let harness = open_test_db().await;
+        let pool = harness.db.writer();
+        sqlx::query(
+            "INSERT INTO installed_plugin (id, name, lang, version, icon_url, source_url, source_code) \
+             VALUES \
+               ('src-z', 'Shared Source', 'en', '1.0.0', '', 'https://example.test/z.js', 'code'), \
+               ('src-a', 'shared source', 'en', '1.0.0', '', 'https://example.test/a.js', 'code')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO novel (id, plugin_id, path, name, in_library, is_local) \
+             VALUES \
+               (1, 'src-z', '/z', 'Z Novel', 1, 0), \
+               (2, 'src-a', '/a', 'A Novel', 1, 0), \
+               (3, 'local', '/l', 'Local Novel', 1, 1)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let mut conn = pool.acquire().await.unwrap();
+        let filters = list_library_source_filters_in_conn(&mut conn, &LibraryFilterDto::default())
+            .await
+            .unwrap();
+        let plugin_ids: Vec<&str> = filters.iter().map(|f| f.plugin_id.as_str()).collect();
+        assert_eq!(plugin_ids, vec!["src-a", "src-z", "local"]);
     }
 }

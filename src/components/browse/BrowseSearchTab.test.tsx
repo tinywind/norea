@@ -138,6 +138,15 @@ describe("sortSourceResults", () => {
   it("sorts by source name", () => {
     expect(sortSourceResults(rows, "name", ["c"]).map(({ plugin: p }) => p.id)).toEqual(["a", "b", "c"]);
   });
+
+  it("tie-breaks equal names and equal counts deterministically by plugin id", () => {
+    const tied = [
+      { plugin: { ...plugin("z"), name: "Same" }, result: result("z", 3) },
+      { plugin: { ...plugin("a"), name: "Same" }, result: result("a", 3) },
+    ];
+    expect(sortSourceResults(tied, "name", []).map(({ plugin: p }) => p.id)).toEqual(["a", "z"]);
+    expect(sortSourceResults(tied, "pinned", []).map(({ plugin: p }) => p.id)).toEqual(["a", "z"]);
+  });
 });
 
 describe("SearchFailures", () => {

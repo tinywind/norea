@@ -601,3 +601,74 @@ it("upgrades populated v19 storage to rewrite retired novel statuses to Ongoing"
     rmSync(directory, { recursive: true });
   }
 });
+
+it("upgrades populated v20 storage to add work_metadata_commit singleton table and reopens cleanly", () => {
+  mkdirSync(".tmp", { recursive: true });
+  const directory = mkdtempSync(".tmp/work-metadata-commit-migration-");
+  const file = join(directory, "norea.db");
+  let db = new DatabaseSync(file);
+  try {
+    db.exec("PRAGMA foreign_keys=ON");
+    applyRegisteredMigrations(db, 0, 20);
+    expect(
+      db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='work_metadata_commit'").all(),
+    ).toEqual([]);
+
+    db.exec(`INSERT INTO repository(id,url,name,priority,enabled)
+        VALUES(1,'https://example.test/plugins.json','Main',1,1);
+      INSERT INTO installed_plugin(id,name,lang,version,icon_url,source_url,source_code,repository_url)
+        VALUES('source','Source','en','1.0.0','https://example.test/icon.png','https://example.test/index.js','module.exports={};','https://example.test/plugins.json');
+      INSERT INTO category(id,name,sort,is_system) VALUES(10,'Favorites',1,0);
+      INSERT INTO novel(id,plugin_id,source_novel_id,path,name,status,rating,in_library)
+        VALUES(1,'source','work-1','/work','Work','Ongoing',4.5,1);
+      INSERT INTO novel_category(id,novel_id,category_id) VALUES(1,1,10);
+      INSERT INTO chapter(id,novel_id,path,name,position,progress,is_downloaded,content_bytes)
+        VALUES(1,1,'/c1','Chapter 1',1,50,1,256);
+      INSERT INTO novel_override(novel_id,payload)
+        VALUES(1,'{"fields":{"status":{"value":"Completed","updatedAt":100}}}');
+      INSERT INTO chapter_payload_digest(chapter_id,storage_dir,storage_signature,body_sha256,body_bytes,payload_hash)
+        VALUES(1,'contents/source/work-1/1','sig1','${"a".repeat(64)}',256,'${"b".repeat(64)}')`);
+
+    const tables = [
+      "repository",
+      "installed_plugin",
+      "category",
+      "novel",
+      "novel_category",
+      "chapter",
+      "novel_override",
+      "chapter_payload_digest",
+    ];
+    const before = Object.fromEntries(
+      tables.map((table) => [table, db.prepare(`SELECT * FROM ${table}`).all()]),
+    );
+
+    applyRegisteredMigrations(db, 20, 21);
+    db.close();
+    db = new DatabaseSync(file);
+    db.exec("PRAGMA foreign_keys=ON");
+
+    for (const table of tables) {
+      expect(db.prepare(`SELECT * FROM ${table}`).all(), table).toEqual(before[table]);
+    }
+    expect(
+      db.prepare("PRAGMA table_info('work_metadata_commit')").all().map((column) => column.name),
+    ).toEqual(["id", "token"]);
+
+    db.exec("INSERT INTO work_metadata_commit(id,token) VALUES(1,'token-a')");
+    db.exec(
+      "INSERT INTO work_metadata_commit(id,token) VALUES(1,'token-b') ON CONFLICT(id) DO UPDATE SET token=excluded.token",
+    );
+    expect(() => db.exec("INSERT INTO work_metadata_commit(id,token) VALUES(2,'bad')")).toThrow();
+    expect(() => db.exec("INSERT INTO work_metadata_commit(id,token) VALUES(1,NULL)")).toThrow();
+
+    db.close();
+    db = new DatabaseSync(file);
+    expect(db.prepare("SELECT id, token FROM work_metadata_commit").all()).toEqual([
+      { id: 1, token: "token-b" },
+    ]);
+  } finally {
+    db.close();
+    rmSync(directory, { recursive: true });
+  }
+});

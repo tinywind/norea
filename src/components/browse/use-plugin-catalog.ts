@@ -484,7 +484,9 @@ export function hasPluginInputs(plugin: Plugin | null | undefined): boolean {
 }
 
 export function sortPluginsByName<T extends PluginItem>(plugins: readonly T[]): T[] {
-  return [...plugins].sort((a, b) =>
-    (a.name ?? a.id).localeCompare(b.name ?? b.id),
+  return [...plugins].sort(
+    (a, b) =>
+      (a.name ?? a.id).localeCompare(b.name ?? b.id) ||
+      a.id.localeCompare(b.id),
   );
 }

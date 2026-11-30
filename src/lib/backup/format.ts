@@ -25,7 +25,7 @@ export interface BackupNovelOverride {
 
 export interface BackupNovel {
   chapterComposition?: ChapterCompositionV1;
-  /** Absent when the novel has no override, including in earlier version-6 files. */
+  /** Absent when the novel has no override. */
   override?: BackupNovelOverride;
   id: number;
   sourceNovelId: string | null;
@@ -38,6 +38,8 @@ export interface BackupNovel {
   artist: string | null;
   status: string | null;
   genres: string | null;
+  /** Absent in older version-7 files that did not export ratings. */
+  rating?: number | null;
   inLibrary: boolean;
   isLocal: boolean;
   createdAt: number;
@@ -79,7 +81,7 @@ export interface BackupChapter {
 
 export interface BackupCategory {
   id: number;
-  /** Shared category identity; absent in earlier version-6 files. */
+  /** Shared category identity; absent when not assigned. */
   stableId?: string;
   name: string;
   sort: number;
@@ -186,6 +188,9 @@ function isNovel(value: unknown): value is BackupNovel {
     (value.sourceNovelId === null || isStorageId(value.sourceNovelId)) &&
     typeof value.path === "string" &&
     typeof value.name === "string" &&
+    (value.rating === undefined ||
+      value.rating === null ||
+      (typeof value.rating === "number" && Number.isFinite(value.rating))) &&
     typeof value.inLibrary === "boolean" &&
     typeof value.isLocal === "boolean" &&
     typeof value.createdAt === "number" &&
@@ -255,6 +260,7 @@ function normalizeNovel(novel: BackupNovel): BackupNovel {
     ...rest,
     ...(chapterComposition ? { chapterComposition } : {}),
     ...(override ? { override } : {}),
+    rating: novel.rating ?? null,
     libraryAddedAt: novel.libraryAddedAt ?? null,
     lastReadAt: novel.lastReadAt ?? null,
   };

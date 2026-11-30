@@ -3,7 +3,37 @@ import {
   MAX_BACKFILL_PER_RUN,
   clampBackfillLimit,
 } from "../../lib/performance-budgets";
-import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import { invokeDbMutation, invokeDbQuery, type DbReadMode } from "../ipc";
+
+export type DownloadCacheDeleteScope = "chapter" | "novel" | "all";
+
+export interface DownloadCacheDeleteWork {
+  id: string;
+  scope: DownloadCacheDeleteScope;
+  targetIds: number[];
+  title?: string;
+  status: string;
+  total: number;
+  completed: number;
+  failed: number;
+  error?: string | null;
+  cancelRequested: boolean;
+}
+
+export interface DownloadCacheDeleteResult {
+  workId: string;
+  total: number;
+  deleted: number;
+  failed: number;
+  cancelled: boolean;
+}
+
+export interface EnqueueDownloadCacheDeleteWorkInput {
+  id: string;
+  scope: DownloadCacheDeleteScope;
+  targetIds: readonly number[];
+  title?: string;
+}
 
 export interface DownloadCacheResult {
   rowsAffected: number;
@@ -176,6 +206,43 @@ export async function updateDownloadCacheChapterMediaBytes(
     {
       chapterId,
       mediaBytes: Math.max(0, Math.round(mediaBytes)),
+    },
+  );
+}
+
+export async function enqueueDownloadCacheDeleteWork(
+  request: EnqueueDownloadCacheDeleteWorkInput,
+): Promise<DownloadCacheDeleteWork> {
+  return invokeDbMutation<DownloadCacheDeleteWork>(
+    "download_cache_delete_work_enqueue",
+    { request },
+  );
+}
+
+export async function listResumableDownloadCacheDeleteWorks(
+  readMode?: DbReadMode,
+): Promise<DownloadCacheDeleteWork[]> {
+  return invokeDbQuery<DownloadCacheDeleteWork[]>(
+    "download_cache_delete_work_list_resumable",
+    readMode ? { readMode } : undefined,
+  );
+}
+
+export async function cancelDownloadCacheDeleteWork(
+  workId: string,
+): Promise<void> {
+  await invokeDbMutation("download_cache_delete_work_cancel", { workId });
+}
+
+export async function runDownloadCacheDeleteWork(
+  workId: string,
+  clearFiles: boolean,
+): Promise<DownloadCacheDeleteResult> {
+  return invokeDbMutation<DownloadCacheDeleteResult>(
+    "download_cache_delete_work_run",
+    {
+      workId,
+      clearFiles,
     },
   );
 }

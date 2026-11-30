@@ -364,13 +364,6 @@ async function writeStoredChapterPartialContent(
   await writeChapterPartialContentFile(content, metadata);
 }
 
-export async function writeStoredChapterContentMirror(
-  chapterId: number,
-  content: string,
-): Promise<void> {
-  await writeStoredChapterContent(chapterId, content);
-}
-
 export async function saveStoredChapterContent(
   chapterId: number,
   html: string,

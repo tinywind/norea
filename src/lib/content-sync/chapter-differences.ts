@@ -1,10 +1,12 @@
 import { contentIdentity, listContentSyncChapters, listContentSyncWorkChapters, type ContentSyncChapter } from "../../db/queries/content-sync";
 import {
+  resolveChapterPayloadDigests,
+  type ResolvedChapterPayloadDigestItem,
+} from "../../db/queries/chapter-digest";
+import {
   chapterPayloadStorageDir,
   inspectChapterPayloadInventory,
-  resolveChapterPayloadDigests,
   type ChapterContentStorageIdentity,
-  type ResolvedChapterPayloadDigestItem,
 } from "../chapter-content/storage-platform";
 import { type ChapterPayloadInventory } from "../chapter-content/inventory";
 import { describeError } from "../errors";

@@ -1,8 +1,15 @@
-import { invoke } from "@tauri-apps/api/core";
+import { removeChapterDownloadQueueJobs } from "../../db/queries/chapter-download-queue";
 import {
+  cancelDownloadCacheDeleteWork,
+  enqueueDownloadCacheDeleteWork,
   listNonLocalDownloadCacheDeleteChapters,
   listNonLocalOrdinaryQueuedDownloadChapterIds,
+  listResumableDownloadCacheDeleteWorks,
+  runDownloadCacheDeleteWork,
   type DownloadCacheDeleteChapterCandidate,
+  type DownloadCacheDeleteResult,
+  type DownloadCacheDeleteScope,
+  type DownloadCacheDeleteWork,
 } from "../../db/queries/download-cache";
 import { waitForChapterDownloadWrites, withChapterDownloadDeletion } from "../chapter-download-writes";
 import { isTauriRuntime } from "../tauri-runtime";
@@ -12,28 +19,11 @@ import {
 } from "./chapter-download";
 import { taskScheduler, type TaskRecord } from "./scheduler";
 
-export type DownloadCacheDeleteScope = "chapter" | "novel" | "all";
-
-export interface DownloadCacheDeleteWork {
-  id: string;
-  scope: DownloadCacheDeleteScope;
-  targetIds: number[];
-  title?: string;
-  status: string;
-  total: number;
-  completed: number;
-  failed: number;
-  error?: string | null;
-  cancelRequested: boolean;
-}
-
-export interface DownloadCacheDeleteResult {
-  workId: string;
-  total: number;
-  deleted: number;
-  failed: number;
-  cancelled: boolean;
-}
+export type {
+  DownloadCacheDeleteResult,
+  DownloadCacheDeleteScope,
+  DownloadCacheDeleteWork,
+};
 
 const activeDeletions = new Map<string, Promise<DownloadCacheDeleteResult>>();
 
@@ -91,7 +81,7 @@ function isTaskInDeleteScope(
 
 async function removeBackendQueuedDownloads(chapterIds: number[]): Promise<void> {
   if (!isTauriRuntime() || chapterIds.length === 0) return;
-  await invoke("chapter_download_queue_remove", { chapterIds });
+  await removeChapterDownloadQueueJobs(chapterIds);
 }
 
 async function cancelConflictingDownloads(
@@ -135,35 +125,9 @@ export async function cancelNovelChapterDownloadWork(
   await cancelConflictingDownloads("novel", targetIds);
 }
 
-async function enqueueNativeWork(
-  workId: string,
-  scope: DownloadCacheDeleteScope,
-  targetIds: readonly number[],
-  title: string,
-): Promise<DownloadCacheDeleteWork> {
-  return invoke<DownloadCacheDeleteWork>("download_cache_delete_work_enqueue", {
-    request: {
-      id: workId,
-      scope,
-      targetIds,
-      title,
-    },
-  });
-}
-
 async function cancelNativeWork(workId: string): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke("download_cache_delete_work_cancel", { workId });
-}
-
-async function runNativeWork(
-  workId: string,
-  clearFiles: boolean,
-): Promise<DownloadCacheDeleteResult> {
-  return invoke<DownloadCacheDeleteResult>("download_cache_delete_work_run", {
-    workId,
-    clearFiles,
-  });
+  await cancelDownloadCacheDeleteWork(workId);
 }
 
 function throwIfDownloadCacheDeleteAborted(signal: AbortSignal): void {
@@ -225,7 +189,7 @@ async function runDownloadCacheDelete(
       await requestCancellation();
       throwIfDownloadCacheDeleteAborted(signal);
     }
-    const result = await runNativeWork(work.id, true);
+    const result = await runDownloadCacheDeleteWork(work.id, true);
     throwIfDownloadCacheDeleteAborted(signal);
     return result;
   } finally {
@@ -281,12 +245,12 @@ export async function deleteDownloadCache({
         await waitForChapterDownloadWrites([...chapterIds]);
         await removeBackendQueuedDownloads([...chapterIds]);
         throwIfDownloadCacheDeleteAborted(signal);
-        const work = existingWork ?? await enqueueNativeWork(
+        const work = existingWork ?? await enqueueDownloadCacheDeleteWork({
           id,
-          resolvedScope,
+          scope: resolvedScope,
           targetIds,
-          resolvedTitle,
-        );
+          title: resolvedTitle,
+        });
         runningWork = true;
         return await runDownloadCacheDelete(work, signal);
       });
@@ -309,9 +273,7 @@ export async function startDownloadCacheDeleteWorkExecutor(
   title: string,
 ): Promise<void> {
   if (!isTauriRuntime()) return;
-  const works = await invoke<DownloadCacheDeleteWork[]>(
-    "download_cache_delete_work_list_resumable",
-  );
+  const works = await listResumableDownloadCacheDeleteWorks();
   await Promise.all(works.map((work) =>
     deleteDownloadCache({
       existingWork: work,

@@ -4,6 +4,7 @@ import {
   type DbMutationEffects,
   type DbMutationEnvelope,
 } from "./ipc";
+import { backfillChapterPayloadDigests } from "./queries/chapter-digest";
 import {
   restoreWorkMetadataDirectoriesFromRust,
   type WorkMetadataRecoveryProgress,
@@ -26,9 +27,6 @@ function startChapterPayloadDigestBackfill(): void {
   digestBackfillStarted = true;
   void (async () => {
     try {
-      const { backfillChapterPayloadDigests } = await import(
-        "../lib/chapter-content/storage-platform"
-      );
       let afterChapterId: number | undefined;
       for (;;) {
         const result = await backfillChapterPayloadDigests(afterChapterId, 25);

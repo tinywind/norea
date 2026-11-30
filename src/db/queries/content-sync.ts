@@ -1,4 +1,5 @@
 import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import type { ContentSyncCacheRow } from "../schema";
 import { isChapterPayloadInventory, type ChapterPayloadInventory } from "../../lib/chapter-content/inventory";
 import type {
   ExplicitSourceContentDiscard,
@@ -306,7 +307,7 @@ export async function listNovelMigrations(
 ): Promise<PendingNovelMigration[]> {
   if (!serverUrl.trim()) return [];
   const normalizedServerUrl = normalizeContentServerUrl(serverUrl);
-  const rows = await invokeDbQuery<Array<{ cacheKey: string; payload: string }>>(
+  const rows = await invokeDbQuery<ContentSyncCacheRow[]>(
     "db_content_sync_list_cache_entries",
     {
       prefix: NOVEL_MIGRATION_CACHE_PREFIX,

@@ -712,3 +712,77 @@ it("loads a capability-gated plugin on a host that can preserve existing numbere
   await expect(manager.installPlugin(VALID_ITEM, REPO_URL)).resolves.toMatchObject({ id: "demo" });
   expect(mockedUpsertInstalledPlugin).toHaveBeenCalledOnce();
 });
+
+it("returns deterministic installedAt DESC, id ASC ordering across load, install, and update", async () => {
+  const manager = new PluginManager();
+  const makeSource = (id: string, name: string, version = "1.0.0") =>
+    VALID_PLUGIN_SOURCE
+      .replace('id: "demo"', `id: "${id}"`)
+      .replace('name: "Demo"', `name: "${name}"`)
+      .replace('version: "1.0.0"', `version: "${version}"`);
+
+  mockedListInstalledPlugins.mockResolvedValueOnce([
+    {
+      ...installedRow(makeSource("alpha", "Same Name")),
+      id: "alpha",
+      name: "Same Name",
+      installedAt: 100,
+    },
+    {
+      ...installedRow(makeSource("beta", "Same Name")),
+      id: "beta",
+      name: "Same Name",
+      installedAt: 200,
+    },
+  ]);
+
+  await manager.loadInstalledFromDb();
+  expect(manager.list().map((plugin) => plugin.id)).toEqual(["beta", "alpha"]);
+  expect(manager.listInstalledPluginMetadata().map((item) => item.id)).toEqual([
+    "beta",
+    "alpha",
+  ]);
+
+  const nowSpy = vi.spyOn(Date, "now");
+  try {
+    nowSpy.mockReturnValue(300_000);
+    mockedFetchText.mockResolvedValueOnce(makeSource("alpha", "Same Name", "1.1.0"));
+    await manager.updatePlugin(
+      "alpha",
+      { ...VALID_ITEM, id: "alpha", name: "Same Name", version: "1.1.0" },
+      REPO_URL,
+    );
+    expect(manager.list().map((plugin) => plugin.id)).toEqual(["alpha", "beta"]);
+    expect(manager.listInstalledPluginMetadata().map((item) => item.id)).toEqual([
+      "alpha",
+      "beta",
+    ]);
+
+    // Same-second installs tie-break deterministically by id ASC regardless of install order.
+    nowSpy.mockReturnValue(400_000);
+    mockedFetchText.mockResolvedValueOnce(makeSource("zeta", "Same Name"));
+    await manager.installPlugin(
+      { ...VALID_ITEM, id: "zeta", name: "Same Name" },
+      REPO_URL,
+    );
+    mockedFetchText.mockResolvedValueOnce(makeSource("gamma", "Same Name"));
+    await manager.installPlugin(
+      { ...VALID_ITEM, id: "gamma", name: "Same Name" },
+      REPO_URL,
+    );
+    expect(manager.list().map((plugin) => plugin.id)).toEqual([
+      "gamma",
+      "zeta",
+      "alpha",
+      "beta",
+    ]);
+    expect(manager.listInstalledPluginMetadata().map((item) => item.id)).toEqual([
+      "gamma",
+      "zeta",
+      "alpha",
+      "beta",
+    ]);
+  } finally {
+    nowSpy.mockRestore();
+  }
+});

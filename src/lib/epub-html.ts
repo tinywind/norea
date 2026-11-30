@@ -360,10 +360,6 @@ function mediaTypeForResource(
   return SUPPORTED_RESOURCE_MEDIA_TYPES[extensionName(path)] ?? null;
 }
 
-async function invokeZipList(bytes: ZipIpcBytes): Promise<ZipEntryInfo[]> {
-  return listZipEntries(bytes);
-}
-
 async function invokeZipReadFile(
   bytes: ZipIpcBytes,
   path: string,
@@ -1097,7 +1093,7 @@ export async function convertEpubToHtml(
   options: { fallbackTitle: string },
 ): Promise<EpubHtmlConversion> {
   const zipBytes = bytesToArray(bytes);
-  const entries = entryMapByName(await invokeZipList(zipBytes));
+  const entries = entryMapByName(await listZipEntries(zipBytes));
   if (!entries.has("META-INF/container.xml")) {
     throw new Error("EPUB archive is missing META-INF/container.xml.");
   }

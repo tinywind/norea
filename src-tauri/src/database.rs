@@ -1927,4 +1927,168 @@ mod tests {
         assert_eq!(count, 5);
         reopened.close().await;
     }
+
+    #[tokio::test]
+    async fn registered_v20_upgrade_adds_work_metadata_commit_and_preserves_existing_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILE);
+        let migrations = sqlx_migrations();
+        let v20_pool = bootstrap(&path, &migrations[..20]).await.unwrap();
+
+        let has_commit_before: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'work_metadata_commit'",
+        )
+        .fetch_one(&v20_pool)
+        .await
+        .unwrap();
+        assert_eq!(has_commit_before, 0);
+
+        sqlx::query(
+            "INSERT INTO repository(url, priority, enabled) \
+             VALUES ('https://plugins.example.test/index.json', 1, 1)",
+        )
+        .execute(&v20_pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO installed_plugin(id, name, lang, version, icon_url, source_url, source_code, repository_url) \
+             VALUES ('source', 'Source', 'en', '1.0.0', '', 'https://plugins.example.test/source.js', 'module.exports={}', 'https://plugins.example.test/index.json')",
+        )
+        .execute(&v20_pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO category(id, name, sort, is_system) VALUES (2, 'Favorites', 1, 0)",
+        )
+        .execute(&v20_pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO novel(id, plugin_id, source_novel_id, path, name, status, rating, in_library) \
+             VALUES (1, 'source', 'w1', '/w1', 'Preserved Novel', 'Completed', 4.5, 1)",
+        )
+        .execute(&v20_pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO novel_category(novel_id, category_id) VALUES (1, 2)")
+            .execute(&v20_pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO chapter(id, novel_id, path, name, position, progress, bookmark, is_downloaded, content_bytes, stored_content_type) \
+             VALUES (10, 1, '/c1', 'Chapter 1', 1, 60, 1, 1, 512, 'html')",
+        )
+        .execute(&v20_pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO novel_override(novel_id, payload) \
+             VALUES (1, '{\"fields\":{\"status\":{\"value\":\"Completed\",\"updatedAt\":100}}}')",
+        )
+        .execute(&v20_pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO chapter_payload_digest(chapter_id, storage_dir, storage_signature, body_sha256, body_bytes, payload_hash) \
+             VALUES (10, 'contents/source/w1/1', 'sig-1', 'sha-1', 512, 'hash-1')",
+        )
+        .execute(&v20_pool)
+        .await
+        .unwrap();
+        v20_pool.close().await;
+
+        let db = open_and_migrate_pools(&path).await.unwrap();
+        let max_version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+            .fetch_one(db.reader())
+            .await
+            .unwrap();
+        assert_eq!(max_version, 21);
+
+        let preserved_novel: (String, Option<String>, Option<f64>, i64) = sqlx::query_as(
+            "SELECT name, status, rating, in_library FROM novel WHERE id = 1",
+        )
+        .fetch_one(db.reader())
+        .await
+        .unwrap();
+        assert_eq!(
+            preserved_novel,
+            ("Preserved Novel".to_string(), Some("Completed".to_string()), Some(4.5), 1)
+        );
+        let preserved_chapter: (i64, i64, i64, Option<String>) = sqlx::query_as(
+            "SELECT progress, bookmark, is_downloaded, stored_content_type FROM chapter WHERE id = 10",
+        )
+        .fetch_one(db.reader())
+        .await
+        .unwrap();
+        assert_eq!(preserved_chapter, (60, 1, 1, Some("html".to_string())));
+        let preserved_override: String =
+            sqlx::query_scalar("SELECT payload FROM novel_override WHERE novel_id = 1")
+                .fetch_one(db.reader())
+                .await
+                .unwrap();
+        assert!(preserved_override.contains("Completed"));
+        let preserved_digest: String =
+            sqlx::query_scalar("SELECT payload_hash FROM chapter_payload_digest WHERE chapter_id = 10")
+                .fetch_one(db.reader())
+                .await
+                .unwrap();
+        assert_eq!(preserved_digest, "hash-1");
+        let preserved_plugin: String =
+            sqlx::query_scalar("SELECT id FROM installed_plugin WHERE id = 'source'")
+                .fetch_one(db.reader())
+                .await
+                .unwrap();
+        assert_eq!(preserved_plugin, "source");
+        let preserved_link_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM novel_category WHERE novel_id = 1 AND category_id = 2",
+        )
+        .fetch_one(db.reader())
+        .await
+        .unwrap();
+        assert_eq!(preserved_link_count, 1);
+
+        // Verify work_metadata_commit singleton and NOT NULL constraints.
+        sqlx::query("INSERT INTO work_metadata_commit(id, token) VALUES (1, 'commit-token-1')")
+            .execute(db.writer())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO work_metadata_commit(id, token) VALUES (1, 'commit-token-2') \
+             ON CONFLICT(id) DO UPDATE SET token = excluded.token",
+        )
+        .execute(db.writer())
+        .await
+        .unwrap();
+        assert!(
+            sqlx::query("INSERT INTO work_metadata_commit(id, token) VALUES (2, 'bad-id')")
+                .execute(db.writer())
+                .await
+                .is_err(),
+            "work_metadata_commit must reject id != 1"
+        );
+        assert!(
+            sqlx::query(
+                "INSERT OR REPLACE INTO work_metadata_commit(id, token) VALUES (1, NULL)",
+            )
+            .execute(db.writer())
+            .await
+            .is_err(),
+            "work_metadata_commit must reject NULL token"
+        );
+        db.close().await;
+
+        let reopened = open_and_migrate_pools(&path).await.unwrap();
+        let persisted_token: String =
+            sqlx::query_scalar("SELECT token FROM work_metadata_commit WHERE id = 1")
+                .fetch_one(reopened.reader())
+                .await
+                .unwrap();
+        assert_eq!(persisted_token, "commit-token-2");
+        let reopened_novel_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM novel")
+            .fetch_one(reopened.reader())
+            .await
+            .unwrap();
+        assert_eq!(reopened_novel_count, 1);
+        reopened.close().await;
+    }
 }

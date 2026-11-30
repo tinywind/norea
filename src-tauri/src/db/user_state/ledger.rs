@@ -417,7 +417,7 @@ fn intent_timestamp_for_cutoff(entity: &JsonValue, value: &JsonValue) -> Option<
     }
 }
 
-async fn insert_seed_progress_for_intents_in_tx(
+async fn insert_seed_progress_if_absent_for_intents_in_tx(
     conn: &mut SqliteConnection,
     namespace: &str,
     seed_cutoff_ms: Option<i64>,
@@ -586,7 +586,7 @@ pub async fn bind_user_state_workspace_with_options_in_tx(
 
         seed_user_state_with_options_in_tx(conn, ctx, true, seed_cutoff_ms).await?;
 
-        insert_seed_progress_for_intents_in_tx(conn, &namespace, seed_cutoff_ms).await?;
+        insert_seed_progress_if_absent_for_intents_in_tx(conn, &namespace, seed_cutoff_ms).await?;
     }
 
     sqlx::query(
@@ -2628,7 +2628,7 @@ pub async fn rebind_user_state_workspace_in_tx(
 
     if mode == UserStateRebindMode::Reseed && seed_allowed != Some(false) {
         seed_user_state_with_options_in_tx(conn, ctx, true, seed_cutoff_ms).await?;
-        insert_seed_progress_for_intents_in_tx(conn, &new_ns, seed_cutoff_ms).await?;
+        insert_seed_progress_if_absent_for_intents_in_tx(conn, &new_ns, seed_cutoff_ms).await?;
     }
 
     sqlx::query(

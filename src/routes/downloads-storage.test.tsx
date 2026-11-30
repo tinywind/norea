@@ -9,7 +9,10 @@ import type { DownloadCacheChapter, DownloadCacheNovel } from "../db/queries/dow
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("../components/ChapterCleanupPanel", () => ({ ChapterCleanupPanel: () => null }));
 vi.mock("../lib/download-cache-media", () => ({ scheduleDownloadCacheMediaBytesBackfill: vi.fn() }));
-vi.mock("../lib/download-cache-loaders", () => ({ loadDownloadCacheNovels: vi.fn(), loadDownloadCacheChapters: vi.fn() }));
+vi.mock("../db/queries/download-cache", () => ({
+  listDownloadCacheNovels: vi.fn(),
+  listDownloadCacheChapters: vi.fn(),
+}));
 vi.mock("../lib/use-novel-cover-source", () => ({ useNovelCoverSource: () => null }));
 vi.mock("../lib/plugins/manager", () => ({ pluginManager: { getPlugin: () => undefined } }));
 

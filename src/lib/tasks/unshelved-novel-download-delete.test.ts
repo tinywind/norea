@@ -1,11 +1,16 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined) }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async () => ({ value: null, effects: {} })),
+}));
 vi.mock("../../db/queries/content-deletion", () => ({
   listNovelDeletionChapterIds: vi.fn(),
   clearNovelDownloadFiles: vi.fn(async (_novel: unknown, remove: () => Promise<void>) => remove()),
 }));
-vi.mock("../../db/work-metadata", () => ({ forgetNovelMetadataFile: vi.fn() }));
+vi.mock("../../db/work-metadata", () => ({
+  forgetNovelMetadataFile: vi.fn(),
+  rememberKnownNovelMetadataFile: vi.fn(),
+}));
 vi.mock("../chapter-storage-transfer", () => ({ removeChapterStorageDirectory: vi.fn(async () => undefined) }));
 vi.mock("../novel-cover-storage", () => ({ clearNovelCoverDisplayCache: vi.fn() }));
 vi.mock("./chapter-download", () => ({ discardQueuedChapterDownloads: vi.fn(async () => undefined) }));

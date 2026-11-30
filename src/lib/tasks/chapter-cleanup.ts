@@ -1,5 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
 import { listChapterCleanupCandidates, reconcileCleanedChapter, type ChapterCleanupCandidate } from "../../db/queries/chapter-cleanup";
+import { removeChapterDownloadQueueJobs } from "../../db/queries/chapter-download-queue";
 import { useContentSyncStore } from "../../store/content-sync";
 import {
   chapterCleanupInventorySkip,
@@ -105,7 +105,7 @@ export async function runChapterCleanup(preview: ChapterCleanupPreview, options:
         discardQueuedChapterDownloads([chapterId]);
         await cancelChapterDownloadTasks([chapterId]);
         await waitForChapterDownloadQueueMutations();
-        if (isTauriRuntime()) await invoke("chapter_download_queue_remove", { chapterIds: [chapterId] });
+        if (isTauriRuntime()) await removeChapterDownloadQueueJobs([chapterId]);
         await waitForChapterDownloadWrites([chapterId]);
         signal?.throwIfAborted();
         return runWorkContentStorageOperation(candidate.identity.novel.pluginId, candidate.novelPath, async (): Promise<ChapterCleanupTargetResult> => {
@@ -242,7 +242,7 @@ export async function runFinishedChapterCleanupTask(
               await cancelChapterDownloadTasks([chapterId]);
               await waitForChapterDownloadQueueMutations();
               if (isTauriRuntime()) {
-                await invoke("chapter_download_queue_remove", { chapterIds: [chapterId] });
+                await removeChapterDownloadQueueJobs([chapterId]);
               }
               await waitForChapterDownloadWrites([chapterId]);
               signal?.throwIfAborted();

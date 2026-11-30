@@ -74,6 +74,9 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (command === "plugin_vpn_sync_stored_profiles") {
       return null;
     }
+    if (command === "db_chapter_backfill_payload_digests") {
+      return { processed: 0, nextAfterChapterId: null, remaining: 0 };
+    }
     if (
       command === "db_source_renumber_list_journals" ||
       command === "db_novel_merge_list_storage_journals"

@@ -1,15 +1,8 @@
 import type { DatabaseReadMode } from "../client";
 import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import type { NovelFreshness } from "../schema";
 
-export interface NovelFreshness {
-  novelId: number;
-  /** Unix seconds of the last check for new chapters, successful or not. */
-  lastCheckedAt: number | null;
-  lastSuccessAt: number | null;
-  consecutiveFailures: number;
-  lastNewChapterAt: number | null;
-  coverFetchedAt: number | null;
-}
+export type { NovelFreshness };
 
 export async function getNovelFreshness(
   novelId: number,

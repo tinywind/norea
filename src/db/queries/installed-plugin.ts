@@ -1,28 +1,12 @@
 import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import type { InstalledPlugin } from "../schema";
 
-export interface InstalledPluginRow {
-  id: string;
-  name: string;
-  lang: string;
-  version: string;
-  iconUrl: string;
-  sourceUrl: string;
-  sourceCode: string;
+/** Persisted plugin row with Unix-seconds `installedAt` over Rust IPC. */
+export type InstalledPluginRow = Omit<InstalledPlugin, "installedAt"> & {
   installedAt: number;
-  /** The publishing repository updates come from; null when unknown. */
-  repositoryUrl: string | null;
-}
+};
 
-export interface UpsertInstalledPluginInput {
-  id: string;
-  name: string;
-  lang: string;
-  version: string;
-  iconUrl: string;
-  sourceUrl: string;
-  sourceCode: string;
-  repositoryUrl: string | null;
-}
+export type UpsertInstalledPluginInput = Omit<InstalledPlugin, "installedAt">;
 
 export async function listInstalledPlugins(): Promise<InstalledPluginRow[]> {
   return invokeDbQuery<InstalledPluginRow[]>("db_plugin_list_installed");

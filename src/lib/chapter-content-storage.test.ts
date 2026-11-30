@@ -35,7 +35,6 @@ import {
   restoreChapterContentStorageMirror,
   saveStoredChapterContent,
   saveStoredChapterPartialContent,
-  writeStoredChapterContentMirror,
 } from "./chapter-content-storage";
 import { isAndroidRuntime, isTauriRuntime } from "./tauri-runtime";
 
@@ -522,7 +521,7 @@ describe("chapter content storage", () => {
     await expect(readStoredChapterContentMirror(10)).resolves.toBe(
       "<p>android</p>",
     );
-    await writeStoredChapterContentMirror(10, "<p>android</p>");
+    await saveStoredChapterContent(10, "<p>android</p>");
     await clearStoredChapterContentMirror(10);
 
     expect(invokeMock).toHaveBeenCalledWith(

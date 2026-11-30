@@ -39,14 +39,12 @@ import {
 import { OverflowMenu, type OverflowMenuItem } from "../components/ui/OverflowMenu";
 import { SelectionAction, SelectionBar } from "../components/ui/SelectionBar";
 import {
+  listDownloadCacheChapters,
+  listDownloadCacheNovels,
   type DownloadCacheChapter,
   type DownloadCacheNovel,
 } from "../db/queries/download-cache";
 import { scheduleDownloadCacheMediaBytesBackfill } from "../lib/download-cache-media";
-import {
-  loadDownloadCacheChapters,
-  loadDownloadCacheNovels,
-} from "../lib/download-cache-loaders";
 import { enqueueChapterMediaRepair } from "../lib/tasks/chapter-download";
 import { confirmContentDeletion } from "../store/content-deletion";
 import { showErrorToast } from "../lib/runtime/error-toast";
@@ -254,7 +252,7 @@ function DownloadCacheChapters({
   const chapters = useQuery({
     meta: { errorPresentation: "inline" },
     queryKey: [...DOWNLOAD_CACHE_QUERY_KEY, "chapters", novel.novelId] as const,
-    queryFn: () => loadDownloadCacheChapters(novel.novelId),
+    queryFn: () => listDownloadCacheChapters(novel.novelId),
   });
   const deleteChapter = useMutation({
     mutationFn: (chapter: DownloadCacheChapter) =>
@@ -394,7 +392,7 @@ function DownloadCacheNovelCard({
     mutationFn: async () => {
       const chapters = await queryClient.fetchQuery({
         queryKey: [...DOWNLOAD_CACHE_QUERY_KEY, "chapters", novel.novelId] as const,
-        queryFn: () => loadDownloadCacheChapters(novel.novelId),
+        queryFn: () => listDownloadCacheChapters(novel.novelId),
       });
       const remembered = useReaderStore.getState().lastReadChapterByNovel[novel.novelId];
       return downloadedChapterToRead(chapters, remembered);
@@ -623,7 +621,7 @@ export function DownloadsStorageView({
   const query = useQuery({
     meta: { errorPresentation: "inline" },
     queryKey: DOWNLOAD_CACHE_QUERY_KEY,
-    queryFn: loadDownloadCacheNovels,
+    queryFn: listDownloadCacheNovels,
   });
 
   useEffect(() => {

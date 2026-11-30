@@ -235,8 +235,9 @@ export function NovelMergePage({ sourceNovelId }: NovelMergePageProps) {
   );
   const targetPlugins = useMemo(
     () =>
-      [...(installedPluginsQuery.data ?? [])]
-        .sort((a, b) => a.name.localeCompare(b.name)),
+      [...(installedPluginsQuery.data ?? [])].sort(
+        (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+      ),
     [installedPluginsQuery.data],
   );
 

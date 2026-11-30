@@ -9,8 +9,13 @@ vi.mock("../../db/queries/chapter", () => ({
   markChapterMediaRepairPending: vi.fn(),
 }));
 vi.mock("../../db/queries/novel", () => ({ getNovelById: vi.fn() }));
-vi.mock("../../db/work-metadata", () => ({ refreshStoredNovelChapterDownloads: vi.fn() }));
-vi.mock("../../db/queries/chapter-download-queue", () => ({
+vi.mock("../../db/work-metadata", () => ({
+  refreshStoredNovelChapterDownloads: vi.fn(),
+  forgetNovelMetadataFile: vi.fn(),
+  rememberKnownNovelMetadataFile: vi.fn(),
+}));
+vi.mock("../../db/queries/chapter-download-queue", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../db/queries/chapter-download-queue")>()),
   listOrdinaryChapterDownloadJobs: vi.fn(async () => []),
   adoptOrdinaryChapterDownloadJobs: vi.fn(async () => []),
 }));
@@ -73,7 +78,7 @@ function submit(key: string, batch: ChapterDownloadJob[]) {
 
 beforeEach(() => {
   tauriMocks.invoke.mockReset();
-  tauriMocks.invoke.mockImplementation(async () => undefined);
+  tauriMocks.invoke.mockImplementation(async () => ({ value: null, effects: {} }));
 });
 
 afterEach(() => {
@@ -105,6 +110,7 @@ it("shows every selected chapter while the persistent queue write is still pendi
   const write = new Promise<void>((resolve) => { releaseWrite = resolve; });
   tauriMocks.invoke.mockImplementation(async (command: string) => {
     if (command === "chapter_download_queue_enqueue") await write;
+    return { value: null, effects: {} };
   });
   const handle = submit("held-write", jobs());
   let materialized = false;

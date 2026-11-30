@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import { getDownloadRecoveryPolicy, type DownloadRecoveryPolicy } from "../../store/download-recovery";
 import { downloadRecovery, downloadRecoveryKey, isDownloadRecoveryNextProfile } from "./download-recovery";
 import { getChapterById, listExistingChapterIds, markChapterMediaRepairPending, type ChapterRow } from "../../db/queries/chapter";
@@ -6,7 +5,10 @@ import { getNovelById } from "../../db/queries/novel";
 import { refreshStoredNovelChapterDownloads } from "../../db/work-metadata";
 import {
   adoptOrdinaryChapterDownloadJobs,
+  enqueueChapterDownloadQueueJobs,
+  leaseChapterDownloadQueueJobs,
   listOrdinaryChapterDownloadJobs,
+  removeChapterDownloadQueueJobs,
   type StoredQueuedChapterDownload,
 } from "../../db/queries/chapter-download-queue";
 import { ContentServerError, ContentServerTransportError } from "../content-sync/client";
@@ -708,14 +710,14 @@ async function enqueueBackendChapterDownloadJobs(
 ): Promise<void> {
   if (jobs.length === 0) return;
   downloadRecovery.register(jobs, recoveryPolicy);
-  await invoke("chapter_download_queue_enqueue", { jobs });
+  await enqueueChapterDownloadQueueJobs(jobs);
 }
 
 async function removeBackendChapterDownloadJobs(
   chapterIds: number[],
 ): Promise<void> {
   if (chapterIds.length === 0) return;
-  await invoke("chapter_download_queue_remove", { chapterIds });
+  await removeChapterDownloadQueueJobs(chapterIds);
   notifyChapterDownloadsSettled();
 }
 
@@ -726,13 +728,7 @@ async function leaseBackendChapterDownloadJobs(
     excludedChapterIds?: readonly number[];
   },
 ): Promise<ChapterDownloadJob[]> {
-  const excludedPluginIds = filters?.excludedPluginIds?.filter((id) => id.trim().length > 0);
-  const excludedChapterIds = filters?.excludedChapterIds?.filter((id) => Number.isSafeInteger(id) && id > 0);
-  const jobs = await invoke<unknown[]>("chapter_download_queue_lease", {
-    limit: Number.isFinite(limit) ? limit : null,
-    ...(excludedPluginIds?.length ? { excludedPluginIds } : {}),
-    ...(excludedChapterIds?.length ? { excludedChapterIds } : {}),
-  });
+  const jobs = await leaseChapterDownloadQueueJobs(limit, filters);
   const pendingJobs: ChapterDownloadJob[] = [];
   const jobsById = new Map<number, ChapterDownloadJob>();
   for (const item of jobs) {

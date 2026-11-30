@@ -23,6 +23,7 @@ const VALID_MANIFEST: BackupManifest = {
       artist: null,
       status: null,
       genres: null,
+      rating: null,
       inLibrary: true,
       isLocal: false,
       createdAt: 1_700_000_000,
@@ -125,7 +126,7 @@ const VALID_MANIFEST: BackupManifest = {
 };
 
 describe("encodeBackupManifest + parseBackupManifest", () => {
-  it("round-trips stable category IDs while accepting earlier version-6 categories", () => {
+  it("round-trips stable category IDs while accepting categories without a stableId", () => {
     const categories = [
       ...VALID_MANIFEST.categories,
       { id: 7, name: "Favorites", sort: 1, isSystem: false, stableId: "legacy-deadbeef" },
@@ -266,6 +267,27 @@ describe("encodeBackupManifest + parseBackupManifest", () => {
     }));
     expect(parsed.novels[0]?.libraryAddedAt).toBeNull();
     expect(parsed.novels[0]?.lastReadAt).toBeNull();
+  });
+
+  it("round-trips novel rating and accepts older version-7 manifests omitting rating", () => {
+    const withRating = parseBackupManifest(encodeBackupManifest({
+      ...VALID_MANIFEST,
+      novels: [{ ...VALID_MANIFEST.novels[0]!, rating: 4.5 }],
+    }));
+    expect(withRating.novels[0]?.rating).toBe(4.5);
+
+    const legacyNovel: Record<string, unknown> = { ...VALID_MANIFEST.novels[0]! };
+    delete legacyNovel.rating;
+    const withoutRating = parseBackupManifest(JSON.stringify({
+      ...VALID_MANIFEST,
+      novels: [legacyNovel],
+    }));
+    expect(withoutRating.novels[0]?.rating).toBeNull();
+
+    expect(() => parseBackupManifest(JSON.stringify({
+      ...VALID_MANIFEST,
+      novels: [{ ...VALID_MANIFEST.novels[0]!, rating: "4.5" }],
+    }))).toThrow(/novels contains a malformed entry/);
   });
 
 });

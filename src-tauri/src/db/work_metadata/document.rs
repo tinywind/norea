@@ -286,6 +286,23 @@ pub fn merge_incoming_novel_metadata(
         chapters = ChaptersMap::from_entries(chapter_composition_catalog(comp));
     }
 
+    let status = match current {
+        Some(curr) => {
+            let incoming_status = incoming.novel.status.as_deref();
+            let current_status = curr.novel.status.as_deref();
+            let keep_current = !incoming_status.is_some_and(|text| !text.trim().is_empty())
+                || (!incoming.novel.is_local
+                    && current_status.is_some_and(crate::db::novel::is_novel_status)
+                    && !incoming_status.is_some_and(crate::db::novel::is_novel_status));
+            if keep_current {
+                curr.novel.status.clone()
+            } else {
+                incoming.novel.status.clone()
+            }
+        }
+        None => incoming.novel.status.clone(),
+    };
+
     let candidate = NovelMetadataV1Dto {
         schema_version: 1,
         identity: incoming.identity.clone(),
@@ -294,7 +311,7 @@ pub fn merge_incoming_novel_metadata(
             author: pick_str(&incoming.novel.author, current.map(|c| &c.novel.author)),
             artist: pick_str(&incoming.novel.artist, current.map(|c| &c.novel.artist)),
             summary: pick_str(&incoming.novel.summary, current.map(|c| &c.novel.summary)),
-            status: pick_str(&incoming.novel.status, current.map(|c| &c.novel.status)),
+            status,
             genres: pick_str(&incoming.novel.genres, current.map(|c| &c.novel.genres)),
             rating: incoming
                 .novel
@@ -329,5 +346,60 @@ mod tests {
             stored_novel_metadata_fingerprint(&metadata).unwrap(),
             stored_novel_metadata_fingerprint(&normalized).unwrap()
         );
+    }
+
+    fn metadata_with_status(
+        plugin_id: &str,
+        status: Option<&str>,
+        is_local: bool,
+    ) -> NovelMetadataV1Dto {
+        NovelMetadataV1Dto {
+            schema_version: 1,
+            identity: WorkMetadataIdentityDto {
+                plugin_id: plugin_id.to_string(),
+                novel_id: "work-1".to_string(),
+                novel_path: "/work".to_string(),
+            },
+            novel: WorkMetadataNovelDto {
+                name: "Work".to_string(),
+                author: None,
+                artist: None,
+                summary: None,
+                status: status.map(str::to_string),
+                genres: None,
+                rating: None,
+                is_local,
+            },
+            cover: None,
+            chapters: ChaptersMap::new(),
+            chapter_composition: None,
+        }
+    }
+
+    #[test]
+    fn merge_incoming_novel_metadata_preserves_canonical_status_for_non_local_works() {
+        let current = metadata_with_status("demo", Some("Completed"), false);
+
+        for retired in ["Unknown", "Licensed", "Publishing Finished", "  "] {
+            let incoming = metadata_with_status("demo", Some(retired), false);
+            let merged = merge_incoming_novel_metadata(Some(&current), &incoming).unwrap();
+            assert_eq!(merged.novel.status.as_deref(), Some("Completed"));
+        }
+
+        let canonical_update = metadata_with_status("demo", Some("On Hiatus"), false);
+        let merged_canonical =
+            merge_incoming_novel_metadata(Some(&current), &canonical_update).unwrap();
+        assert_eq!(merged_canonical.novel.status.as_deref(), Some("On Hiatus"));
+
+        let missing_incoming = metadata_with_status("demo", None, false);
+        let merged_missing =
+            merge_incoming_novel_metadata(Some(&current), &missing_incoming).unwrap();
+        assert_eq!(merged_missing.novel.status.as_deref(), Some("Completed"));
+
+        let local_current = metadata_with_status("local", Some("Completed"), true);
+        let local_incoming = metadata_with_status("local", Some("Custom"), true);
+        let merged_local =
+            merge_incoming_novel_metadata(Some(&local_current), &local_incoming).unwrap();
+        assert_eq!(merged_local.novel.status.as_deref(), Some("Custom"));
     }
 }

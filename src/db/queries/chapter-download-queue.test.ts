@@ -8,9 +8,12 @@ import {
   adoptOrdinaryChapterDownloadJobs,
   cancelPendingVpnDownloadBatch,
   cancelPendingVpnDownloadJobs,
+  enqueueChapterDownloadQueueJobs,
   enqueuePendingVpnDownloadJobs,
+  leaseChapterDownloadQueueJobs,
   listOrdinaryChapterDownloadJobs,
   listPendingVpnDownloadJobs,
+  removeChapterDownloadQueueJobs,
   setPendingVpnDownloadJobsPaused,
 } from "./chapter-download-queue";
 
@@ -161,6 +164,42 @@ describe("chapter-download-queue IPC boundary", () => {
       3,
       "db_download_queue_cancel_pending_vpn_batch",
       { batchId: "run-a" },
+    );
+  });
+
+  it("routes ordinary queue enqueue, remove, and lease through DbMutationEnvelope IPC", async () => {
+    await enqueueChapterDownloadQueueJobs([]);
+    await removeChapterDownloadQueueJobs([]);
+    expect(mockedInvoke).not.toHaveBeenCalled();
+
+    const first = job(10);
+    mockedInvoke.mockResolvedValueOnce({ value: null, effects: {} });
+    mockedInvoke.mockResolvedValueOnce({ value: null, effects: {} });
+    mockedInvoke.mockResolvedValueOnce({ value: [first], effects: {} });
+
+    await enqueueChapterDownloadQueueJobs([first]);
+    await removeChapterDownloadQueueJobs([10]);
+    await expect(
+      leaseChapterDownloadQueueJobs(5, {
+        excludedPluginIds: ["blocked", "   "],
+        excludedChapterIds: [1, -2, 0],
+      }),
+    ).resolves.toEqual([first]);
+
+    expect(mockedInvoke).toHaveBeenNthCalledWith(
+      1,
+      "chapter_download_queue_enqueue",
+      { jobs: [first] },
+    );
+    expect(mockedInvoke).toHaveBeenNthCalledWith(
+      2,
+      "chapter_download_queue_remove",
+      { chapterIds: [10] },
+    );
+    expect(mockedInvoke).toHaveBeenNthCalledWith(
+      3,
+      "chapter_download_queue_lease",
+      { limit: 5, excludedPluginIds: ["blocked"], excludedChapterIds: [1] },
     );
   });
 });

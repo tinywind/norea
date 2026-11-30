@@ -382,6 +382,19 @@ async fn restore_database(source: &Path, pool: &SqlitePool) -> Result<(), String
             if has_table("novel_stats") {
                 sqlx::query("UPDATE novel_stats SET chapters_downloaded=0").execute(&mut *connection).await.map_err(failure)?;
             }
+            for table in [
+                "work_metadata_cache_state",
+                "work_metadata_file_cache",
+                "work_metadata_directory_cache",
+                "chapter_payload_digest",
+            ] {
+                if has_table(table) {
+                    sqlx::query(AssertSqlSafe(format!("DELETE FROM {table}")))
+                        .execute(&mut *connection)
+                        .await
+                        .map_err(failure)?;
+                }
+            }
             for (kind, _, sql) in &objects {
                 if kind == "trigger" { sqlx::query(AssertSqlSafe(sql.as_str())).execute(&mut *connection).await.map_err(failure)?; }
             }
@@ -1374,6 +1387,14 @@ mod tests {
         }
         pool.execute("INSERT INTO repository(url,priority,enabled) VALUES('https://plugins.example.test/index.json',1,1),('https://second.example.test/index.json',2,0); INSERT INTO installed_plugin(id,name,lang,version,icon_url,source_url,source_code,repository_url) VALUES('test','Test','en','1','','https://plugins.example.test/test.js','full plugin source','https://plugins.example.test/index.json'); INSERT INTO novel(id,plugin_id,path,name,in_library) VALUES(1,'test','/novel','Saved novel',1); INSERT INTO category(id,name,sort) VALUES(1,'Saved category',0); INSERT INTO novel_category(novel_id,category_id) VALUES(1,1); INSERT INTO chapter(novel_id,path,name,position,progress,bookmark,is_downloaded,content_bytes,media_bytes,stored_content_type) VALUES(1,'/chapter','Saved chapter',1,42,1,1,123,456,'html');").await.unwrap();
         pool.execute("INSERT INTO work_metadata_commit VALUES(1, 'source')").await.unwrap();
+        pool.execute(
+            "INSERT INTO work_metadata_cache_state(id) VALUES(1); \
+             INSERT INTO work_metadata_file_cache(plugin_id,path,novel_id,directory,fingerprint) VALUES('test','/novel',1,'contents/test/saved','source-fp'); \
+             INSERT INTO work_metadata_directory_cache(chapter_id,novel_id,directory) VALUES(1,1,'contents/test/saved/1'); \
+             INSERT INTO chapter_payload_digest(chapter_id,storage_dir,storage_signature,body_sha256,body_bytes,payload_hash) VALUES(1,'contents/test/saved/1','sig-src','sha-src',123,'hash-src');",
+        )
+        .await
+        .unwrap();
         let snapshot = dir.path().join("snapshot.db");
         sqlx::query("VACUUM INTO ?")
             .bind(snapshot.to_str().unwrap())
@@ -1447,6 +1468,21 @@ mod tests {
                 .unwrap(),
             0
         );
+        for table in [
+            "work_metadata_cache_state",
+            "work_metadata_file_cache",
+            "work_metadata_directory_cache",
+            "chapter_payload_digest",
+        ] {
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap(),
+                0,
+                "{table} must be cleared on full-device restore"
+            );
+        }
         pool.execute("UPDATE chapter SET is_downloaded=1")
             .await
             .unwrap();
@@ -1457,6 +1493,103 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn full_device_restore_allows_post_restore_metadata_recovery_and_digest_backfill() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("current.db");
+        let database = crate::database::open_and_migrate_pools(&db_path).await.unwrap();
+        let pool = database.writer();
+        pool.execute(
+            "INSERT INTO novel(id,plugin_id,source_novel_id,path,name,in_library) \
+               VALUES(1,'test','saved-novel','/novel','Saved novel',1); \
+             INSERT INTO chapter(id,novel_id,path,name,chapter_number,position,is_downloaded,content_bytes,stored_content_type) \
+               VALUES(1,1,'/chapter','Saved chapter','1',1,1,12,'html'); \
+             INSERT INTO work_metadata_cache_state(id) VALUES(1); \
+             INSERT INTO work_metadata_file_cache(plugin_id,path,novel_id,directory,fingerprint) \
+               VALUES('test','/novel',1,'contents/test/saved-novel','stale-source-fp'); \
+             INSERT INTO work_metadata_directory_cache(chapter_id,novel_id,directory) \
+               VALUES(1,1,'contents/test/saved-novel/1'); \
+             INSERT INTO chapter_payload_digest(chapter_id,storage_dir,storage_signature,body_sha256,body_bytes,payload_hash) \
+               VALUES(1,'contents/test/saved-novel/1','stale-sig','stale-sha',12,'stale-hash');",
+        )
+        .await
+        .unwrap();
+        let snapshot = dir.path().join("snapshot.db");
+        sqlx::query("VACUUM INTO ?")
+            .bind(snapshot.to_str().unwrap())
+            .execute(pool)
+            .await
+            .unwrap();
+
+        restore_database(&snapshot, pool).await.unwrap();
+
+        let target_root = dir.path().join("target-media");
+        fs::create_dir_all(&target_root).unwrap();
+        let recovery_state = crate::db::work_metadata::WorkMetadataRecoveryState::default();
+        let token = recovery_state.start_generation();
+        crate::db::work_metadata::recover_work_metadata_at(
+            pool,
+            Some(target_root.clone()),
+            false,
+            &recovery_state,
+            token,
+            |_| {},
+        )
+        .await
+        .expect("post-restore metadata recovery should succeed on empty target folder");
+
+        crate::db::tx::with_write_tx(
+            pool,
+            crate::db::tx::TxOptions {
+                metadata_root: crate::db::tx::MetadataRoot::Path(target_root.clone()),
+                ..crate::db::tx::TxOptions::default()
+            },
+            |conn, _ctx| {
+                Box::pin(async move {
+                    sqlx::query("UPDATE novel SET name = 'Renamed after restore' WHERE id = 1")
+                        .execute(&mut *conn)
+                        .await
+                        .map(|_| ())
+                        .map_err(|err| err.to_string())
+                })
+            },
+        )
+        .await
+        .expect("editing a restored novel must publish cleanly without stale file cache errors");
+        assert!(
+            target_root.join("contents/test/saved-novel/novel.json").is_file(),
+            "novel metadata file should be written to the target content root"
+        );
+
+        let chapter_dir = target_root.join("contents/test/saved-novel/1");
+        fs::create_dir_all(&chapter_dir).unwrap();
+        fs::write(chapter_dir.join("content.html"), "<p>fresh</p>").unwrap();
+        sqlx::query(
+            "UPDATE chapter SET is_downloaded = 1, content_bytes = 12, stored_content_type = 'html' WHERE id = 1",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let backfill = crate::db::chapter_digest::backfill_payload_digests_at(
+            &database,
+            target_root,
+            0,
+            10,
+        )
+        .await
+        .expect("digest backfill after restore should succeed");
+        assert_eq!(backfill.processed, 1);
+        let payload_hash: String = sqlx::query_scalar(
+            "SELECT payload_hash FROM chapter_payload_digest WHERE chapter_id = 1",
+        )
+        .fetch_one(database.reader())
+        .await
+        .unwrap();
+        assert_ne!(payload_hash, "stale-hash");
+        database.close().await;
     }
 
     #[tokio::test]

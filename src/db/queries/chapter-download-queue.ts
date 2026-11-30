@@ -134,3 +134,37 @@ export async function setPendingVpnDownloadJobsPaused(
     { batchId, chapterIds: ids, paused },
   );
 }
+
+export async function enqueueChapterDownloadQueueJobs(
+  jobs: readonly ChapterDownloadJob[],
+): Promise<void> {
+  if (jobs.length === 0) return;
+  await invokeDbMutation("chapter_download_queue_enqueue", { jobs });
+}
+
+export async function removeChapterDownloadQueueJobs(
+  chapterIds: readonly number[],
+): Promise<void> {
+  if (chapterIds.length === 0) return;
+  await invokeDbMutation("chapter_download_queue_remove", { chapterIds });
+}
+
+export async function leaseChapterDownloadQueueJobs(
+  limit?: number,
+  filters?: {
+    excludedPluginIds?: readonly string[];
+    excludedChapterIds?: readonly number[];
+  },
+): Promise<unknown[]> {
+  const excludedPluginIds = filters?.excludedPluginIds?.filter(
+    (id) => id.trim().length > 0,
+  );
+  const excludedChapterIds = filters?.excludedChapterIds?.filter(
+    (id) => Number.isSafeInteger(id) && id > 0,
+  );
+  return invokeDbMutation<unknown[]>("chapter_download_queue_lease", {
+    limit: Number.isFinite(limit) ? limit : null,
+    ...(excludedPluginIds?.length ? { excludedPluginIds } : {}),
+    ...(excludedChapterIds?.length ? { excludedChapterIds } : {}),
+  });
+}

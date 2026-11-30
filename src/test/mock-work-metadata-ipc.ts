@@ -1037,7 +1037,7 @@ export function createWorkMetadataIpcHandler(
           ] = await Promise.all([
             db.select<Array<Record<string, unknown>>>(
               `SELECT id, plugin_id AS pluginId, source_novel_id AS sourceNovelId, path, name, cover, summary,
-                      author, artist, status, genres, in_library AS inLibrary, is_local AS isLocal,
+                      author, artist, status, genres, rating, in_library AS inLibrary, is_local AS isLocal,
                       created_at AS createdAt, updated_at AS updatedAt, library_added_at AS libraryAddedAt,
                       last_read_at AS lastReadAt,
                       (SELECT payload FROM novel_chapter_composition WHERE novel_id = novel.id) AS chapterCompositionPayload

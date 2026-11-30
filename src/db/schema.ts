@@ -10,53 +10,115 @@ import {
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
+// Content sync caches and local change journal.
 export const contentSyncCacheTable = sqliteTable("content_sync_cache", {
   cacheKey: text("cache_key").primaryKey().notNull(),
   payload: text("payload").notNull(),
 });
 
-export const workMetadataDirtyTable = sqliteTable("work_metadata_dirty", {
-  pluginId: text("plugin_id").notNull(),
-  path: text("path").notNull(),
-}, (table) => ({ identity: primaryKey({ columns: [table.pluginId, table.path] }) }));
-
-export const workMetadataCommitTable = sqliteTable("work_metadata_commit", {
+export const contentSyncOriginTable = sqliteTable("content_sync_origin", {
   id: integer("id").primaryKey(),
-  token: text("token").notNull(),
-}, (table) => ({ singleton: check("work_metadata_commit_singleton", sql`${table.id}=1`) }));
+  remote: integer("remote").notNull().default(0),
+});
 
-export const workMetadataCacheStateTable = sqliteTable("work_metadata_cache_state", {
-  id: integer("id").primaryKey(),
-}, (table) => ({ singleton: check("work_metadata_cache_state_singleton", sql`${table.id}=1`) }));
+export const contentSyncJournalTable = sqliteTable(
+  "content_sync_journal",
+  {
+    sequence: integer("sequence").primaryKey({ autoIncrement: true }),
+    stateKey: text("state_key").notNull(),
+  },
+  (t) => ({
+    keyIdx: index("content_sync_journal_key_idx").on(t.stateKey, t.sequence),
+  }),
+);
 
-export const workMetadataFileCacheTable = sqliteTable("work_metadata_file_cache", {
-  pluginId: text("plugin_id").notNull(),
-  path: text("path").notNull(),
-  novelId: integer("novel_id").notNull(),
-  directory: text("directory").notNull(),
-  fingerprint: text("fingerprint").notNull(),
-}, (table) => ({ identity: primaryKey({ columns: [table.pluginId, table.path] }) }));
+// Work metadata caches, dirty tracking, and publication receipt.
+export const workMetadataDirtyTable = sqliteTable(
+  "work_metadata_dirty",
+  {
+    pluginId: text("plugin_id").notNull(),
+    path: text("path").notNull(),
+  },
+  (table) => ({
+    identity: primaryKey({ columns: [table.pluginId, table.path] }),
+  }),
+);
 
-export const workMetadataSyncJournalTable = sqliteTable("work_metadata_sync_journal", {
-  pluginId: text("plugin_id").notNull(),
-  path: text("path").notNull(),
-  revision: integer("revision").notNull(),
-}, (table) => ({ identity: primaryKey({ columns: [table.pluginId, table.path] }) }));
+export const workMetadataCommitTable = sqliteTable(
+  "work_metadata_commit",
+  {
+    id: integer("id").primaryKey(),
+    token: text("token").notNull(),
+  },
+  (table) => ({
+    singleton: check("work_metadata_commit_singleton", sql`${table.id}=1`),
+  }),
+);
 
-export const workMetadataDirectoryCacheTable = sqliteTable("work_metadata_directory_cache", {
-  chapterId: integer("chapter_id").primaryKey(),
-  novelId: integer("novel_id").notNull(),
-  directory: text("directory").notNull(),
-}, (table) => ({ novelIdx: index("work_metadata_directory_novel").on(table.novelId) }));
+export const workMetadataCacheStateTable = sqliteTable(
+  "work_metadata_cache_state",
+  {
+    id: integer("id").primaryKey(),
+  },
+  (table) => ({
+    singleton: check("work_metadata_cache_state_singleton", sql`${table.id}=1`),
+  }),
+);
 
-export const workMetadataReadingStateTable = sqliteTable("work_metadata_reading_state", {
-  pluginId: text("plugin_id").notNull(),
-  novelPath: text("novel_path").notNull(),
-  chapterPath: text("chapter_path").notNull(),
-  progress: integer("progress").notNull(),
-  bookmark: integer("bookmark", { mode: "boolean" }).notNull(),
-  readAt: integer("read_at"),
-}, (table) => ({ identity: primaryKey({ columns: [table.pluginId, table.novelPath, table.chapterPath] }) }));
+export const workMetadataFileCacheTable = sqliteTable(
+  "work_metadata_file_cache",
+  {
+    pluginId: text("plugin_id").notNull(),
+    path: text("path").notNull(),
+    novelId: integer("novel_id").notNull(),
+    directory: text("directory").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+  },
+  (table) => ({
+    identity: primaryKey({ columns: [table.pluginId, table.path] }),
+  }),
+);
+
+export const workMetadataSyncJournalTable = sqliteTable(
+  "work_metadata_sync_journal",
+  {
+    pluginId: text("plugin_id").notNull(),
+    path: text("path").notNull(),
+    revision: integer("revision").notNull(),
+  },
+  (table) => ({
+    identity: primaryKey({ columns: [table.pluginId, table.path] }),
+  }),
+);
+
+export const workMetadataDirectoryCacheTable = sqliteTable(
+  "work_metadata_directory_cache",
+  {
+    chapterId: integer("chapter_id").primaryKey(),
+    novelId: integer("novel_id").notNull(),
+    directory: text("directory").notNull(),
+  },
+  (table) => ({
+    novelIdx: index("work_metadata_directory_novel").on(table.novelId),
+  }),
+);
+
+export const workMetadataReadingStateTable = sqliteTable(
+  "work_metadata_reading_state",
+  {
+    pluginId: text("plugin_id").notNull(),
+    novelPath: text("novel_path").notNull(),
+    chapterPath: text("chapter_path").notNull(),
+    progress: integer("progress").notNull(),
+    bookmark: integer("bookmark", { mode: "boolean" }).notNull(),
+    readAt: integer("read_at"),
+  },
+  (table) => ({
+    identity: primaryKey({
+      columns: [table.pluginId, table.novelPath, table.chapterPath],
+    }),
+  }),
+);
 
 // Novel: a title in the user's library or browsable from a source plugin.
 export const novelTable = sqliteTable(
@@ -94,26 +156,145 @@ export const novelTable = sqliteTable(
       t.pluginId,
       t.path,
     ),
-    pluginSourceIdUniq: uniqueIndex("novel_plugin_source_id_uniq").on(t.pluginId, sql`lower(${t.sourceNovelId})`),
+    pluginSourceIdUniq: uniqueIndex("novel_plugin_source_id_uniq").on(
+      t.pluginId,
+      sql`lower(${t.sourceNovelId})`,
+    ),
     inLibraryIdx: index("novel_in_library_idx").on(t.inLibrary),
   }),
 );
 
-// Chapter: one readable unit, owned by a novel.
-export const novelChapterCompositionTable = sqliteTable("novel_chapter_composition", {
-  novelId: integer("novel_id").primaryKey().notNull()
-    .references(() => novelTable.id, { onDelete: "cascade" }),
-  payload: text("payload").notNull(),
-});
+export const novelChapterCompositionTable = sqliteTable(
+  "novel_chapter_composition",
+  {
+    novelId: integer("novel_id")
+      .primaryKey()
+      .notNull()
+      .references(() => novelTable.id, { onDelete: "cascade" }),
+    payload: text("payload").notNull(),
+  },
+);
 
 // NovelOverride: user-set work metadata, kept apart from source metadata so
 // no source refresh or metadata install can change it.
 export const novelOverrideTable = sqliteTable("novel_override", {
-  novelId: integer("novel_id").primaryKey().notNull()
+  novelId: integer("novel_id")
+    .primaryKey()
+    .notNull()
     .references(() => novelTable.id, { onDelete: "cascade" }),
   payload: text("payload").notNull(),
 });
 
+// NovelStats: materialized counters used by Library lists. Keeping
+// this separate from novel metadata avoids scanning every chapter on
+// each Library entry render.
+export const novelStatsTable = sqliteTable(
+  "novel_stats",
+  {
+    novelId: integer("novel_id")
+      .primaryKey()
+      .references(() => novelTable.id, { onDelete: "cascade" }),
+    totalChapters: integer("total_chapters").notNull().default(0),
+    chaptersDownloaded: integer("chapters_downloaded").notNull().default(0),
+    chaptersUnread: integer("chapters_unread").notNull().default(0),
+    progressSum: integer("progress_sum").notNull().default(0),
+    readingProgress: integer("reading_progress").notNull().default(0),
+    lastChapterUpdatedAt: integer("last_chapter_updated_at")
+      .notNull()
+      .default(0),
+    updatedAt: integer("updated_at", { mode: "timestamp" })
+      .notNull()
+      .default(sql`(unixepoch())`),
+  },
+  (t) => ({
+    downloadedIdx: index("novel_stats_downloaded_idx").on(
+      t.chaptersDownloaded,
+    ),
+    unreadIdx: index("novel_stats_unread_idx").on(t.chaptersUnread),
+    totalIdx: index("novel_stats_total_idx").on(t.totalChapters),
+    lastChapterUpdatedIdx: index("novel_stats_last_chapter_updated_idx").on(
+      t.lastChapterUpdatedAt,
+    ),
+  }),
+);
+
+const NOVEL_DOWNLOAD_GOAL_KINDS = [
+  "keep_ahead",
+  "all_remaining",
+  "entire",
+  "none",
+] as const;
+
+/**
+ * A novel's persistent download intent; `count` is set only for keep-ahead goals.
+ * `none` is the user's explicit opt-out, which also stops the default keep-ahead.
+ */
+export const novelDownloadGoalTable = sqliteTable(
+  "novel_download_goal",
+  {
+    novelId: integer("novel_id")
+      .primaryKey()
+      .notNull()
+      .references(() => novelTable.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: NOVEL_DOWNLOAD_GOAL_KINDS }).notNull(),
+    count: integer("count"),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => ({
+    kindCheck: check(
+      "novel_download_goal_kind",
+      sql`${t.kind} IN ('keep_ahead', 'all_remaining', 'entire', 'none')`,
+    ),
+    countCheck: check(
+      "novel_download_goal_count",
+      sql`(${t.kind} = 'keep_ahead' AND ${t.count} > 0) OR (${t.kind} <> 'keep_ahead' AND ${t.count} IS NULL)`,
+    ),
+    updatedAtCheck: check(
+      "novel_download_goal_updated_at",
+      sql`${t.updatedAt} >= 0`,
+    ),
+  }),
+);
+
+/** When each novel was last checked for new chapters, and how its cover was last fetched (Unix seconds). */
+export const novelFreshnessTable = sqliteTable(
+  "novel_freshness",
+  {
+    novelId: integer("novel_id")
+      .primaryKey()
+      .notNull()
+      .references(() => novelTable.id, { onDelete: "cascade" }),
+    lastCheckedAt: integer("last_checked_at"),
+    lastSuccessAt: integer("last_success_at"),
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    lastNewChapterAt: integer("last_new_chapter_at"),
+    coverFetchedAt: integer("cover_fetched_at"),
+  },
+  (t) => ({
+    lastCheckedCheck: check(
+      "novel_freshness_last_checked",
+      sql`${t.lastCheckedAt} IS NULL OR ${t.lastCheckedAt} >= 0`,
+    ),
+    lastSuccessCheck: check(
+      "novel_freshness_last_success",
+      sql`${t.lastSuccessAt} IS NULL OR ${t.lastSuccessAt} >= 0`,
+    ),
+    failuresCheck: check(
+      "novel_freshness_failures",
+      sql`${t.consecutiveFailures} >= 0`,
+    ),
+    lastNewChapterCheck: check(
+      "novel_freshness_last_new_chapter",
+      sql`${t.lastNewChapterAt} IS NULL OR ${t.lastNewChapterAt} >= 0`,
+    ),
+    coverFetchedCheck: check(
+      "novel_freshness_cover_fetched",
+      sql`${t.coverFetchedAt} IS NULL OR ${t.coverFetchedAt} >= 0`,
+    ),
+  }),
+);
+
+// Chapter: one readable unit, owned by a novel.
 export const chapterTable = sqliteTable(
   "chapter",
   {
@@ -156,8 +337,15 @@ export const chapterTable = sqliteTable(
       .default(false),
   },
   (t) => ({
-    foundByCheckIdx: index("chapter_found_by_check_idx").on(t.foundByCheck, t.progress, t.foundAt),
-    foundByCheckCheck: check("chapter_found_by_check", sql`${t.foundByCheck} IN (0, 1)`),
+    foundByCheckIdx: index("chapter_found_by_check_idx").on(
+      t.foundByCheck,
+      t.progress,
+      t.foundAt,
+    ),
+    foundByCheckCheck: check(
+      "chapter_found_by_check",
+      sql`${t.foundByCheck} IN (0, 1)`,
+    ),
     novelPathUniq: uniqueIndex("chapter_novel_path_uniq").on(
       t.novelId,
       t.path,
@@ -228,161 +416,72 @@ export const chapterDownloadQueueTable = sqliteTable(
   }),
 );
 
-export const CHAPTER_DOWNLOAD_FAILURE_CLASSES = ["transient", "challenge", "content", "storage", "media-incomplete"] as const;
+export const CHAPTER_DOWNLOAD_FAILURE_CLASSES = [
+  "transient",
+  "challenge",
+  "content",
+  "storage",
+  "media-incomplete",
+] as const;
 
 // ChapterDownloadFailure: the last terminal failure of a chapter download and
 // its automatic retry budget. Cleared when the chapter downloads or is deleted.
-export const chapterDownloadFailureTable = sqliteTable("chapter_download_failure", {
-  chapterId: integer("chapter_id").primaryKey().notNull()
-    .references(() => chapterTable.id, { onDelete: "cascade" }),
-  pluginId: text("plugin_id").notNull(),
-  failureClass: text("failure_class", { enum: CHAPTER_DOWNLOAD_FAILURE_CLASSES }).notNull(),
-  messageSummary: text("message_summary").notNull(),
-  challengeUrl: text("challenge_url"),
-  attempts: integer("attempts").notNull(),
-  nextRetryAt: integer("next_retry_at"),
-  jobJson: text("job_json").notNull(),
-  updatedAt: integer("updated_at").notNull(),
-}, (t) => ({
-  sourceIdx: index("chapter_download_failure_source_idx").on(t.pluginId, t.failureClass),
-  classCheck: check("chapter_download_failure_class",
-    sql`${t.failureClass} IN ('transient', 'challenge', 'content', 'storage', 'media-incomplete')`),
-  attemptsCheck: check("chapter_download_failure_attempts", sql`${t.attempts} > 0`),
-  nextRetryCheck: check("chapter_download_failure_next_retry",
-    sql`${t.nextRetryAt} IS NULL OR ${t.nextRetryAt} >= 0`),
-  updatedAtCheck: check("chapter_download_failure_updated_at", sql`${t.updatedAt} >= 0`),
-}));
-
-export const NOVEL_DOWNLOAD_GOAL_KINDS = ["keep_ahead", "all_remaining", "entire", "none"] as const;
-
-/**
- * A novel's persistent download intent; `count` is set only for keep-ahead goals.
- * `none` is the user's explicit opt-out, which also stops the default keep-ahead.
- */
-export const novelDownloadGoalTable = sqliteTable("novel_download_goal", {
-  novelId: integer("novel_id").primaryKey().notNull()
-    .references(() => novelTable.id, { onDelete: "cascade" }),
-  kind: text("kind", { enum: NOVEL_DOWNLOAD_GOAL_KINDS }).notNull(),
-  count: integer("count"),
-  updatedAt: integer("updated_at").notNull(),
-}, (t) => ({
-  kindCheck: check("novel_download_goal_kind", sql`${t.kind} IN ('keep_ahead', 'all_remaining', 'entire', 'none')`),
-  countCheck: check("novel_download_goal_count",
-    sql`(${t.kind} = 'keep_ahead' AND ${t.count} > 0) OR (${t.kind} <> 'keep_ahead' AND ${t.count} IS NULL)`),
-  updatedAtCheck: check("novel_download_goal_updated_at", sql`${t.updatedAt} >= 0`),
-}));
-
-/** When each novel was last checked for new chapters, and how its cover was last fetched (Unix seconds). */
-export const novelFreshnessTable = sqliteTable("novel_freshness", {
-  novelId: integer("novel_id").primaryKey().notNull()
-    .references(() => novelTable.id, { onDelete: "cascade" }),
-  lastCheckedAt: integer("last_checked_at"),
-  lastSuccessAt: integer("last_success_at"),
-  consecutiveFailures: integer("consecutive_failures").notNull().default(0),
-  lastNewChapterAt: integer("last_new_chapter_at"),
-  coverFetchedAt: integer("cover_fetched_at"),
-}, (t) => ({
-  lastCheckedCheck: check("novel_freshness_last_checked", sql`${t.lastCheckedAt} IS NULL OR ${t.lastCheckedAt} >= 0`),
-  lastSuccessCheck: check("novel_freshness_last_success", sql`${t.lastSuccessAt} IS NULL OR ${t.lastSuccessAt} >= 0`),
-  failuresCheck: check("novel_freshness_failures", sql`${t.consecutiveFailures} >= 0`),
-  lastNewChapterCheck: check("novel_freshness_last_new_chapter", sql`${t.lastNewChapterAt} IS NULL OR ${t.lastNewChapterAt} >= 0`),
-  coverFetchedCheck: check("novel_freshness_cover_fetched", sql`${t.coverFetchedAt} IS NULL OR ${t.coverFetchedAt} >= 0`),
-}));
-
-/** Chapters the user deleted or cancelled while a goal covered them; goals do not request them again. */
-export const chapterDownloadGoalExclusionTable = sqliteTable("chapter_download_goal_exclusion", {
-  chapterId: integer("chapter_id").primaryKey().notNull()
-    .references(() => chapterTable.id, { onDelete: "cascade" }),
-  createdAt: integer("created_at").notNull(),
-}, (t) => ({
-  createdAtCheck: check("chapter_download_goal_exclusion_created_at", sql`${t.createdAt} >= 0`),
-}));
-
-export const vpnDownloadPlanTable = sqliteTable("vpn_download_plan", {
-  id: text("id").primaryKey().notNull(),
-  payload: text("payload").notNull(),
-  revision: integer("revision").notNull(),
-});
-
-export const vpnDownloadProfileIssueTable = sqliteTable("vpn_download_profile_issue", {
-  batchId: text("batch_id").notNull(),
-  ip: text("ip").notNull(),
-  profileId: text("profile_id").notNull(),
-  profileHash: text("profile_hash").notNull(),
-  planId: text("plan_id").notNull(),
-  rangeId: text("range_id").notNull(),
-  generation: integer("generation").notNull(),
-  cause: text("cause", { enum: ["captcha", "cloudflare", "connection-failed", "authentication-required", "tunnel-lost", "page-unresponsive", "site-forbidden"] }).notNull(),
-  recordedAt: integer("recorded_at").notNull(),
-  excluded: integer("excluded", { mode: "boolean" }).notNull(),
-  revision: integer("revision").notNull(),
-}, (t) => ({
-  pk: primaryKey({ columns: [t.batchId, t.ip] }),
-  generationCheck: check("vpn_profile_issue_generation", sql`${t.generation} >= 0`),
-  causeCheck: check("vpn_profile_issue_cause", sql`${t.cause} IN ('captcha', 'cloudflare', 'connection-failed', 'authentication-required', 'tunnel-lost', 'page-unresponsive', 'site-forbidden')`),
-  recordedAtCheck: check("vpn_profile_issue_recorded_at", sql`${t.recordedAt} >= 0`),
-  excludedCheck: check("vpn_profile_issue_excluded", sql`${t.excluded} IN (0, 1)`),
-  revisionCheck: check("vpn_profile_issue_revision", sql`${t.revision} > 0`),
-}));
-
-// DownloadCacheWork: resumable maintenance work for bulk cache deletion.
-export const downloadCacheWorkTable = sqliteTable(
-  "download_cache_work",
+export const chapterDownloadFailureTable = sqliteTable(
+  "chapter_download_failure",
   {
-    id: text("id").primaryKey().notNull(),
-    scope: text("scope").notNull(),
-    targetIdsJson: text("target_ids_json").notNull(),
-    title: text("title"),
-    status: text("status").notNull().default("queued"),
-    total: integer("total").notNull().default(0),
-    completed: integer("completed").notNull().default(0),
-    failed: integer("failed").notNull().default(0),
-    error: text("error"),
-    cancelRequested: integer("cancel_requested", { mode: "boolean" })
+    chapterId: integer("chapter_id")
+      .primaryKey()
       .notNull()
-      .default(false),
-    createdAtMs: integer("created_at_ms").notNull(),
-    updatedAtMs: integer("updated_at_ms").notNull(),
-    startedAtMs: integer("started_at_ms"),
-    finishedAtMs: integer("finished_at_ms"),
+      .references(() => chapterTable.id, { onDelete: "cascade" }),
+    pluginId: text("plugin_id").notNull(),
+    failureClass: text("failure_class", {
+      enum: CHAPTER_DOWNLOAD_FAILURE_CLASSES,
+    }).notNull(),
+    messageSummary: text("message_summary").notNull(),
+    challengeUrl: text("challenge_url"),
+    attempts: integer("attempts").notNull(),
+    nextRetryAt: integer("next_retry_at"),
+    jobJson: text("job_json").notNull(),
+    updatedAt: integer("updated_at").notNull(),
   },
   (t) => ({
-    statusIdx: index("download_cache_work_status_idx").on(
-      t.status,
-      t.updatedAtMs,
+    sourceIdx: index("chapter_download_failure_source_idx").on(
+      t.pluginId,
+      t.failureClass,
+    ),
+    classCheck: check(
+      "chapter_download_failure_class",
+      sql`${t.failureClass} IN ('transient', 'challenge', 'content', 'storage', 'media-incomplete')`,
+    ),
+    attemptsCheck: check(
+      "chapter_download_failure_attempts",
+      sql`${t.attempts} > 0`,
+    ),
+    nextRetryCheck: check(
+      "chapter_download_failure_next_retry",
+      sql`${t.nextRetryAt} IS NULL OR ${t.nextRetryAt} >= 0`,
+    ),
+    updatedAtCheck: check(
+      "chapter_download_failure_updated_at",
+      sql`${t.updatedAt} >= 0`,
     ),
   }),
 );
 
-// NovelStats: materialized counters used by Library lists. Keeping
-// this separate from novel metadata avoids scanning every chapter on
-// each Library entry render.
-export const novelStatsTable = sqliteTable(
-  "novel_stats",
+/** Chapters the user deleted or cancelled while a goal covered them; goals do not request them again. */
+export const chapterDownloadGoalExclusionTable = sqliteTable(
+  "chapter_download_goal_exclusion",
   {
-    novelId: integer("novel_id")
+    chapterId: integer("chapter_id")
       .primaryKey()
-      .references(() => novelTable.id, { onDelete: "cascade" }),
-    totalChapters: integer("total_chapters").notNull().default(0),
-    chaptersDownloaded: integer("chapters_downloaded").notNull().default(0),
-    chaptersUnread: integer("chapters_unread").notNull().default(0),
-    progressSum: integer("progress_sum").notNull().default(0),
-    readingProgress: integer("reading_progress").notNull().default(0),
-    lastChapterUpdatedAt: integer("last_chapter_updated_at")
       .notNull()
-      .default(0),
-    updatedAt: integer("updated_at", { mode: "timestamp" })
-      .notNull()
-      .default(sql`(unixepoch())`),
+      .references(() => chapterTable.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at").notNull(),
   },
   (t) => ({
-    downloadedIdx: index("novel_stats_downloaded_idx").on(
-      t.chaptersDownloaded,
-    ),
-    unreadIdx: index("novel_stats_unread_idx").on(t.chaptersUnread),
-    totalIdx: index("novel_stats_total_idx").on(t.totalChapters),
-    lastChapterUpdatedIdx: index("novel_stats_last_chapter_updated_idx").on(
-      t.lastChapterUpdatedAt,
+    createdAtCheck: check(
+      "chapter_download_goal_exclusion_created_at",
+      sql`${t.createdAt} >= 0`,
     ),
   }),
 );
@@ -427,61 +526,90 @@ export const novelCategoryTable = sqliteTable(
   }),
 );
 
-// Repository: plugin source registry URLs pointing at JSON catalogs of
-// available plugins. The available catalog merges the enabled ones; a lower
-// `priority` wins when several list the same plugin id.
-export const repositoryTable = sqliteTable(
-  "repository",
+// DownloadCacheWork: resumable maintenance work for bulk cache deletion.
+export const downloadCacheWorkTable = sqliteTable(
+  "download_cache_work",
   {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    url: text("url").notNull(),
-    name: text("name"),
-    addedAt: integer("added_at", { mode: "timestamp" })
+    id: text("id").primaryKey().notNull(),
+    scope: text("scope").notNull(),
+    targetIdsJson: text("target_ids_json").notNull(),
+    title: text("title"),
+    status: text("status").notNull().default("queued"),
+    total: integer("total").notNull().default(0),
+    completed: integer("completed").notNull().default(0),
+    failed: integer("failed").notNull().default(0),
+    error: text("error"),
+    cancelRequested: integer("cancel_requested", { mode: "boolean" })
       .notNull()
-      .default(sql`(unixepoch())`),
-    priority: integer("priority").notNull().default(1),
-    enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+      .default(false),
+    createdAtMs: integer("created_at_ms").notNull(),
+    updatedAtMs: integer("updated_at_ms").notNull(),
+    startedAtMs: integer("started_at_ms"),
+    finishedAtMs: integer("finished_at_ms"),
   },
   (t) => ({
-    urlUniq: uniqueIndex("repository_url_uniq").on(t.url),
-    priorityCheck: check("repository_priority_check", sql`${t.priority} >= 1`),
-    enabledCheck: check("repository_enabled_check", sql`${t.enabled} IN (0, 1)`),
+    statusIdx: index("download_cache_work_status_idx").on(
+      t.status,
+      t.updatedAtMs,
+    ),
   }),
 );
 
-// InstalledPlugin: persisted plugin source so the in-memory
-// PluginManager can rehydrate at app start without re-fetching
-// from the repository every time.
-export const installedPluginTable = sqliteTable(
-  "installed_plugin",
-  {
-    id: text("id").primaryKey(),
-    name: text("name").notNull(),
-    lang: text("lang").notNull(),
-    version: text("version").notNull(),
-    iconUrl: text("icon_url").notNull(),
-    sourceUrl: text("source_url").notNull(),
-    sourceCode: text("source_code").notNull(),
-    installedAt: integer("installed_at", { mode: "timestamp" })
-      .notNull()
-      .default(sql`(unixepoch())`),
-    /** The publishing repository updates come from; null when unknown. */
-    repositoryUrl: text("repository_url"),
-  },
-);
+// VPN download planning and server verdict state.
+export const vpnDownloadPlanTable = sqliteTable("vpn_download_plan", {
+  id: text("id").primaryKey().notNull(),
+  payload: text("payload").notNull(),
+  revision: integer("revision").notNull(),
+});
 
-// RepositoryIndexCache: last-known plugins.json index for the
-// configured repository URL so Browse renders instantly on tab open.
-// Refresh button re-fetches and overwrites.
-export const repositoryIndexCacheTable = sqliteTable(
-  "repository_index_cache",
+export const vpnDownloadProfileIssueTable = sqliteTable(
+  "vpn_download_profile_issue",
   {
-    repoUrl: text("repo_url").primaryKey(),
-    fetchedAt: integer("fetched_at", { mode: "timestamp" })
-      .notNull()
-      .default(sql`(unixepoch())`),
-    itemsJson: text("items_json").notNull(),
+    batchId: text("batch_id").notNull(),
+    ip: text("ip").notNull(),
+    profileId: text("profile_id").notNull(),
+    profileHash: text("profile_hash").notNull(),
+    planId: text("plan_id").notNull(),
+    rangeId: text("range_id").notNull(),
+    generation: integer("generation").notNull(),
+    cause: text("cause", {
+      enum: [
+        "captcha",
+        "cloudflare",
+        "connection-failed",
+        "authentication-required",
+        "tunnel-lost",
+        "page-unresponsive",
+        "site-forbidden",
+      ],
+    }).notNull(),
+    recordedAt: integer("recorded_at").notNull(),
+    excluded: integer("excluded", { mode: "boolean" }).notNull(),
+    revision: integer("revision").notNull(),
   },
+  (t) => ({
+    pk: primaryKey({ columns: [t.batchId, t.ip] }),
+    generationCheck: check(
+      "vpn_profile_issue_generation",
+      sql`${t.generation} >= 0`,
+    ),
+    causeCheck: check(
+      "vpn_profile_issue_cause",
+      sql`${t.cause} IN ('captcha', 'cloudflare', 'connection-failed', 'authentication-required', 'tunnel-lost', 'page-unresponsive', 'site-forbidden')`,
+    ),
+    recordedAtCheck: check(
+      "vpn_profile_issue_recorded_at",
+      sql`${t.recordedAt} >= 0`,
+    ),
+    excludedCheck: check(
+      "vpn_profile_issue_excluded",
+      sql`${t.excluded} IN (0, 1)`,
+    ),
+    revisionCheck: check(
+      "vpn_profile_issue_revision",
+      sql`${t.revision} > 0`,
+    ),
+  }),
 );
 
 // VpnGateServerVerdict: the user's latest result for a VPN server, keyed in `ip`
@@ -504,87 +632,220 @@ export const vpnGateServerVerdictTable = sqliteTable(
   }),
 );
 
-export type Novel = typeof novelTable.$inferSelect;
-export const contentSyncOriginTable = sqliteTable("content_sync_origin", {
-  id: integer("id").primaryKey(),
-  remote: integer("remote").notNull().default(0),
-});
-export const contentSyncJournalTable = sqliteTable("content_sync_journal", {
-  sequence: integer("sequence").primaryKey({ autoIncrement: true }),
-  stateKey: text("state_key").notNull(),
-}, (t) => ({ keyIdx: index("content_sync_journal_key_idx").on(t.stateKey, t.sequence) }));
-export type NovelInsert = typeof novelTable.$inferInsert;
-export type Chapter = typeof chapterTable.$inferSelect;
-export type ChapterInsert = typeof chapterTable.$inferInsert;
-export type ChapterDownloadQueue =
-  typeof chapterDownloadQueueTable.$inferSelect;
-export type ChapterDownloadQueueInsert =
-  typeof chapterDownloadQueueTable.$inferInsert;
-export type NovelStats = typeof novelStatsTable.$inferSelect;
-export type NovelStatsInsert = typeof novelStatsTable.$inferInsert;
-export type Category = typeof categoryTable.$inferSelect;
-export type CategoryInsert = typeof categoryTable.$inferInsert;
-export type NovelCategory = typeof novelCategoryTable.$inferSelect;
-export type NovelCategoryInsert = typeof novelCategoryTable.$inferInsert;
-export type Repository = typeof repositoryTable.$inferSelect;
-export type RepositoryInsert = typeof repositoryTable.$inferInsert;
-export type InstalledPlugin = typeof installedPluginTable.$inferSelect;
-export type InstalledPluginInsert = typeof installedPluginTable.$inferInsert;
-export type RepositoryIndexCache = typeof repositoryIndexCacheTable.$inferSelect;
-export type RepositoryIndexCacheInsert = typeof repositoryIndexCacheTable.$inferInsert;
-export type VpnGateServerVerdict =
-  typeof vpnGateServerVerdictTable.$inferSelect;
-export type VpnGateServerVerdictInsert =
-  typeof vpnGateServerVerdictTable.$inferInsert;
+// Repository: plugin source registry URLs pointing at JSON catalogs of
+// available plugins. The available catalog merges the enabled ones; a lower
+// `priority` wins when several list the same plugin id.
+export const repositoryTable = sqliteTable(
+  "repository",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    url: text("url").notNull(),
+    name: text("name"),
+    addedAt: integer("added_at", { mode: "timestamp" })
+      .notNull()
+      .default(sql`(unixepoch())`),
+    priority: integer("priority").notNull().default(1),
+    enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  },
+  (t) => ({
+    urlUniq: uniqueIndex("repository_url_uniq").on(t.url),
+    priorityCheck: check("repository_priority_check", sql`${t.priority} >= 1`),
+    enabledCheck: check(
+      "repository_enabled_check",
+      sql`${t.enabled} IN (0, 1)`,
+    ),
+  }),
+);
 
+// InstalledPlugin: persisted plugin source so the in-memory
+// PluginManager can rehydrate at app start without re-fetching
+// from the repository every time.
+export const installedPluginTable = sqliteTable("installed_plugin", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  lang: text("lang").notNull(),
+  version: text("version").notNull(),
+  iconUrl: text("icon_url").notNull(),
+  sourceUrl: text("source_url").notNull(),
+  sourceCode: text("source_code").notNull(),
+  installedAt: integer("installed_at", { mode: "timestamp" })
+    .notNull()
+    .default(sql`(unixepoch())`),
+  /** The publishing repository updates come from; null when unknown. */
+  repositoryUrl: text("repository_url"),
+});
+
+// RepositoryIndexCache: last-known plugins.json index for the
+// configured repository URL so Browse renders instantly on tab open.
+// Refresh button re-fetches and overwrites.
+export const repositoryIndexCacheTable = sqliteTable("repository_index_cache", {
+  repoUrl: text("repo_url").primaryKey(),
+  fetchedAt: integer("fetched_at", { mode: "timestamp" })
+    .notNull()
+    .default(sql`(unixepoch())`),
+  itemsJson: text("items_json").notNull(),
+});
 
 // Durable personal-state synchronization; local integer IDs never cross the wire.
-export const userStateWorkspaceTable = sqliteTable("user_state_workspace", {
-  serverUrl: text("server_url").primaryKey(), namespace: text("namespace").notNull().unique(),
-  workspaceId: text("workspace_id").notNull(), epoch: text("epoch").notNull(),
-  cursor: integer("cursor").notNull().default(0), readThrough: integer("read_through"), lastSuccessAt: integer("last_success_at"),
-  seedSuppressed: integer("seed_suppressed").notNull().default(0),
-  seedCutoffAt: integer("seed_cutoff_at"),
-}, t => ({
-  seedSuppressedCheck: check("user_state_workspace_seed_suppressed", sql`${t.seedSuppressed} IN (0, 1)`),
-  seedCutoffAtCheck: check("user_state_workspace_seed_cutoff_at", sql`${t.seedCutoffAt} IS NULL OR ${t.seedCutoffAt} >= 0`),
-}));
-export const userStateIntentTable = sqliteTable("user_state_intent", {
-  sequence: integer("sequence").primaryKey({ autoIncrement: true }), entityKey: text("entity_key").notNull().unique(),
-  entityJson: text("entity_json").notNull(), valueJson: text("value_json").notNull(), seed: integer("seed").notNull().default(0),
-});
-export const userStateProgressTable = sqliteTable("user_state_progress", {
-  namespace: text("namespace").notNull(), entityKey: text("entity_key").notNull(),
-  localSequence: integer("local_sequence").notNull().default(0), acknowledgedSequence: integer("acknowledged_sequence").notNull().default(0),
-  baseRevision: integer("base_revision").notNull().default(0),
-}, t => ({ pk: primaryKey({ columns: [t.namespace, t.entityKey] }) }));
-export const userStateOperationTable = sqliteTable("user_state_operation", {
-  operationId: text("operation_id").primaryKey(), namespace: text("namespace").notNull(), entityKey: text("entity_key").notNull(),
-  intentSequence: integer("intent_sequence").notNull(), payload: text("payload").notNull(),
-  status: text("status").notNull().default("pending"), receipt: text("receipt"),
-  acknowledgedAt: integer("acknowledged_at"),
-}, t => ({
-  pendingIdx: index("user_state_operation_pending_idx").on(t.namespace, t.status, t.intentSequence),
-  pendingEntityIdx: index("user_state_operation_pending_entity_idx").on(t.namespace, t.status, t.entityKey),
-  acknowledgedIdx: index("user_state_operation_acknowledged_idx").on(t.namespace, t.status, t.acknowledgedAt),
-  acknowledgedAtCheck: check("user_state_operation_acknowledged_at", sql`${t.acknowledgedAt} IS NULL OR ${t.acknowledgedAt} >= 0`),
-}));
-export const userStateRecordTable = sqliteTable("user_state_record", {
-  namespace: text("namespace").notNull(), entityKey: text("entity_key").notNull(), revision: integer("revision").notNull(), payload: text("payload").notNull(),
-  appliedRevision: integer("applied_revision").notNull().default(0), deletionRevision: integer("deletion_revision").notNull().default(0),
-  deferredReason: text("deferred_reason"), deferredDetail: text("deferred_detail"),
-}, t => ({ pk: primaryKey({ columns: [t.namespace, t.entityKey] }) }));
-export const userStateConflictTable = sqliteTable("user_state_conflict", {
-  id: text("id").primaryKey(), namespace: text("namespace").notNull(), entityKey: text("entity_key").notNull(), reason: text("reason").notNull(),
-}, t => ({ entityIdx: uniqueIndex("user_state_conflict_entity_idx").on(t.namespace, t.entityKey) }));
-export const userStateCategoryTable = sqliteTable("user_state_category", {
-  categoryId: text("category_id").primaryKey(), localId: integer("local_id").references(() => categoryTable.id, { onDelete: "set null" }),
-}, t => ({ localIdx: index("user_state_category_local_idx").on(t.localId) }));
-export const userStateAliasTable = sqliteTable("user_state_alias", {
-  namespace: text("namespace").notNull(), aliasId: text("alias_id").notNull(), canonicalId: text("canonical_id").notNull(),
-}, t => ({ pk: primaryKey({ columns: [t.namespace, t.aliasId] }) }));
-export const userStatePrivateTable = sqliteTable("user_state_private", { entityKey: text("entity_key").primaryKey(), publicValueJson: text("public_value_json").notNull() });
+export const userStateWorkspaceTable = sqliteTable(
+  "user_state_workspace",
+  {
+    serverUrl: text("server_url").primaryKey(),
+    namespace: text("namespace").notNull().unique(),
+    workspaceId: text("workspace_id").notNull(),
+    epoch: text("epoch").notNull(),
+    cursor: integer("cursor").notNull().default(0),
+    readThrough: integer("read_through"),
+    lastSuccessAt: integer("last_success_at"),
+    seedSuppressed: integer("seed_suppressed").notNull().default(0),
+    seedCutoffAt: integer("seed_cutoff_at"),
+  },
+  (t) => ({
+    seedSuppressedCheck: check(
+      "user_state_workspace_seed_suppressed",
+      sql`${t.seedSuppressed} IN (0, 1)`,
+    ),
+    seedCutoffAtCheck: check(
+      "user_state_workspace_seed_cutoff_at",
+      sql`${t.seedCutoffAt} IS NULL OR ${t.seedCutoffAt} >= 0`,
+    ),
+  }),
+);
 
-export const userStateRestoreStateTable = sqliteTable("user_state_restore_state", {
-  id: integer("id").primaryKey(), paused: integer("paused").notNull().default(0), restored: integer("restored").notNull().default(0),
-}, t => ({ singleton: check("user_state_restore_state_singleton", sql`${t.id} = 1`) }));
+export const userStateIntentTable = sqliteTable("user_state_intent", {
+  sequence: integer("sequence").primaryKey({ autoIncrement: true }),
+  entityKey: text("entity_key").notNull().unique(),
+  entityJson: text("entity_json").notNull(),
+  valueJson: text("value_json").notNull(),
+  seed: integer("seed").notNull().default(0),
+});
+
+export const userStateProgressTable = sqliteTable(
+  "user_state_progress",
+  {
+    namespace: text("namespace").notNull(),
+    entityKey: text("entity_key").notNull(),
+    localSequence: integer("local_sequence").notNull().default(0),
+    acknowledgedSequence: integer("acknowledged_sequence").notNull().default(0),
+    baseRevision: integer("base_revision").notNull().default(0),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.namespace, t.entityKey] }) }),
+);
+
+export const userStateOperationTable = sqliteTable(
+  "user_state_operation",
+  {
+    operationId: text("operation_id").primaryKey(),
+    namespace: text("namespace").notNull(),
+    entityKey: text("entity_key").notNull(),
+    intentSequence: integer("intent_sequence").notNull(),
+    payload: text("payload").notNull(),
+    status: text("status").notNull().default("pending"),
+    receipt: text("receipt"),
+    acknowledgedAt: integer("acknowledged_at"),
+  },
+  (t) => ({
+    pendingIdx: index("user_state_operation_pending_idx").on(
+      t.namespace,
+      t.status,
+      t.intentSequence,
+    ),
+    pendingEntityIdx: index("user_state_operation_pending_entity_idx").on(
+      t.namespace,
+      t.status,
+      t.entityKey,
+    ),
+    acknowledgedIdx: index("user_state_operation_acknowledged_idx").on(
+      t.namespace,
+      t.status,
+      t.acknowledgedAt,
+    ),
+    acknowledgedAtCheck: check(
+      "user_state_operation_acknowledged_at",
+      sql`${t.acknowledgedAt} IS NULL OR ${t.acknowledgedAt} >= 0`,
+    ),
+  }),
+);
+
+export const userStateRecordTable = sqliteTable(
+  "user_state_record",
+  {
+    namespace: text("namespace").notNull(),
+    entityKey: text("entity_key").notNull(),
+    revision: integer("revision").notNull(),
+    payload: text("payload").notNull(),
+    appliedRevision: integer("applied_revision").notNull().default(0),
+    deletionRevision: integer("deletion_revision").notNull().default(0),
+    deferredReason: text("deferred_reason"),
+    deferredDetail: text("deferred_detail"),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.namespace, t.entityKey] }) }),
+);
+
+export const userStateConflictTable = sqliteTable(
+  "user_state_conflict",
+  {
+    id: text("id").primaryKey(),
+    namespace: text("namespace").notNull(),
+    entityKey: text("entity_key").notNull(),
+    reason: text("reason").notNull(),
+  },
+  (t) => ({
+    entityIdx: uniqueIndex("user_state_conflict_entity_idx").on(
+      t.namespace,
+      t.entityKey,
+    ),
+  }),
+);
+
+export const userStateCategoryTable = sqliteTable(
+  "user_state_category",
+  {
+    categoryId: text("category_id").primaryKey(),
+    localId: integer("local_id").references(() => categoryTable.id, {
+      onDelete: "set null",
+    }),
+  },
+  (t) => ({ localIdx: index("user_state_category_local_idx").on(t.localId) }),
+);
+
+export const userStateAliasTable = sqliteTable(
+  "user_state_alias",
+  {
+    namespace: text("namespace").notNull(),
+    aliasId: text("alias_id").notNull(),
+    canonicalId: text("canonical_id").notNull(),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.namespace, t.aliasId] }) }),
+);
+
+export const userStatePrivateTable = sqliteTable("user_state_private", {
+  entityKey: text("entity_key").primaryKey(),
+  publicValueJson: text("public_value_json").notNull(),
+});
+
+export const userStateRestoreStateTable = sqliteTable(
+  "user_state_restore_state",
+  {
+    id: integer("id").primaryKey(),
+    paused: integer("paused").notNull().default(0),
+    restored: integer("restored").notNull().default(0),
+  },
+  (t) => ({
+    singleton: check("user_state_restore_state_singleton", sql`${t.id} = 1`),
+  }),
+);
+
+// Canonical inferred row types reused across query and persistence boundaries.
+export type ContentSyncCacheRow = typeof contentSyncCacheTable.$inferSelect;
+export type WorkMetadataFileCacheRow =
+  typeof workMetadataFileCacheTable.$inferSelect;
+export type WorkMetadataDirectoryCacheRow =
+  typeof workMetadataDirectoryCacheTable.$inferSelect;
+export type NovelFreshness = typeof novelFreshnessTable.$inferSelect;
+export type ChapterDownloadQueue =
+  typeof chapterDownloadQueueTable.$inferSelect;
+export type Repository = typeof repositoryTable.$inferSelect;
+export type InstalledPlugin = typeof installedPluginTable.$inferSelect;
+export type VpnGateServerVerdictRow =
+  typeof vpnGateServerVerdictTable.$inferSelect;

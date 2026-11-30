@@ -1,4 +1,5 @@
 import { invokeDbMutation, invokeDbQuery } from "../../db/ipc";
+import type { ContentSyncCacheRow } from "../../db/schema";
 import { isChapterPayloadInventory, type ChapterPayloadInventory } from "../chapter-content/inventory";
 import { canonicalMetadataValue, parseNovelMetadata, type NovelMetadataV1 } from "../work-metadata/schema";
 import { normalizeContentServerUrl } from "./client";
@@ -369,7 +370,7 @@ export async function readIncomingMigrations(
 ): Promise<IncomingMigration[]> {
   if (!operationIds.length) return [];
   const serverUrl = normalizeContentServerUrl(server);
-  const rows = await invokeDbQuery<Array<{ cacheKey: string; payload: string }>>(
+  const rows = await invokeDbQuery<ContentSyncCacheRow[]>(
     "db_content_sync_read_incoming_migrations",
     {
       serverUrl,
@@ -393,7 +394,7 @@ export async function readIncomingMigration(
 
 export async function listIncomingMigrations(server: string, includeCompleted = false): Promise<IncomingMigration[]> {
   const serverUrl = normalizeContentServerUrl(server);
-  const rows = await invokeDbQuery<Array<{ cacheKey: string; payload: string }>>(
+  const rows = await invokeDbQuery<ContentSyncCacheRow[]>(
     "db_content_sync_read_incoming_migrations",
     {
       serverUrl,

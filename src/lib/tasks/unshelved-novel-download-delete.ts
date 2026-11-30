@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { removeChapterDownloadQueueJobs } from "../../db/queries/chapter-download-queue";
 import { clearNovelDownloadFiles, listNovelDeletionChapterIds } from "../../db/queries/content-deletion";
 import type { NovelDetailRecord } from "../../db/queries/novel";
 import { forgetNovelMetadataFile } from "../../db/work-metadata";
@@ -28,7 +28,7 @@ export async function deleteUnshelvedNovelDownloads(novel: NovelDetailRecord): P
       }
     }
     await waitForChapterDownloadWrites(chapterIds);
-    if (chapterIds.length) await invoke("chapter_download_queue_remove", { chapterIds });
+    if (chapterIds.length) await removeChapterDownloadQueueJobs(chapterIds);
     await runWorkContentStorageOperation(novel.pluginId, novel.path, async () => {
       await clearNovelDownloadFiles(novel, () => removeChapterStorageDirectory(directory));
       forgetNovelMetadataFile(novel.pluginId, novel.path);

@@ -1,7 +1,6 @@
 import { parseChapterComposition } from "../chapter-composition";
-import { invoke } from "@tauri-apps/api/core";
 import { cancelWorkMetadataRecovery } from "../../db/client";
-import { invokeDbQuery } from "../../db/ipc";
+import { invokeDbMutation, invokeDbQuery } from "../../db/ipc";
 import { restoreWorkMetadataDirectoriesFromRust } from "../../db/work-metadata";
 import { emitUserStateLedgerChanged } from "../../db/user-state-core";
 import { DOWNLOAD_GOAL_SETTINGS_KEY, useDownloadGoalSettingsStore } from "../../store/download-goals";
@@ -47,6 +46,7 @@ interface GatheredNovelDto {
   artist: string | null;
   status: string | null;
   genres: string | null;
+  rating: number | null;
   inLibrary: boolean;
   isLocal: boolean;
   createdAt: number;
@@ -176,6 +176,7 @@ function toNovel(row: GatheredNovelDto): BackupNovel {
     artist: row.artist,
     status: row.status,
     genres: row.genres,
+    rating: row.rating ?? null,
     inLibrary: Boolean(row.inLibrary),
     isLocal: row.pluginId === LOCAL_PLUGIN_ID && Boolean(row.isLocal),
     createdAt: row.createdAt,
@@ -265,7 +266,7 @@ async function restoreBackupSnapshot(manifest: BackupManifest): Promise<void> {
   clearResolvedChapterStorageDirs();
   cancelWorkMetadataRecovery();
   const plan = await prepareBackupRestore(manifest);
-  await invoke("backup_restore_snapshot", {
+  await invokeDbMutation("backup_restore_snapshot", {
     manifestJson: encodeBackupManifest(plan.manifest),
     cacheJson: JSON.stringify(plan.cache),
   });

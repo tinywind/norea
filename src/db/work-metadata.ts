@@ -17,6 +17,7 @@ import {
   listIneligibleSnapshotChapterIds,
 } from "../lib/chapter-download-writes";
 import { invokeDbMutation, invokeDbQuery } from "./ipc";
+import type { WorkMetadataFileCacheRow } from "./schema";
 
 export interface KnownMetadataFile {
   directory: string;
@@ -146,13 +147,7 @@ export async function restoreWorkMetadataDirectoriesFromRust(
 ): Promise<void> {
   if (!isTauriRuntime()) return;
   const { files, chapters } = await invokeDbQuery<{
-    files: Array<{
-      pluginId: string;
-      path: string;
-      novelId: number;
-      directory: string;
-      fingerprint: string;
-    }>;
+    files: WorkMetadataFileCacheRow[];
     chapters: Array<{ id: number; directory: string }>;
   }>("db_work_metadata_restore_directories", {
     registerNative,

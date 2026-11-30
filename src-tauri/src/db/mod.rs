@@ -96,6 +96,38 @@ pub struct DbMutationEffects {
     pub chapter_directories: Vec<ChapterDirectoryUpdateDto>,
 }
 
+impl DbMutationEffects {
+    pub fn merge(&mut self, next: DbMutationEffects) {
+        if let Some(priority) = next.user_state_priority {
+            self.user_state_priority = Some(match self.user_state_priority {
+                Some(existing) => existing.merge(priority),
+                None => priority,
+            });
+        }
+        self.user_state_ledger_changed |= next.user_state_ledger_changed;
+        self.user_state_deferred_ready |= next.user_state_deferred_ready;
+        for novel_id in next.user_state_deferred_novel_ids {
+            if !self.user_state_deferred_novel_ids.contains(&novel_id) {
+                self.user_state_deferred_novel_ids.push(novel_id);
+            }
+        }
+        if let Some(seq) = next.content_sync_max_sequence {
+            self.content_sync_max_sequence = Some(
+                self.content_sync_max_sequence
+                    .map_or(seq, |prev| prev.max(seq)),
+            );
+        }
+        self.work_metadata_changed |= next.work_metadata_changed;
+        for novel_id in next.cover_changed_novel_ids {
+            if !self.cover_changed_novel_ids.contains(&novel_id) {
+                self.cover_changed_novel_ids.push(novel_id);
+            }
+        }
+        self.work_directories.extend(next.work_directories);
+        self.chapter_directories.extend(next.chapter_directories);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DbMutationEnvelope<T> {
