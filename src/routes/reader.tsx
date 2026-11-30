@@ -43,6 +43,16 @@ import {
 import { useReaderSystemBarBackground } from "../lib/runtime/system-bars";
 import { useBodyFlag } from "../lib/use-body-flag";
 import { pluginManager } from "../lib/plugins/manager";
+import {
+  applyReaderProgressOverrideUpdate,
+  completeChapterAtReadingEnd,
+  resolveActiveInitialProgressOverride,
+  resolveBoundaryPageAction,
+  resolveReaderProgressTransition,
+  shouldCompleteChapterAtNovelEnd,
+  shouldResetProgressOnFromStartOpen,
+  shouldShowNovelEndCard,
+} from "../lib/reader/progress-policy";
 import { readerChapterQueryOptions, type ReaderChapterRow } from "../lib/reader-chapter";
 import { getReaderContentPhaseKey } from "../lib/reader-progress-session";
 import {
@@ -60,8 +70,6 @@ import { useReaderStore } from "../store/reader";
 import { useReaderLayoutStore } from "../store/reader-layout";
 import { OVERLAY_MOTION } from "../theme/motion";
 import "../styles/reader.css";
-
-const FINISHED_PROGRESS = 100;
 
 interface ReaderPageProps {
   chapterId: number;
@@ -289,13 +297,12 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
       !hasChapterContent &&
       (chapterQuery.isLoading || awaitingChapterDownload));
   const progress = chapter?.progress ?? 0;
-  const activeInitialProgressOverride =
-    initialProgressOverride &&
-    initialProgressOverride.chapterId === activeChapterId
-      ? initialProgressOverride.progress
-      : fromStart && activeChapterId === chapterId
-        ? 0
-        : null;
+  const activeInitialProgressOverride = resolveActiveInitialProgressOverride(
+    initialProgressOverride,
+    activeChapterId ?? null,
+    chapterId,
+    fromStart,
+  );
   const readerProgress = activeInitialProgressOverride ?? progress;
   // Read once per chapter state instead of subscribing: the reader rewrites the anchor while scrolling.
   const readerScrollAnchor = useMemo(
@@ -432,55 +439,33 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
       ) {
         return;
       }
-      const currentOverride = initialProgressOverrideRef.current;
-      const overrideAllowsReset = Boolean(
-        currentOverride?.chapterId === targetChapterId &&
-          currentOverride.allowProgressReset,
-      );
-      const routeFromStartAllowsReset = Boolean(
-        fromStart &&
-          targetChapterId === chapterId &&
-          consumedFromStartResetRef.current !== targetChapterId &&
-          currentOverride?.chapterId !== targetChapterId,
-      );
-      const allowProgressReset = Boolean(
-        nextProgress > 0 && (overrideAllowsReset || routeFromStartAllowsReset),
-      );
-      if (allowProgressReset) {
-        consumedFromStartResetRef.current = targetChapterId;
-        if (currentOverride && currentOverride.chapterId === targetChapterId) {
-          initialProgressOverrideRef.current = {
-            ...currentOverride,
-            progress: nextProgress,
-            allowProgressReset: false,
-          };
-        }
-      }
+      const transition = resolveReaderProgressTransition({
+        chapterId: targetChapterId,
+        routeChapterId: chapterId,
+        fromStart,
+        nextProgress,
+        currentOverride: initialProgressOverrideRef.current,
+        consumedFromStartResetChapterId: consumedFromStartResetRef.current,
+      });
+      consumedFromStartResetRef.current =
+        transition.nextConsumedFromStartResetChapterId;
+      initialProgressOverrideRef.current = transition.nextOverrideRef;
       setInitialProgressOverride((current) =>
-        current?.chapterId === targetChapterId
-          ? {
-              ...current,
-              progress: nextProgress,
-              ...(allowProgressReset ? { allowProgressReset: false } : {}),
-            }
-          : fromStart && targetChapterId === chapterId
-            ? {
-                chapterId: targetChapterId,
-                progress: nextProgress,
-                allowProgressReset:
-                  !allowProgressReset &&
-                  consumedFromStartResetRef.current !== targetChapterId,
-              }
-            : current,
+        applyReaderProgressOverrideUpdate(current, {
+          chapterId: targetChapterId,
+          routeChapterId: chapterId,
+          fromStart,
+          nextProgress,
+          allowProgressReset: transition.allowProgressReset,
+          consumedFromStartResetChapterId: consumedFromStartResetRef.current,
+        }),
       );
-      setEndReachedChapterId(
-        nextProgress >= FINISHED_PROGRESS ? targetChapterId : null,
-      );
+      setEndReachedChapterId(transition.endReachedChapterId);
       persistProgress({
         chapterId: targetChapterId,
         novelId: currentNovelId,
         progress: nextProgress,
-        ...(allowProgressReset ? { allowProgressReset: true } : {}),
+        ...(transition.allowProgressReset ? { allowProgressReset: true } : {}),
       });
     },
     [
@@ -490,6 +475,7 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
       fromStart,
       readerProgressPersistenceReady,
       persistProgress,
+      setInitialProgressOverride,
     ],
   );
   const handleScrollAnchorChange = useCallback(
@@ -522,39 +508,53 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
   );
   const completedEndChapterRef = useRef<number | null>(null);
   const finishCurrentChapterAtEnd = useCallback(() => {
-    if (!chapter || !readerProgressPersistenceReady) return;
-    completedEndChapterRef.current = chapter.id;
-    if (!contentRef.current?.completeIfAtEnd({ force: true })) {
-      handleProgressChange(FINISHED_PROGRESS);
-    }
-  }, [chapter, handleProgressChange, readerProgressPersistenceReady]);
+    completeChapterAtReadingEnd({
+      chapterId: chapter?.id,
+      persistenceReady: readerProgressPersistenceReady,
+      markCompleted: (completedChapterId) => {
+        completedEndChapterRef.current = completedChapterId;
+      },
+      completeContentAtEnd: () =>
+        Boolean(contentRef.current?.completeIfAtEnd({ force: true })),
+      onFallbackComplete: handleProgressChange,
+    });
+  }, [chapter?.id, handleProgressChange, readerProgressPersistenceReady]);
   const handleBoundaryPage = useCallback(
     (direction: 1 | -1) => {
-      if (direction === 1 && chapter) {
+      const action = resolveBoundaryPageAction({
+        direction,
+        chapterId: chapter?.id,
+        isLastChapter,
+      });
+      if (action.shouldFinishChapter) {
         finishCurrentChapterAtEnd();
-        if (isLastChapter) {
-          setEndReachedChapterId(chapter.id);
-        }
-        void openAdjacent(direction, { skipComplete: true });
-        return;
       }
-      void openAdjacent(direction);
+      if (action.endReachedChapterId !== null) {
+        setEndReachedChapterId(action.endReachedChapterId);
+      }
+      void openAdjacent(
+        direction,
+        action.skipCompleteOnAdjacent ? { skipComplete: true } : undefined,
+      );
     },
-    [chapter, finishCurrentChapterAtEnd, isLastChapter, openAdjacent],
+    [chapter?.id, finishCurrentChapterAtEnd, isLastChapter, openAdjacent],
   );
-  const showNovelEnd =
-    hasChapterContent &&
-    chapter !== undefined &&
-    endReachedChapterId === chapter.id &&
-    (isLastChapter || novelEndCheck.check.status === "found");
+  const showNovelEnd = shouldShowNovelEndCard({
+    hasChapterContent,
+    chapterId: chapter?.id,
+    endReachedChapterId,
+    isLastChapter,
+    novelEndCheckStatus: novelEndCheck.check.status,
+  });
   useLayoutEffect(() => {
     onBeforeReaderBackRef.current = () => {
       if (
-        !showNovelEnd ||
-        !readerProgressPersistenceReady ||
-        !chapter ||
-        completedEndChapterRef.current === chapter.id ||
-        chapter.progress >= FINISHED_PROGRESS
+        !shouldCompleteChapterAtNovelEnd({
+          showNovelEnd,
+          persistenceReady: readerProgressPersistenceReady,
+          chapter,
+          completedEndChapterId: completedEndChapterRef.current,
+        })
       ) {
         return;
       }
@@ -600,7 +600,7 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
       return;
     }
     resetFromStartProgressRef.current = chapter.id;
-    if (chapter.progress > 0 && chapter.progress < FINISHED_PROGRESS) {
+    if (shouldResetProgressOnFromStartOpen(chapter.progress)) {
       persistProgress({
         chapterId: chapter.id,
         novelId: currentNovelId,
@@ -618,11 +618,12 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
   ]);
   useEffect(() => {
     if (
-      !showNovelEnd ||
-      !readerProgressPersistenceReady ||
-      !chapter ||
-      completedEndChapterRef.current === chapter.id ||
-      chapter.progress >= FINISHED_PROGRESS
+      !shouldCompleteChapterAtNovelEnd({
+        showNovelEnd,
+        persistenceReady: readerProgressPersistenceReady,
+        chapter,
+        completedEndChapterId: completedEndChapterRef.current,
+      })
     ) {
       return;
     }

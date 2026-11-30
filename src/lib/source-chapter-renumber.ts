@@ -2,11 +2,7 @@ import type { DatabaseReadMode } from "../db/client";
 import { invokeDbMutation, invokeDbQuery } from "../db/ipc";
 import { base64ToBytes, bytesToBase64 } from "./base64";
 import { chapterStorageRelativeDir, novelStorageRelativeDir } from "./chapter-storage-path";
-import {
-  finalizeChapterStorageTransfer,
-  rollbackChapterStorageTransfer,
-  type ChapterStorageTransferPreparation,
-} from "./chapter-storage-transfer";
+import type { ChapterStorageTransferPreparation } from "./chapter-storage-transfer";
 import type { ChapterItem } from "./plugins/types";
 import { isStorageId } from "./storage-id";
 import { isTauriRuntime } from "./tauri-runtime";
@@ -397,35 +393,6 @@ function validateMetadataFiles(job: SourceChapterRenumberJournal): void {
   }
 }
 
-async function inspectMetadataFiles(job: SourceChapterRenumberJournal, mode: "original" | "rollback" | "committed") {
-  validateMetadataFiles(job);
-  const checked: { file: ChapterRenumberMetadataFile; currentSha256: string | null }[] = [];
-  if (!isTauriRuntime()) return checked;
-  for (const file of job.metadataFiles ?? []) {
-    if (file.body !== null && await bodySha256(file.body) !== file.sha256) {
-      throw new Error("Stored cover backup does not match its digest. Existing files were retained.");
-    }
-    const current = await workMetadataOperation({ operation: "read", path: file.path });
-    if (current.body != null && current.body.length > Math.ceil(MAX_NOVEL_COVER_BYTES / 3) * 4) throw new Error("Current cover exceeds the recovery byte limit. Existing files were retained.");
-    const currentSha256 = current.body == null ? null : await bodySha256(current.body);
-    const accepted = mode === "original" ? currentSha256 === file.sha256
-      : mode === "committed" ? currentSha256 === file.nextSha256
-      : currentSha256 === file.sha256 || currentSha256 === file.nextSha256;
-    if (!accepted) throw new Error("The cover changed outside chapter reconciliation. Existing files and the recovery backup were retained.");
-    checked.push({ file, currentSha256 });
-  }
-  return checked;
-}
-
-export async function assertSourceChapterRenumberMetadataUnchanged(job: SourceChapterRenumberJournal): Promise<void> {
-  await inspectMetadataFiles(job, "original");
-}
-
-/** Guard the ordinary transaction rollback as well as durable restart recovery. */
-export async function assertSourceChapterRenumberMetadataRecoverable(job: SourceChapterRenumberJournal): Promise<void> {
-  await inspectMetadataFiles(job, "rollback");
-}
-
 export function parseSourceChapterRenumberJournal(payload: string): SourceChapterRenumberJournal {
   const job = JSON.parse(payload) as SourceChapterRenumberJournal;
   if (![1, 2].includes(job.version) || typeof job.operationId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(job.operationId) ||
@@ -479,17 +446,6 @@ export function validateRenumberPreparation(job: SourceChapterRenumberJournal, p
     }
     seen.add(entry.entryId);
   }
-}
-
-export function pendingRenumberRollback(job: SourceChapterRenumberJournal): ChapterStorageTransferPreparation {
-  return job.preparation ?? {
-    token: job.operationId,
-    entries: job.changes.map(change => ({
-      entryId: String(change.id), sourceRelativeDir: change.sourceRelativeDir, targetRelativeDir: change.targetRelativeDir,
-      outcome: "copiedSource", replacedTarget: false, contentFile: change.targetRelativeDir + "/content.html",
-      contentBytes: 0, mediaBytes: 0,
-    })),
-  };
 }
 
 export async function saveSourceChapterRenumberJournal(job: SourceChapterRenumberJournal): Promise<void> {
@@ -563,35 +519,16 @@ export async function commitSourceChapterRenumber(
 }
 
 /** Runs before storage scanning. The committed database phase decides which copy is authoritative. */
-export async function recoverSourceChapterRenumbers(): Promise<void> {
-  const payloads = await listSourceChapterRenumberJournals();
-  for (const payload of payloads) {
-    await finishSourceChapterRenumber(parseSourceChapterRenumberJournal(payload));
-  }
+export async function recoverSourceChapterRenumbers(workId?: number): Promise<void> {
+  await invokeDbMutation<void>("db_source_renumber_recover", {
+    workId: workId ?? null,
+  });
 }
 
 export async function finishSourceChapterRenumber(
   job: SourceChapterRenumberJournal,
 ): Promise<void> {
-  await invokeDbQuery<void>("db_source_renumber_verify_recovery", { job });
-  const committed = job.phase === "committed";
-  const metadataFiles = await inspectMetadataFiles(job, committed ? "committed" : "rollback");
-  if (isTauriRuntime()) {
-    if (committed) await finalizeChapterStorageTransfer(job.preparation!);
-    else {
-      await rollbackChapterStorageTransfer(pendingRenumberRollback(job));
-      for (const { file, currentSha256 } of metadataFiles) {
-        if (currentSha256 === file.sha256) continue;
-        await workMetadataOperation(file.body === null
-          ? { operation: "remove", path: file.path }
-          : { operation: "write", path: file.path, body: file.body });
-      }
-      await workMetadataOperation(job.metadataBody === null
-        ? { operation: "remove", path: metadataPath(job.work) }
-        : { operation: "write", path: metadataPath(job.work), body: job.metadataBody });
-    }
-  }
-  await invokeDbMutation<void>("db_source_renumber_delete_journal", {
+  await invokeDbMutation<void>("db_source_renumber_finish", {
     operationId: job.operationId,
   });
 }

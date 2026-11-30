@@ -5,7 +5,7 @@ import { inspectChapterContentArtifacts } from "./chapter-content/storage-platfo
 import { novelStorageRelativeDir } from "./chapter-storage-path";
 import { isTauriRuntime } from "./tauri-runtime";
 import { runWorkContentStorageOperation } from "./content-sync/storage-operation";
-import { canonicalMetadataValue, coverContentType, MAX_NOVEL_COVER_BYTES, parseNovelMetadata, safeMetadataChild, type NovelMetadataV1 } from "./work-metadata/schema";
+import { coverContentType, MAX_NOVEL_COVER_BYTES, parseNovelMetadata, safeMetadataChild, type NovelMetadataV1 } from "./work-metadata/schema";
 import { throwIfAborted } from "./abort";
 export { parseNovelMetadata, type NovelMetadataV1 } from "./work-metadata/schema";
 
@@ -22,18 +22,11 @@ export interface WorkMetadataOperation {
 export interface WorkMetadataOperationResult { paths?: string[]; body?: string | null; changed?: boolean; cover?: { fileName: string; modifiedAt: number } | null }
 export type WorkMetadataChange = Pick<NovelMetadataV1["identity"], "pluginId" | "novelPath">;
 const listeners = new Set<(identity?: WorkMetadataChange) => void>();
-let publicationSnapshots: Map<string, string | null> | null = null;
-let publicationChanges: Array<WorkMetadataChange | undefined> | null = null;
-let publicationRollbackGuards: Map<string, () => Promise<void>> | null = null;
 export function subscribeWorkMetadataChanges(listener: (identity?: WorkMetadataChange) => void): () => void {
   listeners.add(listener); return () => listeners.delete(listener);
 }
 export function notifyWorkMetadataChanges(identity?: WorkMetadataChange): void {
-  if (publicationChanges) { publicationChanges.push(identity); return; }
   for (const listener of listeners) listener(identity);
-}
-export function setWorkMetadataRollbackGuard(path: string, guard: () => Promise<void>): void {
-  publicationRollbackGuards?.set(path, guard);
 }
 
 export async function registerNativeWorkChapterDirectories(directories: Record<string, string>, reset = false): Promise<void> {
@@ -58,14 +51,6 @@ function hasWorkIdentity(value: unknown, expected: NovelMetadataV1["identity"]):
     "novelId" in identity && identity.novelId === expected.novelId);
 }
 
-async function readNovelMetadataForReplacement(directory: string, identity: NovelMetadataV1["identity"]): Promise<(StoredNovelMetadata & { document: unknown }) | null> {
-  const { body } = await workMetadataOperation({ operation: "read", path: `${directory}/novel.json` });
-  if (!body) return null;
-  const value: unknown = JSON.parse(new TextDecoder().decode(base64ToBytes(body)));
-  if (!hasWorkIdentity(value, identity)) throw new Error("work metadata: replacement identity does not match the existing file");
-  return { directory, metadata: parseNovelMetadata(value), document: value };
-}
-
 export async function workMetadataOperation(input: WorkMetadataOperation): Promise<WorkMetadataOperationResult> {
   if (input.path) {
     const segments = input.path.split("/");
@@ -74,10 +59,6 @@ export async function workMetadataOperation(input: WorkMetadataOperation): Promi
   if (input.operation === "write" && input.path) {
     const current = await rawWorkMetadataOperation({ operation: "read", path: input.path });
     if (current.body === input.body) return { changed: false };
-  }
-  if (publicationSnapshots && input.path && (input.operation === "write" || input.operation === "remove") && !publicationSnapshots.has(input.path)) {
-    const previous = await rawWorkMetadataOperation({ operation: "read", path: input.path });
-    publicationSnapshots.set(input.path, previous.body ?? null);
   }
   const result = await rawWorkMetadataOperation(input);
   return input.operation === "write" ? { ...result, changed: true } : result;
@@ -88,36 +69,6 @@ async function rawWorkMetadataOperation(input: WorkMetadataOperation): Promise<W
     input: { ...input, body: input.body === undefined ? undefined : Array.from(base64ToBytes(input.body)) },
   });
   return { ...result, body: result.body ? bytesToBase64(new Uint8Array(result.body)) : null };
-}
-
-export async function withWorkMetadataRollback<T>(run: () => Promise<T>, options: { preserveCoverSourcesOnRollback?: boolean } = {}): Promise<T> {
-  if (publicationSnapshots) return run();
-  const snapshots = new Map<string, string | null>();
-  const changes: Array<WorkMetadataChange | undefined> = [];
-  publicationSnapshots = snapshots;
-  publicationChanges = changes;
-  publicationRollbackGuards = new Map();
-  let result: T;
-  try { result = await run(); }
-  catch (error) {
-    const failures: unknown[] = [error];
-    for (const [path, body] of [...snapshots].reverse()) {
-      try {
-        const current = await rawWorkMetadataOperation({ operation: "read", path });
-        if ((current.body ?? null) === body) continue;
-        await publicationRollbackGuards?.get(path)?.();
-        await rawWorkMetadataOperation(body === null ? { operation: "remove", path } : { operation: "write", path, body });
-      } catch (restoreError) { failures.push(restoreError); }
-    }
-    if (snapshots.size && (!options.preserveCoverSourcesOnRollback || failures.length > 1)) {
-      const { invalidateAllNovelCoverSources } = await import("./novel-cover-storage");
-      invalidateAllNovelCoverSources();
-    }
-    if (failures.length > 1) throw new AggregateError(failures, "work metadata: publication and rollback failed");
-    throw error;
-  } finally { publicationSnapshots = null; publicationChanges = null; publicationRollbackGuards = null; }
-  for (const identity of changes) notifyWorkMetadataChanges(identity);
-  return result;
 }
 
 export async function listStoredNovelMetadata(signal?: AbortSignal): Promise<StoredNovelMetadata[]> {
@@ -224,14 +175,6 @@ export async function discoverStoredNovelCover(directory: string, preferred: Nov
   return { fileName: cover.fileName, contentType: cover.fileName === preferred?.fileName ? preferred.contentType : coverContentType(cover.fileName) };
 }
 
-export async function writeStoredNovelMetadata(directory: string, input: NovelMetadataV1, notifyChanges = true): Promise<void> {
-  const metadata = parseNovelMetadata(input);
-  const current = await readNovelMetadataForReplacement(directory, metadata.identity);
-  if (current && JSON.stringify(canonicalMetadataValue(current.document)) === JSON.stringify(canonicalMetadataValue(metadata))) return;
-  const { changed } = await workMetadataOperation({ operation: "write", path: `${directory}/novel.json`, body: bytesToBase64(new TextEncoder().encode(JSON.stringify(metadata, null, 2))) });
-  if (notifyChanges && changed) notifyWorkMetadataChanges(metadata.identity);
-}
-
 export async function readStoredNovelCover(directory: string, metadata: NovelMetadataV1): Promise<Uint8Array | null> {
   if (!metadata.cover) return null;
   const { body } = await workMetadataOperation({ operation: "read", path: `${directory}/${metadata.cover.fileName}` });
@@ -239,22 +182,6 @@ export async function readStoredNovelCover(directory: string, metadata: NovelMet
   const bytes = base64ToBytes(body);
   if (bytes.length > MAX_NOVEL_COVER_BYTES) throw new Error("work metadata: cover exceeds size limit");
   return bytes;
-}
-
-export async function writeStoredNovelCover(directory: string, metadata: NovelMetadataV1, bytes: Uint8Array, notifyChanges = true): Promise<boolean> {
-  parseNovelMetadata(metadata);
-  if (!metadata.cover || !bytes.length || bytes.length > MAX_NOVEL_COVER_BYTES) throw new Error("work metadata: invalid cover bytes");
-  const cover = await workMetadataOperation({ operation: "write", path: `${directory}/${metadata.cover.fileName}`, body: bytesToBase64(bytes) });
-  const changed = Boolean(cover.changed);
-  if (notifyChanges && changed) {
-    const { notifyNovelCoverChangedByIdentity } = await import("./novel-cover-storage");
-    notifyNovelCoverChangedByIdentity({
-      pluginId: metadata.identity.pluginId,
-      path: metadata.identity.novelPath,
-    });
-    notifyWorkMetadataChanges(metadata.identity);
-  }
-  return changed;
 }
 
 export interface StoredNovelNumberReconciliation {
@@ -334,23 +261,6 @@ async function installStoredNovelMetadataInWorkOperation(input: NovelMetadataV1,
       invalidateAllNovelCoverSources();
     }
     throw error;
-  }
-}
-
-export async function removeStoredNovelCover(directory: string, cover: NovelMetadataV1["cover"], notifyChanges = true, identity?: WorkMetadataChange): Promise<void> {
-  if (cover) await workMetadataOperation({ operation: "remove", path: `${directory}/${cover.fileName}` });
-  if (notifyChanges) {
-    if (identity) {
-      const { notifyNovelCoverChangedByIdentity } = await import("./novel-cover-storage");
-      notifyNovelCoverChangedByIdentity({
-        pluginId: identity.pluginId,
-        path: identity.novelPath,
-      });
-    } else {
-      const { invalidateAllNovelCoverSources } = await import("./novel-cover-storage");
-      invalidateAllNovelCoverSources();
-    }
-    notifyWorkMetadataChanges(identity);
   }
 }
 

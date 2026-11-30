@@ -3,6 +3,7 @@ import { cancelScraperExecutor } from "../http/scraper-transport";
 import { taskScheduler } from "../tasks/scheduler";
 import { PluginManager } from "./manager";
 import { globalSearch } from "./global-search";
+import { wrapRuntimeMethods } from "./runtime";
 import { SourceAccessRequiredError } from "./source-access";
 import type { NovelItem, Plugin } from "./types";
 
@@ -22,7 +23,7 @@ function makePlugin(
   id: string,
   searchImpl: (term: string, page: number) => Promise<NovelItem[]>,
 ): Plugin {
-  return {
+  return wrapRuntimeMethods({
     apiVersion: "0.2",
     id,
     name: `Plugin ${id}`,
@@ -38,7 +39,7 @@ function makePlugin(
       Promise.resolve({ novelId: "novel", name: "", path: "", status: "Ongoing", chapters: [] }),
     getChapterAcquisitionPlan: () => ({ type: "resource" }),
     searchNovels: searchImpl,
-  };
+  });
 }
 
 function makeManager(plugins: Plugin[]): PluginManager {

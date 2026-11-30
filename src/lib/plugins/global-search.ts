@@ -3,7 +3,6 @@ import { runWithScraperExecutor } from "../tasks/scraper-queue";
 import { taskScheduler, type TaskHandle } from "../tasks/scheduler";
 import { enqueueSourceTask } from "../tasks/source-tasks";
 import type { PluginManager } from "./manager";
-import { assertNovelItems } from "./return-contracts";
 import { isSourceAccessRequiredError } from "./source-access";
 import type { NovelItem, Plugin } from "./types";
 
@@ -145,12 +144,7 @@ export async function globalSearch(
               attemptController.signal,
               () =>
                 withTimeout(
-                  async () =>
-                    assertNovelItems(
-                      plugin.id,
-                      "searchNovels",
-                      await runtimePlugin.searchNovels(term, 1),
-                    ),
+                  () => runtimePlugin.searchNovels(term, 1),
                   timeoutMs,
                   async () => {
                     attemptController.abort();

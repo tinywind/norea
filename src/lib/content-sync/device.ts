@@ -1,6 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { contentServerRequest, normalizeContentServerUrl } from "./client";
 
+export const DEFAULT_DEVICE_NAME_QUERY_KEY = ["device", "default-name"] as const;
+
+export function getDefaultDeviceName(): Promise<string> {
+  return invoke<string>("get_default_device_name");
+}
+
 export interface ContentCapabilities {
   apiVersion: number;
   packageVersion: number;
@@ -80,7 +86,7 @@ export function registerContentDevice(serverUrl: string, deviceName: string, sig
     const request = Promise.resolve().then(async () => {
       const shared = controller.signal;
       shared.throwIfAborted();
-      const registrationName = deviceName || await invoke<string>("get_default_device_name");
+      const registrationName = deviceName || await getDefaultDeviceName();
       shared.throwIfAborted();
       const capabilities = await fetchCapabilities(server, shared);
       if (capabilities.apiVersion !== 1 || capabilities.packageVersion !== 1

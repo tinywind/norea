@@ -28,7 +28,21 @@ import { flushWorkMetadata, persistWorkChapterDirectories } from "./sql/work-met
 import { bytesToBase64, base64ToBytes } from "../lib/base64";
 import { chapterCompositionCatalog, type ChapterCompositionV1 } from "../lib/chapter-composition";
 import { isKnownChapterContentType, type ChapterContentType } from "../lib/chapter-content";
-import type { ChapterStorageTransferEntry } from "../lib/chapter-storage-transfer";
+import {
+  finalizeChapterStorageTransfer,
+  removeChapterStorageDirectory,
+  rollbackChapterStorageTransfer,
+  type ChapterStorageTransferEntry,
+  type ChapterStorageTransferPreparation,
+} from "../lib/chapter-storage-transfer";
+import { novelStorageRelativeDir } from "../lib/chapter-storage-path";
+import { isTauriRuntime } from "../lib/tauri-runtime";
+import { workMetadataOperation } from "../lib/work-metadata";
+import {
+  canonicalMetadataValue,
+  MAX_NOVEL_COVER_BYTES,
+  parseNovelMetadata,
+} from "../lib/work-metadata/schema";
 import { normalizeContentServerUrl } from "../lib/content-sync/client";
 import { incomingMigrationFromLineage } from "../lib/content-sync/migration-feed-state";
 import {
@@ -69,7 +83,144 @@ import {
   type SourceChapterRenumberJournal,
   type StoredRenumberChapter,
 } from "../lib/source-chapter-renumber";
-import { parseNovelMetadata } from "../lib/work-metadata/schema";
+
+const COVER_FILE_NAME = /^cover\.(?:avif|bmp|gif|img|jpe?g|png|svg|webp)$/i;
+const SHA256 = /^[a-f0-9]{64}$/;
+
+async function bodySha256(body: string): Promise<string> {
+  const bytes = base64ToBytes(body);
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    Uint8Array.from(bytes).buffer,
+  );
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+function validateRenumberMetadataFiles(job: SourceChapterRenumberJournal): void {
+  if (
+    (job.version === 1 && job.metadataFiles !== undefined) ||
+    (job.version === 2 &&
+      (!Array.isArray(job.metadataFiles) || job.metadataFiles.length !== 1))
+  ) {
+    throw new Error("Stored chapter reconciliation metadata backup is invalid.");
+  }
+  const root = novelStorageRelativeDir({
+    pluginId: job.work.pluginId,
+    sourceNovelId: job.work.sourceNovelId,
+  });
+  for (const file of job.metadataFiles ?? []) {
+    const name =
+      typeof file?.path === "string" ? file.path.slice(root.length + 1) : "";
+    if (
+      !file ||
+      file.path !== `${root}/${name}` ||
+      !COVER_FILE_NAME.test(name) ||
+      !SHA256.test(file.nextSha256) ||
+      (file.body === null && file.sha256 !== null) ||
+      (file.body !== null &&
+        (typeof file.body !== "string" ||
+          typeof file.sha256 !== "string" ||
+          !SHA256.test(file.sha256)))
+    ) {
+      throw new Error(
+        "Stored chapter reconciliation cover identity is invalid.",
+      );
+    }
+    if (file.body !== null) {
+      if (file.body.length > Math.ceil(MAX_NOVEL_COVER_BYTES / 3) * 4) {
+        throw new Error("Stored cover backup exceeds the byte limit.");
+      }
+      try {
+        const bytes = base64ToBytes(file.body);
+        if (bytes.length > MAX_NOVEL_COVER_BYTES || bytesToBase64(bytes) !== file.body) {
+          throw new Error("Invalid encoding");
+        }
+      } catch {
+        throw new Error("Stored cover backup encoding is invalid.");
+      }
+    }
+  }
+}
+
+async function inspectRenumberMetadataFiles(
+  job: SourceChapterRenumberJournal,
+  mode: "original" | "rollback" | "committed",
+) {
+  validateRenumberMetadataFiles(job);
+  const checked: {
+    file: ChapterRenumberMetadataFile;
+    currentSha256: string | null;
+  }[] = [];
+  if (!isTauriRuntime()) return checked;
+  for (const file of job.metadataFiles ?? []) {
+    if (file.body !== null && (await bodySha256(file.body)) !== file.sha256) {
+      throw new Error(
+        "Stored cover backup does not match its digest. Existing files were retained.",
+      );
+    }
+    const current = await workMetadataOperation({
+      operation: "read",
+      path: file.path,
+    });
+    if (
+      current.body != null &&
+      current.body.length > Math.ceil(MAX_NOVEL_COVER_BYTES / 3) * 4
+    ) {
+      throw new Error(
+        "Current cover exceeds the recovery byte limit. Existing files were retained.",
+      );
+    }
+    const currentSha256 =
+      current.body == null ? null : await bodySha256(current.body);
+    const accepted =
+      mode === "original"
+        ? currentSha256 === file.sha256
+        : mode === "committed"
+          ? currentSha256 === file.nextSha256
+          : currentSha256 === file.sha256 || currentSha256 === file.nextSha256;
+    if (!accepted) {
+      throw new Error(
+        "The cover changed outside chapter reconciliation. Existing files and the recovery backup were retained.",
+      );
+    }
+    checked.push({ file, currentSha256 });
+  }
+  return checked;
+}
+
+export async function assertSourceChapterRenumberMetadataUnchanged(
+  job: SourceChapterRenumberJournal,
+): Promise<void> {
+  await inspectRenumberMetadataFiles(job, "original");
+}
+
+export async function assertSourceChapterRenumberMetadataRecoverable(
+  job: SourceChapterRenumberJournal,
+): Promise<void> {
+  await inspectRenumberMetadataFiles(job, "rollback");
+}
+
+function pendingRenumberRollback(
+  job: SourceChapterRenumberJournal,
+): ChapterStorageTransferPreparation {
+  return (
+    job.preparation ?? {
+      token: job.operationId,
+      entries: job.changes.map((change) => ({
+        entryId: String(change.id),
+        sourceRelativeDir: change.sourceRelativeDir,
+        targetRelativeDir: change.targetRelativeDir,
+        outcome: "copiedSource",
+        replacedTarget: false,
+        contentFile: `${change.targetRelativeDir}/content.html`,
+        contentBytes: 0,
+        mediaBytes: 0,
+      })),
+    }
+  );
+}
 
 const NOVEL_MERGE_STORAGE_PREFIX = "norea-novel-merge-storage:";
 const SQLITE_BIND_PARAMETER_BUDGET = 900;
@@ -952,37 +1103,15 @@ export function createNovelMergeIpcHandler(
         };
       }
 
-      if (command === "db_novel_merge_list_storage_journals") {
-        const db = await selectDb(
-          args.readMode as DatabaseReadMode | undefined,
-        );
-        const workIds = args.workIds as number[] | null | undefined;
-        const rows = await db.select<{ payload: string }[]>(
-          "SELECT payload FROM content_sync_cache WHERE cache_key LIKE $1" +
-            (workIds
-              ? " AND (json_extract(payload,'$.source.id') IN (SELECT value FROM json_each($2)) OR json_extract(payload,'$.target.id') IN (SELECT value FROM json_each($2)))"
-              : "") +
-            " ORDER BY cache_key",
-          workIds
-            ? [NOVEL_MERGE_STORAGE_PREFIX + "%", JSON.stringify(workIds)]
-            : [NOVEL_MERGE_STORAGE_PREFIX + "%"],
-        );
-        return {
-          handled: true,
-          result: rows.map((row) => row.payload),
-        };
-      }
-
-      if (command === "db_novel_merge_verify_storage_recovery") {
-        const db = await selectDb(
-          args.readMode as DatabaseReadMode | undefined,
-        );
-        const token = String(args.token);
+      const finishNovelMergeStorageInTest = async (
+        token: string,
+      ): Promise<void> => {
+        const db = await options.getDb();
         const [row] = await db.select<{ payload: string }[]>(
           "SELECT payload FROM content_sync_cache WHERE cache_key=$1",
           [NOVEL_MERGE_STORAGE_PREFIX + token],
         );
-        if (!row) return { handled: true, result: null };
+        if (!row) return;
         const job = parseNovelMergeStorageJournal(row.payload);
         if (job.token !== token) {
           throw new Error(
@@ -1029,14 +1158,113 @@ export function createNovelMergeIpcHandler(
             }
           }
         }
-        return { handled: true, result: job };
-      }
-
-      if (command === "db_novel_merge_delete_storage_journal") {
-        const db = await options.getDb();
+        if (job.phase === "preparing") {
+          for (const work of [job.source, job.target]) {
+            const { body } = await workMetadataOperation({
+              operation: "read",
+              path: `${work.directory}/novel.json`,
+            });
+            const current = body ?? null;
+            const sameMetadata = (expected: string | null) => {
+              if (current === expected) return true;
+              if (current === null || expected === null) return false;
+              try {
+                const parse = (value: string) =>
+                  canonicalMetadataValue(
+                    parseNovelMetadata(
+                      JSON.parse(new TextDecoder().decode(base64ToBytes(value))),
+                    ),
+                  );
+                return (
+                  JSON.stringify(parse(current)) ===
+                  JSON.stringify(parse(expected))
+                );
+              } catch {
+                return false;
+              }
+            };
+            if (
+              !sameMetadata(work.metadataBody) &&
+              !sameMetadata(work.nextMetadataBody)
+            ) {
+              throw new Error(
+                "Work merge metadata changed outside the interrupted operation. Existing files were retained.",
+              );
+            }
+          }
+        }
+        if (job.phase === "committed") {
+          if (!job.preparation) {
+            throw new Error("Committed work merge storage receipt is missing.");
+          }
+          await finalizeChapterStorageTransfer(job.preparation);
+          for (const directory of job.cleanupDirectories) {
+            await removeChapterStorageDirectory(directory);
+          }
+        } else {
+          await rollbackChapterStorageTransfer(
+            job.preparation ?? {
+              token: job.token,
+              entries: job.entries.map((entry) => ({
+                ...entry,
+                outcome: "movedSource",
+                replacedTarget: true,
+                contentFile: `${entry.targetRelativeDir}/content.html`,
+                contentBytes: 0,
+                mediaBytes: 0,
+              })),
+            },
+          );
+          for (const work of [job.source, job.target]) {
+            await workMetadataOperation(
+              work.metadataBody === null
+                ? { operation: "remove", path: `${work.directory}/novel.json` }
+                : {
+                    operation: "write",
+                    path: `${work.directory}/novel.json`,
+                    body: work.metadataBody,
+                  },
+            );
+          }
+        }
         await db.execute(
           "DELETE FROM content_sync_cache WHERE cache_key=$1",
-          [NOVEL_MERGE_STORAGE_PREFIX + String(args.token)],
+          [NOVEL_MERGE_STORAGE_PREFIX + token],
+        );
+      };
+
+      const recoverNovelMergeStorageInTest = async (
+        workIds: number[] | null | undefined,
+      ): Promise<void> => {
+        const db = await options.getDb();
+        const rows = await db.select<{ payload: string }[]>(
+          "SELECT payload FROM content_sync_cache WHERE cache_key LIKE $1" +
+            (workIds
+              ? " AND (json_extract(payload,'$.source.id') IN (SELECT value FROM json_each($2)) OR json_extract(payload,'$.target.id') IN (SELECT value FROM json_each($2)))"
+              : "") +
+            " ORDER BY cache_key",
+          workIds
+            ? [NOVEL_MERGE_STORAGE_PREFIX + "%", JSON.stringify(workIds)]
+            : [NOVEL_MERGE_STORAGE_PREFIX + "%"],
+        );
+        for (const row of rows) {
+          await finishNovelMergeStorageInTest(
+            parseNovelMergeStorageJournal(row.payload).token,
+          );
+        }
+      };
+
+      if (command === "db_novel_merge_finish_storage") {
+        await finishNovelMergeStorageInTest(String(args.token));
+        return {
+          handled: true,
+          result: { value: undefined, effects: {} },
+        };
+      }
+
+      if (command === "db_novel_merge_recover_storage") {
+        await recoverNovelMergeStorageInTest(
+          args.workIds as number[] | null | undefined,
         );
         return {
           handled: true,
@@ -1291,11 +1519,21 @@ export function createNovelMergeIpcHandler(
         };
       }
 
-      if (command === "db_source_renumber_verify_recovery") {
-        const db = await selectDb(
-          args.readMode as DatabaseReadMode | undefined,
+      const finishSourceRenumberInTest = async (
+        operationId: string,
+      ): Promise<void> => {
+        const db = await options.getDb();
+        const [row] = await db.select<{ payload: string }[]>(
+          "SELECT payload FROM content_sync_cache WHERE cache_key=$1",
+          [renumberJournalKey(operationId)],
         );
-        const job = parseSourceChapterRenumberJournal(JSON.stringify(args.job));
+        if (!row) return;
+        const job = parseSourceChapterRenumberJournal(row.payload);
+        if (job.operationId !== operationId) {
+          throw new Error(
+            "Stored chapter number reconciliation is invalid; existing files were retained.",
+          );
+        }
         const [work] = await db.select<RenumberWork[]>(
           "SELECT id,plugin_id AS pluginId,source_novel_id AS sourceNovelId,path FROM novel WHERE id=$1",
           [job.work.id],
@@ -1308,7 +1546,7 @@ export function createNovelMergeIpcHandler(
           work.sourceNovelId !== job.work.sourceNovelId ||
           work.path !== job.work.path ||
           job.changes.some((change) => {
-            const row = rows.find((current) => current.id === change.id);
+            const current = rows.find((item) => item.id === change.id);
             const expectedNumber = committed
               ? change.nextChapterNumber
               : change.chapterNumber;
@@ -1316,12 +1554,14 @@ export function createNovelMergeIpcHandler(
               ? change.targetRelativeDir
               : change.sourceRelativeDir;
             return (
-              !row ||
-              row.path !== (committed ? change.nextPath : change.path) ||
-              canonicalChapterNumber(row.chapterNumber) !== expectedNumber ||
+              !current ||
+              current.path !== (committed ? change.nextPath : change.path) ||
+              canonicalChapterNumber(current.chapterNumber) !==
+                expectedNumber ||
               (committed
-                ? row.directory !== expectedDirectory
-                : row.directory !== null && row.directory !== expectedDirectory)
+                ? current.directory !== expectedDirectory
+                : current.directory !== null &&
+                  current.directory !== expectedDirectory)
             );
           })
         ) {
@@ -1340,15 +1580,84 @@ export function createNovelMergeIpcHandler(
             );
           }
         }
-        return { handled: true, result: null };
-      }
-
-      if (command === "db_source_renumber_delete_journal") {
-        const db = await options.getDb();
+        const metadataFiles = await inspectRenumberMetadataFiles(
+          job,
+          committed ? "committed" : "rollback",
+        );
+        if (isTauriRuntime()) {
+          if (committed) {
+            await finalizeChapterStorageTransfer(job.preparation!);
+          } else {
+            await rollbackChapterStorageTransfer(pendingRenumberRollback(job));
+            for (const { file, currentSha256 } of metadataFiles) {
+              if (currentSha256 === file.sha256) continue;
+              await workMetadataOperation(
+                file.body === null
+                  ? { operation: "remove", path: file.path }
+                  : { operation: "write", path: file.path, body: file.body },
+              );
+            }
+            const metaPath = `${novelStorageRelativeDir({
+              pluginId: job.work.pluginId,
+              sourceNovelId: job.work.sourceNovelId,
+            })}/novel.json`;
+            await workMetadataOperation(
+              job.metadataBody === null
+                ? { operation: "remove", path: metaPath }
+                : {
+                    operation: "write",
+                    path: metaPath,
+                    body: job.metadataBody,
+                  },
+            );
+          }
+        }
         await db.execute(
           "DELETE FROM content_sync_cache WHERE cache_key=$1",
-          [renumberJournalKey(String(args.operationId))],
+          [renumberJournalKey(operationId)],
         );
+      };
+
+      const recoverSourceRenumberInTest = async (
+        workId: number | null | undefined,
+      ): Promise<void> => {
+        const db = await options.getDb();
+        const rows = await db.select<{ payload: string }[]>(
+          workId != null
+            ? "SELECT payload FROM content_sync_cache WHERE cache_key LIKE $1 AND json_extract(payload,'$.work.id')=$2 ORDER BY cache_key"
+            : "SELECT payload FROM content_sync_cache WHERE cache_key LIKE $1 ORDER BY cache_key",
+          workId != null
+            ? [SOURCE_CHAPTER_RENUMBER_PREFIX + "%", workId]
+            : [SOURCE_CHAPTER_RENUMBER_PREFIX + "%"],
+        );
+        for (const row of rows) {
+          await finishSourceRenumberInTest(
+            parseSourceChapterRenumberJournal(row.payload).operationId,
+          );
+        }
+      };
+
+      if (command === "db_source_renumber_finish") {
+        await finishSourceRenumberInTest(String(args.operationId));
+        return {
+          handled: true,
+          result: { value: undefined, effects: {} },
+        };
+      }
+
+      if (command === "db_source_renumber_recover") {
+        await recoverSourceRenumberInTest(
+          args.workId as number | null | undefined,
+        );
+        return {
+          handled: true,
+          result: { value: undefined, effects: {} },
+        };
+      }
+
+      if (command === "db_startup_recover_storage_transfers") {
+        await recoverSourceRenumberInTest(null);
+        await recoverNovelMergeStorageInTest(null);
         return {
           handled: true,
           result: { value: undefined, effects: {} },

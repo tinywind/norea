@@ -10,11 +10,11 @@ import {
   type WorkOverrideUpdateFields,
 } from "../../db/queries/novel-override";
 import { useTranslation } from "../../i18n";
-import { resolvedNovelStorageDir } from "../../lib/chapter-storage-resolution";
 import { bytesToBase64 } from "../../lib/base64";
 import { pushWorkOverridesNow } from "../../lib/content-sync/work-overrides";
 import { describeError } from "../../lib/errors";
 import { pickLocalFiles } from "../../lib/local-file-picker";
+import { canStoreNovelCoverOverride } from "../../lib/novel-cover-storage";
 import { isNovelStatus } from "../../lib/plugins/types";
 import { pluginManager } from "../../lib/plugins/manager";
 import {
@@ -108,6 +108,7 @@ function overrideCoverPreviewMime(fileName: string, rawType: string): string {
 
 interface NovelMetadataOverrideEditorProps {
   active: boolean;
+  coverOverrideSupported?: boolean;
   novel: NovelDetailRecord;
   onClose: () => void;
   opened: boolean;
@@ -115,6 +116,7 @@ interface NovelMetadataOverrideEditorProps {
 
 export function NovelMetadataOverrideEditor({
   active,
+  coverOverrideSupported,
   novel,
   onClose,
   opened,
@@ -280,7 +282,8 @@ export function NovelMetadataOverrideEditor({
   const hasCoverOverride =
     form.cover.mode === "set" ||
     (form.cover.mode === "keep" && Boolean(novel.coverOverride));
-  const coverPickerSupported = Boolean(novel.sourceNovelId) && (novel.inLibrary || Boolean(resolvedNovelStorageDir(novel.id)));
+  const coverPickerSupported =
+    coverOverrideSupported ?? canStoreNovelCoverOverride(novel);
 
   const handleChooseCover = async () => {
     setCoverError(null);

@@ -17,9 +17,8 @@ vi.mock("@tanstack/react-query", () => ({
   useMutation: () => ({ isPending: false, error: null, reset: vi.fn(), mutate: vi.fn() }),
 }));
 vi.mock("../../i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock("../../db/queries/chapter", () => ({ listChaptersByNovel: vi.fn() }));
-vi.mock("../../db/queries/novel", () => ({ reorderLocalNovelChapters: vi.fn(), updateLocalNovelMetadata: vi.fn() }));
-vi.mock("../../lib/local-chapter-storage", () => ({ syncLocalChapterStorageAfterOrderChange: vi.fn() }));
+vi.mock("../../db/queries/novel", () => ({ updateLocalNovelMetadata: vi.fn() }));
+vi.mock("../../lib/local-chapter-storage", () => ({ reorderLocalNovelChaptersWithStorage: vi.fn() }));
 vi.mock("../../lib/local-import", () => ({ clearLocalImportFileCache: vi.fn() }));
 vi.mock("../../lib/local-import-library", () => ({ importLocalFileToLibrary: vi.fn() }));
 vi.mock("../LocalCoverPicker", () => ({ LocalCoverPicker: () => null }));

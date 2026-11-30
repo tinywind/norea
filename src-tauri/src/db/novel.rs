@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
@@ -8,6 +9,7 @@ use tauri::{AppHandle, State};
 use crate::database::AppDatabase;
 
 use super::category::UNCATEGORIZED_CATEGORY_ID;
+use super::chapter_composition::canonical_chapter_number_str;
 use super::tx::{with_write_tx, MetadataRoot, TxContext, TxOptions};
 use super::user_state::{
     core::has_user_state_schema_in_tx,
@@ -455,13 +457,6 @@ pub struct LocalNovelImportResultDto {
     pub changed_chapters: u64,
     pub novel_id: i64,
     pub chapter_count: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkChapterDirectoryInputDto {
-    pub id: i64,
-    pub directory: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2106,22 +2101,201 @@ pub async fn upsert_downloaded_chapters_in_tx(
     })
 }
 
-async fn ensure_local_novel_exists_in_tx(
+struct LocalNovelStorageTarget {
+    plugin_id: String,
+    source_novel_id: Option<String>,
+    cached_directory: Option<String>,
+}
+
+async fn load_local_novel_storage_target_in_tx(
     conn: &mut SqliteConnection,
     novel_id: i64,
-) -> Result<(), String> {
-    let exists: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM novel WHERE id = ?1 AND plugin_id = ?2 AND is_local = 1",
+) -> Result<LocalNovelStorageTarget, String> {
+    let row = sqlx::query(
+        "SELECT n.plugin_id, n.source_novel_id, f.directory \
+         FROM novel n \
+         LEFT JOIN work_metadata_file_cache f ON f.novel_id = n.id \
+         WHERE n.id = ?1 AND n.plugin_id = ?2 AND n.is_local = 1",
     )
     .bind(novel_id)
     .bind(LOCAL_PLUGIN_ID)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|err| format!("db novel: check local novel exists: {err}"))?;
+    .map_err(|err| format!("db novel: load local novel storage target: {err}"))?
+    .ok_or_else(|| "local novel: target novel is not local".to_string())?;
 
-    if exists.is_none() {
-        return Err("local novel: target novel is not local".to_string());
+    Ok(LocalNovelStorageTarget {
+        plugin_id: row.get("plugin_id"),
+        source_novel_id: row.get("source_novel_id"),
+        cached_directory: row.get("directory"),
+    })
+}
+
+fn resolve_local_novel_relative_dir(target: &LocalNovelStorageTarget) -> Option<String> {
+    if let Some(directory) = target
+        .cached_directory
+        .as_deref()
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+    {
+        return Some(directory.to_string());
     }
+    let source_novel_id = target.source_novel_id.as_deref()?;
+    if crate::chapter_media::is_storage_id(source_novel_id) {
+        Some(format!("contents/{}/{}", target.plugin_id, source_novel_id))
+    } else {
+        None
+    }
+}
+
+fn local_chapter_storage_dir_name(
+    chapter_number: Option<&str>,
+    position: i64,
+) -> Result<String, String> {
+    match chapter_number {
+        Some(num) => canonical_chapter_number_str(num)
+            .ok_or_else(|| "Chapter storage sequence must be a decimal number.".to_string()),
+        None if position > 0 => Ok(position.to_string()),
+        None => Err("Chapter storage sequence must be a nonnegative number.".to_string()),
+    }
+}
+
+async fn sync_local_chapter_storage_in_tx(
+    storage_root: Option<&Path>,
+    conn: &mut SqliteConnection,
+    ctx: &mut TxContext,
+    novel_id: i64,
+    target: &LocalNovelStorageTarget,
+    previous_chapters: &[(i64, i64, Option<String>)],
+    ordered_chapters: &[(i64, i64, String)],
+) -> Result<(), String> {
+    let Some(novel_dir) = resolve_local_novel_relative_dir(target) else {
+        return Ok(());
+    };
+
+    let cached_rows = sqlx::query(
+        "SELECT chapter_id, directory FROM work_metadata_directory_cache WHERE novel_id = ?1",
+    )
+    .bind(novel_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|err| format!("db novel: load cached local chapter directories: {err}"))?;
+    let mut cached_dirs: HashMap<i64, String> = HashMap::with_capacity(cached_rows.len());
+    for row in cached_rows {
+        cached_dirs.insert(row.get("chapter_id"), row.get("directory"));
+    }
+
+    let next_directories: Vec<(i64, String)> = ordered_chapters
+        .iter()
+        .map(|(chapter_id, _position, chapter_number)| {
+            (*chapter_id, format!("{novel_dir}/{chapter_number}"))
+        })
+        .collect();
+    let next_dir_by_id: HashMap<i64, &str> = next_directories
+        .iter()
+        .map(|(chapter_id, dir)| (*chapter_id, dir.as_str()))
+        .collect();
+
+    if let Some(root) = storage_root {
+        let mut moves: Vec<(String, String)> = Vec::new();
+        let mut seen_existing_sources: HashSet<String> = HashSet::new();
+        let mut trash_names: HashSet<String> = HashSet::new();
+
+        for (chapter_id, prev_position, prev_chapter_number) in previous_chapters {
+            let old_dir = match cached_dirs.get(chapter_id) {
+                Some(dir) => dir.clone(),
+                None => {
+                    let seq = local_chapter_storage_dir_name(
+                        prev_chapter_number.as_deref(),
+                        *prev_position,
+                    )?;
+                    format!("{novel_dir}/{seq}")
+                }
+            };
+            match next_dir_by_id.get(chapter_id) {
+                Some(&new_dir) => {
+                    if old_dir == new_dir {
+                        continue;
+                    }
+                    if crate::chapter_media::chapter_storage_dir_exists_at_root(root, &old_dir)? {
+                        if !seen_existing_sources.insert(old_dir.clone()) {
+                            return Err(
+                                "local novel: duplicate chapter storage source directory"
+                                    .to_string(),
+                            );
+                        }
+                        moves.push((old_dir, new_dir.to_string()));
+                    }
+                }
+                None => {
+                    if crate::chapter_media::chapter_storage_dir_exists_at_root(root, &old_dir)? {
+                        let trash = ctx.prune_chapter_dir(root, &old_dir)?;
+                        if let Some(name) = trash.rsplit('/').next() {
+                            trash_names.insert(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut staged: Vec<(String, String)> = Vec::with_capacity(moves.len());
+        for (old_dir, new_dir) in moves {
+            let temp_dir = ctx.allocate_chapter_dir_temp(&old_dir)?;
+            ctx.move_chapter_dir(root, &old_dir, &temp_dir)?;
+            staged.push((temp_dir, new_dir));
+        }
+
+        for (_temp_dir, new_dir) in &staged {
+            if crate::chapter_media::chapter_storage_dir_exists_at_root(root, new_dir)? {
+                let trash = ctx.prune_chapter_dir(root, new_dir)?;
+                if let Some(name) = trash.rsplit('/').next() {
+                    trash_names.insert(name.to_string());
+                }
+            }
+        }
+
+        for (temp_dir, new_dir) in staged {
+            ctx.move_chapter_dir(root, &temp_dir, &new_dir)?;
+        }
+
+        if !next_directories.is_empty() {
+            let keep_names: HashSet<&str> = next_directories
+                .iter()
+                .filter_map(|(_, dir)| dir.rsplit('/').next())
+                .collect();
+            let existing_children =
+                crate::chapter_media::list_chapter_storage_child_dirs_at_root(root, &novel_dir)?;
+            for child_name in existing_children {
+                if keep_names.contains(child_name.as_str()) || trash_names.contains(&child_name) {
+                    continue;
+                }
+                let child_rel = format!("{novel_dir}/{child_name}");
+                let trash = ctx.prune_chapter_dir(root, &child_rel)?;
+                if let Some(name) = trash.rsplit('/').next() {
+                    trash_names.insert(name.to_string());
+                }
+            }
+        }
+    }
+
+    persist_work_chapter_directories_in_tx(
+        storage_root,
+        conn,
+        ctx,
+        novel_id,
+        &next_directories,
+        storage_root.is_some(),
+    )
+    .await?;
+
+    Ok(())
+}
+
+async fn ensure_local_novel_exists_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: i64,
+) -> Result<(), String> {
+    let _ = load_local_novel_storage_target_in_tx(conn, novel_id).await?;
     Ok(())
 }
 
@@ -2177,11 +2351,56 @@ async fn apply_local_chapter_order_updates_in_tx(
 }
 
 pub async fn renumber_local_novel_chapters_in_tx(
+    storage_root: Option<&Path>,
     conn: &mut SqliteConnection,
+    ctx: &mut TxContext,
     novel_id: i64,
 ) -> Result<LocalChapterOrderMutationResultDto, String> {
-    ensure_local_novel_exists_in_tx(conn, novel_id).await?;
-    renumber_local_novel_chapters_unchecked_in_tx(conn, novel_id).await
+    let target = load_local_novel_storage_target_in_tx(conn, novel_id).await?;
+    let rows = sqlx::query(
+        "SELECT id, position, chapter_number FROM chapter WHERE novel_id = ?1 ORDER BY position, id",
+    )
+    .bind(novel_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|err| format!("db novel: load local chapters for renumber: {err}"))?;
+
+    let mut previous_chapters = Vec::with_capacity(rows.len());
+    let mut ordered_chapters = Vec::with_capacity(rows.len());
+    let mut changed_entries = Vec::new();
+    for (index, row) in rows.into_iter().enumerate() {
+        let chapter_id: i64 = row.get("id");
+        let prev_position: i64 = row.get("position");
+        let prev_chapter_number: Option<String> = row.get("chapter_number");
+        let position = (index + 1) as i64;
+        let chapter_number = position.to_string();
+        if prev_position != position || prev_chapter_number.as_deref() != Some(&chapter_number) {
+            changed_entries.push((chapter_id, position, chapter_number.clone()));
+        }
+        previous_chapters.push((chapter_id, prev_position, prev_chapter_number));
+        ordered_chapters.push((chapter_id, position, chapter_number));
+    }
+
+    let rows_affected = apply_local_chapter_order_updates_in_tx(
+        conn,
+        novel_id,
+        &changed_entries,
+        "local novel: failed to renumber chapter order",
+    )
+    .await?;
+
+    sync_local_chapter_storage_in_tx(
+        storage_root,
+        conn,
+        ctx,
+        novel_id,
+        &target,
+        &previous_chapters,
+        &ordered_chapters,
+    )
+    .await?;
+
+    Ok(LocalChapterOrderMutationResultDto { rows_affected })
 }
 
 async fn renumber_local_novel_chapters_unchecked_in_tx(
@@ -2259,11 +2478,13 @@ pub async fn update_local_novel_metadata_in_tx(
 }
 
 pub async fn reorder_local_novel_chapters_in_tx(
+    storage_root: Option<&Path>,
     conn: &mut SqliteConnection,
+    ctx: &mut TxContext,
     novel_id: i64,
     chapter_ids: &[i64],
 ) -> Result<(), String> {
-    ensure_local_novel_exists_in_tx(conn, novel_id).await?;
+    let target = load_local_novel_storage_target_in_tx(conn, novel_id).await?;
 
     let rows = sqlx::query(
         "SELECT id, position, chapter_number FROM chapter WHERE novel_id = ?1 ORDER BY position",
@@ -2273,12 +2494,14 @@ pub async fn reorder_local_novel_chapters_in_tx(
     .await
     .map_err(|err| format!("db novel: load local chapters for reorder: {err}"))?;
 
+    let mut previous_chapters = Vec::with_capacity(rows.len());
     let mut existing_by_id: HashMap<i64, (i64, Option<String>)> = HashMap::with_capacity(rows.len());
     for row in rows {
-        existing_by_id.insert(
-            row.get("id"),
-            (row.get("position"), row.get("chapter_number")),
-        );
+        let id: i64 = row.get("id");
+        let position: i64 = row.get("position");
+        let chapter_number: Option<String> = row.get("chapter_number");
+        previous_chapters.push((id, position, chapter_number.clone()));
+        existing_by_id.insert(id, (position, chapter_number));
     }
 
     let requested_set: HashSet<i64> = chapter_ids.iter().copied().collect();
@@ -2289,6 +2512,7 @@ pub async fn reorder_local_novel_chapters_in_tx(
         return Err("local novel: reorder ids must match existing chapters".to_string());
     }
 
+    let mut ordered_chapters = Vec::with_capacity(chapter_ids.len());
     let mut changed_entries = Vec::new();
     for (index, &chapter_id) in chapter_ids.iter().enumerate() {
         let position = (index + 1) as i64;
@@ -2297,8 +2521,9 @@ pub async fn reorder_local_novel_chapters_in_tx(
             continue;
         };
         if *prev_pos != position || prev_num.as_deref() != Some(&chapter_number) {
-            changed_entries.push((chapter_id, position, chapter_number));
+            changed_entries.push((chapter_id, position, chapter_number.clone()));
         }
+        ordered_chapters.push((chapter_id, position, chapter_number));
     }
 
     apply_local_chapter_order_updates_in_tx(
@@ -2306,6 +2531,17 @@ pub async fn reorder_local_novel_chapters_in_tx(
         novel_id,
         &changed_entries,
         "local novel: failed to update chapter order",
+    )
+    .await?;
+
+    sync_local_chapter_storage_in_tx(
+        storage_root,
+        conn,
+        ctx,
+        novel_id,
+        &target,
+        &previous_chapters,
+        &ordered_chapters,
     )
     .await?;
 
@@ -3842,10 +4078,21 @@ pub async fn db_novel_renumber_local_chapters(
     db: State<'_, AppDatabase>,
     novel_id: i64,
 ) -> Result<DbMutationEnvelope<LocalChapterOrderMutationResultDto>, String> {
+    let storage_root = crate::chapter_media::optional_media_root(&app)?;
     with_write_tx(
         db.pool_for(ReadMode::Queued),
         TxOptions::with_app_metadata(app),
-        move |conn, _ctx| Box::pin(async move { renumber_local_novel_chapters_in_tx(conn, novel_id).await }),
+        move |conn, ctx| {
+            Box::pin(async move {
+                renumber_local_novel_chapters_in_tx(
+                    storage_root.as_deref(),
+                    conn,
+                    ctx,
+                    novel_id,
+                )
+                .await
+            })
+        },
     )
     .await
 }
@@ -3857,9 +4104,6 @@ pub async fn db_novel_update_local_metadata(
     novel_id: i64,
     input: LocalNovelMetadataInputDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    if input.name.trim().is_empty() {
-        return Err("local novel: name is required".to_string());
-    }
     with_write_tx(
         db.pool_for(ReadMode::Queued),
         TxOptions::with_app_metadata(app),
@@ -3877,12 +4121,20 @@ pub async fn db_novel_reorder_local_chapters(
     novel_id: i64,
     chapter_ids: Vec<i64>,
 ) -> Result<DbMutationEnvelope<()>, String> {
+    let storage_root = crate::chapter_media::optional_media_root(&app)?;
     with_write_tx(
         db.pool_for(ReadMode::Queued),
         TxOptions::with_app_metadata(app),
-        move |conn, _ctx| {
+        move |conn, ctx| {
             Box::pin(async move {
-                reorder_local_novel_chapters_in_tx(conn, novel_id, &chapter_ids).await
+                reorder_local_novel_chapters_in_tx(
+                    storage_root.as_deref(),
+                    conn,
+                    ctx,
+                    novel_id,
+                    &chapter_ids,
+                )
+                .await
             })
         },
     )
@@ -3899,35 +4151,6 @@ pub async fn db_novel_upsert_local(
         db.pool_for(ReadMode::Queued),
         TxOptions::with_app_metadata(app),
         move |conn, ctx| Box::pin(async move { upsert_local_novel_in_tx(conn, ctx, &input).await }),
-    )
-    .await
-}
-
-#[tauri::command]
-pub async fn db_novel_persist_chapter_directories(
-    app: AppHandle,
-    db: State<'_, AppDatabase>,
-    novel_id: i64,
-    chapters: Vec<WorkChapterDirectoryInputDto>,
-) -> Result<DbMutationEnvelope<()>, String> {
-    let pairs: Vec<(i64, String)> = chapters.into_iter().map(|c| (c.id, c.directory)).collect();
-    let root = crate::chapter_media::media_root(&app)?;
-    with_write_tx(
-        db.pool_for(ReadMode::Queued),
-        TxOptions::with_app_metadata(app),
-        move |conn, ctx| {
-            Box::pin(async move {
-                persist_work_chapter_directories_in_tx(
-                    Some(root.as_path()),
-                    conn,
-                    ctx,
-                    novel_id,
-                    &pairs,
-                    true,
-                )
-                .await
-            })
-        },
     )
     .await
 }
@@ -4456,8 +4679,10 @@ mod tests {
 
         let rev = vec![chapter_ids[1], chapter_ids[0]];
         let novel_id = imported.novel_id;
-        with_write_tx(pool, tx_opts(), move |conn, _ctx| {
-            Box::pin(async move { reorder_local_novel_chapters_in_tx(conn, novel_id, &rev).await })
+        with_write_tx(pool, tx_opts(), move |conn, ctx| {
+            Box::pin(async move {
+                reorder_local_novel_chapters_in_tx(None, conn, ctx, novel_id, &rev).await
+            })
         })
         .await
         .unwrap();
@@ -4991,5 +5216,264 @@ mod tests {
         // Paused novel 3 is not protected even under Entire.
         assert!(!is_chapter_goal_protected_in_conn(&mut conn, filter, &NovelDownloadGoalDto::Entire, 3, 30, None).await.unwrap());
         assert!(is_chapter_goal_protected_in_conn(&mut conn, filter, &NovelDownloadGoalDto::Entire, 1, 10, None).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn update_local_novel_metadata_validates_and_trims_name() {
+        let test_db = open_test_db().await;
+        let pool = test_db.db.writer();
+        let tx_opts = TxOptions::default;
+        sqlx::query(
+            "INSERT INTO novel (id, plugin_id, source_novel_id, path, name, in_library, is_local) \
+             VALUES (1, 'local', 'local', 'local', 'Initial', 1, 1)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let blank_err = with_write_tx(pool, tx_opts(), |conn, _ctx| {
+            Box::pin(async move {
+                update_local_novel_metadata_in_tx(
+                    conn,
+                    1,
+                    &LocalNovelMetadataInputDto {
+                        name: "   ".to_string(),
+                        cover: None,
+                        summary: None,
+                        author: None,
+                        artist: None,
+                        status: None,
+                        genres: None,
+                    },
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(blank_err, "local novel: name is required");
+
+        with_write_tx(pool, tx_opts(), |conn, _ctx| {
+            Box::pin(async move {
+                update_local_novel_metadata_in_tx(
+                    conn,
+                    1,
+                    &LocalNovelMetadataInputDto {
+                        name: "  Trimmed Title  ".to_string(),
+                        cover: None,
+                        summary: Some("  Summary  ".to_string()),
+                        author: Some("Author".to_string()),
+                        artist: None,
+                        status: Some("Ongoing".to_string()),
+                        genres: None,
+                    },
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap();
+
+        let saved: (String, Option<String>, Option<String>) =
+            sqlx::query_as("SELECT name, summary, author FROM novel WHERE id = 1")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            saved,
+            (
+                "Trimmed Title".to_string(),
+                Some("Summary".to_string()),
+                Some("Author".to_string())
+            )
+        );
+        test_db.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn atomic_local_chapter_reorder_and_renumber_relocate_prune_and_rollback_on_failure() {
+        let test_db = open_test_db().await;
+        let pool = test_db.db.writer();
+        let root = test_db.dir.path().to_path_buf();
+        let tx_opts = TxOptions::default;
+
+        sqlx::query(
+            "INSERT INTO novel (id, plugin_id, source_novel_id, path, name, in_library, is_local) \
+             VALUES (1, 'local', 'local', 'local', 'Local work', 1, 1)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO chapter (id, novel_id, path, name, chapter_number, position, is_downloaded) VALUES \
+             (1, 1, 'local:first', 'First', '1', 1, 1), \
+             (2, 1, 'local:second', 'Second', '2', 2, 1)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO work_metadata_directory_cache (chapter_id, novel_id, directory) VALUES \
+             (1, 1, 'contents/local/local/1'), \
+             (2, 1, 'contents/local/local/2')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        std::fs::create_dir_all(root.join("contents/local/local/1")).unwrap();
+        std::fs::create_dir_all(root.join("contents/local/local/2")).unwrap();
+        std::fs::create_dir_all(root.join("contents/local/local/99")).unwrap();
+        std::fs::write(
+            root.join("contents/local/local/1/content.html"),
+            b"<p>First body</p>",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("contents/local/local/2/content.html"),
+            b"<p>Second body</p>",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("contents/local/local/99/content.html"),
+            b"<p>Stale body</p>",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("contents/local/local/novel.json"),
+            b"Original metadata bytes",
+        )
+        .unwrap();
+
+        // 1. Atomic swap + stale directory prune + cache & effects update.
+        let root_swap = root.clone();
+        let envelope = with_write_tx(pool, tx_opts(), move |conn, ctx| {
+            Box::pin(async move {
+                reorder_local_novel_chapters_in_tx(Some(&root_swap), conn, ctx, 1, &[2, 1]).await
+            })
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            std::fs::read(root.join("contents/local/local/1/content.html")).unwrap(),
+            b"<p>Second body</p>"
+        );
+        assert_eq!(
+            std::fs::read(root.join("contents/local/local/2/content.html")).unwrap(),
+            b"<p>First body</p>"
+        );
+        assert_eq!(
+            std::fs::read(root.join("contents/local/local/novel.json")).unwrap(),
+            b"Original metadata bytes"
+        );
+        assert!(!root.join("contents/local/local/99").exists());
+        let dir_entries: Vec<String> = std::fs::read_dir(root.join("contents/local/local"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!dir_entries.iter().any(|name| name.contains(".__norea-")));
+
+        let cached: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT chapter_id, directory FROM work_metadata_directory_cache ORDER BY chapter_id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            cached,
+            vec![
+                (1, "contents/local/local/2".to_string()),
+                (2, "contents/local/local/1".to_string()),
+            ]
+        );
+        assert_eq!(envelope.effects.chapter_directories.len(), 2);
+
+        // 2. Rollback when a later step in the same transaction fails after moves + prunes.
+        std::fs::create_dir_all(root.join("contents/local/local/77")).unwrap();
+        std::fs::write(
+            root.join("contents/local/local/77/content.html"),
+            b"<p>Keep on rollback</p>",
+        )
+        .unwrap();
+        let root_fail = root.clone();
+        let err = with_write_tx(pool, tx_opts(), move |conn, ctx| {
+            Box::pin(async move {
+                reorder_local_novel_chapters_in_tx(Some(&root_fail), conn, ctx, 1, &[1, 2]).await?;
+                Err::<(), String>("simulated post-relocate failure".to_string())
+            })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err, "simulated post-relocate failure");
+
+        // Both SQLite order and filesystem folders + stale folder are fully restored.
+        assert_eq!(
+            std::fs::read(root.join("contents/local/local/1/content.html")).unwrap(),
+            b"<p>Second body</p>"
+        );
+        assert_eq!(
+            std::fs::read(root.join("contents/local/local/2/content.html")).unwrap(),
+            b"<p>First body</p>"
+        );
+        assert_eq!(
+            std::fs::read(root.join("contents/local/local/77/content.html")).unwrap(),
+            b"<p>Keep on rollback</p>"
+        );
+        let order_after_rollback: Vec<(i64, i64, Option<String>)> = sqlx::query_as(
+            "SELECT id, position, chapter_number FROM chapter WHERE novel_id = 1 ORDER BY position",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            order_after_rollback,
+            vec![
+                (2, 1, Some("1".to_string())),
+                (1, 2, Some("2".to_string())),
+            ]
+        );
+
+        // 3. Atomic renumber past a metadata-only chapter (no folder on disk), relocate chapter 1
+        //    from its old non-sequential folder, and prune stale dir.
+        std::fs::remove_dir_all(root.join("contents/local/local/1")).unwrap();
+        std::fs::rename(
+            root.join("contents/local/local/2"),
+            root.join("contents/local/local/20"),
+        )
+        .unwrap();
+        sqlx::query(
+            "UPDATE work_metadata_directory_cache SET directory = 'contents/local/local/20' WHERE chapter_id = 1",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE chapter SET is_downloaded = 0, position = 10, chapter_number = '10' WHERE id = 2")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE chapter SET position = 20, chapter_number = '20' WHERE id = 1")
+            .execute(pool)
+            .await
+            .unwrap();
+        let root_renum = root.clone();
+        let renum = with_write_tx(pool, tx_opts(), move |conn, ctx| {
+            Box::pin(async move {
+                renumber_local_novel_chapters_in_tx(Some(&root_renum), conn, ctx, 1).await
+            })
+        })
+        .await
+        .unwrap()
+        .value;
+        assert_eq!(renum.rows_affected, 2);
+        assert_eq!(
+            std::fs::read(root.join("contents/local/local/2/content.html")).unwrap(),
+            b"<p>First body</p>"
+        );
+        assert!(!root.join("contents/local/local/20").exists());
+        assert!(!root.join("contents/local/local/1").exists());
+        assert!(!root.join("contents/local/local/77").exists());
+
+        test_db.db.close().await;
     }
 }

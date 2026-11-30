@@ -102,7 +102,8 @@ import {
 import {
   flushWorkMetadata, readWorkMetadataSyncFile, restoreWorkMetadataDirectories, scanStoredNovelChaptersToCache,
 } from "../../test/sql/work-metadata";
-import { readStoredNovelCover, readStoredNovelMetadata, withWorkMetadataRollback, type NovelMetadataV1 } from "../work-metadata";
+import { readStoredNovelCover, readStoredNovelMetadata, type NovelMetadataV1 } from "../work-metadata";
+import { withWorkMetadataRollback } from "../../test/work-metadata-rollback";
 import { prepareChapterStorageTransfer, finalizeChapterStorageTransfer, rollbackChapterStorageTransfer } from "../chapter-storage-transfer";
 import { cacheServerChapters } from "../../db/queries/content-sync";
 import { contentWorkId, getWorkSyncCursor, recordInstalledWorkMetadata, syncWorkMetadata, type WorkCatalogEntry } from "./works";

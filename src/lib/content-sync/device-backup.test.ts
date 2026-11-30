@@ -30,7 +30,10 @@ vi.mock("../user-state/sync", () => ({ synchronizeUserState: mocks.syncUserState
 vi.mock("./sync", () => ({ runContentSyncOperation: (run: () => unknown) => run() }));
 vi.mock("./storage-operation", () => ({ runContentStorageOperation: (run: () => unknown) => run() }));
 vi.mock("./client", () => ({ contentServerRequest: mocks.request, normalizeContentServerUrl: (server: string) => server }));
-vi.mock("./device", () => ({ registerContentDevice: mocks.register }));
+vi.mock("./device", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./device")>(),
+  registerContentDevice: mocks.register,
+}));
 import {
   defaultBackupDeviceName, listDeviceBackups, readDeviceSettings, replaceDeviceSettings,
   restoreDeviceBackup, uploadDeviceBackup,

@@ -6,7 +6,6 @@ import {
   withBatchedUserStateLedgerNotifications,
 } from "./user-state-core";
 import {
-  parsePortableReaderAnchor,
   parseUserStateOperation,
   type PortableReaderAnchor,
   type UserStateApplyEffects,
@@ -338,9 +337,6 @@ export async function pruneUserStateOperations(
   binding: UserStateBinding,
   olderThanSecs = USER_STATE_OPERATION_RETENTION_SECS,
 ): Promise<number> {
-  if (!Number.isSafeInteger(olderThanSecs) || olderThanSecs < 0) {
-    throw new Error("Operation retention age must be a non-negative number of seconds.");
-  }
   return invokeDbMutation<number>("db_user_state_prune_operations", {
     binding,
     olderThanSecs,
@@ -367,13 +363,9 @@ export async function recordUserResume(
   anchor: PortableReaderAnchor | null,
   openedAt: number,
 ): Promise<void> {
-  if (!Number.isSafeInteger(openedAt) || openedAt < 0) {
-    throw new Error("Reader opened time must be in whole seconds.");
-  }
-  const portable = anchor === null ? null : parsePortableReaderAnchor(anchor);
   await invokeDbMutation("db_user_state_record_resume", {
     chapterId,
-    anchor: portable,
+    anchor,
     openedAt,
   });
 }

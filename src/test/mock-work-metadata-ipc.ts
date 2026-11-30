@@ -7,6 +7,8 @@ import { mergeIncomingNovelMetadata } from "../lib/work-metadata/merge";
 import { createChapterIpcHandler } from "./mock-chapter-ipc";
 import {
   applySourceChapterNumberChangesInDb,
+  assertSourceChapterRenumberMetadataRecoverable,
+  assertSourceChapterRenumberMetadataUnchanged,
   commitSourceChapterRenumberInDb,
   readRenumberChaptersInDb,
 } from "./mock-novel-merge-ipc";
@@ -19,16 +21,18 @@ import {
   readStoredNovelCover,
   readStoredNovelMetadata,
   registerNativeWorkChapterDirectories,
-  removeStoredNovelCover,
-  setWorkMetadataRollbackGuard,
-  withWorkMetadataRollback,
   workMetadataOperation,
-  writeStoredNovelCover,
-  writeStoredNovelMetadata,
   type NovelMetadataV1,
   type StoredNovelChapter,
   type StoredNovelNumberReconciliation,
 } from "../lib/work-metadata";
+import {
+  removeStoredNovelCover,
+  setWorkMetadataRollbackGuard,
+  withWorkMetadataRollback,
+  writeStoredNovelCover,
+  writeStoredNovelMetadata,
+} from "./work-metadata-rollback";
 import { coverOverrideInDb, overridePayloadsInDb, statusOverrideInDb } from "./sql/novel-override";
 import { sqliteBoolean } from "./sql/sqlite-value";
 import { stableCategoryIdInDb } from "./sql/user-state-core";
@@ -589,15 +593,13 @@ export function createWorkMetadataIpcHandler(
                     "Local chapter state changed while the server correction was prepared.",
                   );
                 }
-                await renumber.assertSourceChapterRenumberMetadataUnchanged(
+                await assertSourceChapterRenumberMetadataUnchanged(
                   reconciliation.journal,
                 );
                 const journal = reconciliation.journal;
                 for (const file of journal.metadataFiles ?? []) {
                   setWorkMetadataRollbackGuard(file.path, () =>
-                    renumber.assertSourceChapterRenumberMetadataRecoverable(
-                      journal,
-                    ),
+                    assertSourceChapterRenumberMetadataRecoverable(journal),
                   );
                 }
               } else if (plan.changes.length) {

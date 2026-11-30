@@ -17,7 +17,6 @@ import {
   createVpnDownloadPlan,
   getVpnDownloadRangeJobs,
   listVpnDownloadPlans,
-  parseStoredChapterDownloadJob,
   readVpnDownloadPlan,
   settleVpnDownloadChapter,
   updateVpnDownloadPlan,
@@ -92,7 +91,7 @@ function jobs(value = plan()): ChapterDownloadJob[] {
 }
 
 describe("VPN download plan IPC commands", () => {
-  it("validates and sends plan and jobs to db_vpn_plan_create", async () => {
+  it("forwards plan and jobs directly to db_vpn_plan_create for Rust validation", async () => {
     router.mockMutation("db_vpn_plan_create");
     const value = plan();
     const reversed = jobs(value).reverse();
@@ -199,10 +198,17 @@ describe("VPN download plan IPC commands", () => {
       },
     ]);
   });
-});
 
-describe("client-side contract validation before IPC", () => {
-  it("requires revision zero on create and a valid range ID on explicit pass restart", async () => {
+  it("propagates Rust validation rejections without duplicating validation in TypeScript", async () => {
+    router.mockMutation("db_vpn_plan_create", () => {
+      throw new Error("A new VPN download plan must start at revision zero.");
+    });
+    router.mockMutation("db_vpn_plan_update", () => {
+      throw new Error(
+        "An explicit VPN profile pass restart requires a range ID.",
+      );
+    });
+
     const nonZero = { ...plan(), revision: 1 };
     await expect(
       createVpnDownloadPlan(nonZero, jobs(nonZero)),
@@ -210,82 +216,6 @@ describe("client-side contract validation before IPC", () => {
     await expect(
       updateVpnDownloadPlan(plan(), 0, { restartPassRangeId: "   " }),
     ).rejects.toThrow(/range ID/i);
-    expect(router.calls).toHaveLength(0);
-  });
-
-  it("rejects jobs from another batch before IPC", async () => {
-    const value = plan();
-    const wrong = jobs(value).map((job) => ({ ...job, batchId: "other-batch" }));
-    await expect(createVpnDownloadPlan(value, wrong)).rejects.toThrow(/batch/i);
-    expect(router.calls).toHaveLength(0);
-  });
-
-  it.each([
-    [null],
-    [[]],
-    [{ "": 2 }],
-    [{ "profile-a": -1 }],
-    [{ "profile-a": 1.5 }],
-    [{ "profile-a": "2" }],
-  ])("rejects malformed consumed reallow revisions: %s", async (revisions) => {
-    const value = plan();
-    Object.assign(value.ranges[0]!, { consumedReallowRevisions: revisions });
-    await expect(createVpnDownloadPlan(value, jobs(value))).rejects.toThrow(
-      /reallow|revision|range/i,
-    );
-    expect(router.calls).toHaveLength(0);
-  });
-
-  it.each([
-    ["empty identity", (value: VpnDownloadPlan) => { value.id = ""; }],
-    ["empty selection", (value: VpnDownloadPlan) => { for (const item of value.ranges) item.selectedChapterIds = []; }],
-    ["checkpoint bounds", (value: VpnDownloadPlan) => { value.ranges[0]!.checkpoint = 3; }],
-    ["overlap", (value: VpnDownloadPlan) => { value.ranges[1]!.chapterIds.unshift(22); value.ranges[1]!.startChapterId = 22; }],
-    ["reversed selected order", (value: VpnDownloadPlan) => { value.ranges[0]!.selectedChapterIds.reverse(); }],
-    ["duplicate range", (value: VpnDownloadPlan) => { value.ranges[1]!.id = "lane-a"; }],
-    ["profile hash without profile", (value: VpnDownloadPlan) => { value.ranges[1]!.profileId = null; }],
-    ["profile without hash", (value: VpnDownloadPlan) => { value.ranges[1]!.profileHash = null; }],
-    ["non-string policy", (value: VpnDownloadPlan) => { value.policies.captcha = ["pause"] as never; }],
-    ["non-string phase", (value: VpnDownloadPlan) => { value.ranges[0]!.phase = ["paused"] as never; }],
-    ["credentialed challenge url", (value: VpnDownloadPlan) => { value.ranges[0]!.challenge = { kind: "captcha", url: "https://user:pass@source.test/work" }; }],
-  ] as const)("rejects invalid plan %s before IPC", async (_label, mutate) => {
-    const value = plan();
-    mutate(value);
-    await expect(createVpnDownloadPlan(value, jobs(value))).rejects.toThrow();
-    expect(router.calls).toHaveLength(0);
-  });
-
-  it.each([
-    ["missing chapter", (value: ChapterDownloadJob[]) => { value.pop(); }],
-    ["duplicate chapter", (value: ChapterDownloadJob[]) => { value.push(value[0]!); }],
-    ["wrong range", (value: ChapterDownloadJob[]) => { value[0]!.vpnRangeId = "lane-b"; }],
-    ["wrong plan", (value: ChapterDownloadJob[]) => { value[0]!.vpnPlanId = "other-plan"; }],
-    ["wrong source", (value: ChapterDownloadJob[]) => { value[0]!.pluginId = "other-source"; }],
-    ["wrong work", (value: ChapterDownloadJob[]) => { value[0]!.novelId = 99; }],
-    ["invalid title payload", (value: ChapterDownloadJob[]) => { value[0]!.title = 123 as never; }],
-    ["non-string priority", (value: ChapterDownloadJob[]) => { value[0]!.priority = ["user"] as never; }],
-    ["non-string content type", (value: ChapterDownloadJob[]) => { value[0]!.contentType = ["html"] as never; }],
-  ] as const)("rejects invalid job %s before IPC", async (_label, mutate) => {
-    const value = jobs();
-    mutate(value);
-    await expect(createVpnDownloadPlan(plan(), value)).rejects.toThrow();
-    expect(router.calls).toHaveLength(0);
-  });
-
-  it("validates stored chapter download jobs via parseStoredChapterDownloadJob", () => {
-    const valid = jobs()[0]!;
-    expect(
-      parseStoredChapterDownloadJob({
-        chapterId: valid.id,
-        jobJson: JSON.stringify(valid),
-      }),
-    ).toEqual(valid);
-
-    expect(() =>
-      parseStoredChapterDownloadJob({
-        chapterId: 999,
-        jobJson: JSON.stringify(valid),
-      }),
-    ).toThrow(/identity differs/i);
+    expect(router.calls).toHaveLength(2);
   });
 });

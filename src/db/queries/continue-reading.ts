@@ -1,6 +1,6 @@
+import { FINISHED_PROGRESS } from "../../lib/reader/progress-policy";
 import { invokeDbQuery } from "../ipc";
 
-const FINISHED_PROGRESS = 100;
 export const CONTINUE_READING_LIMIT = 6;
 
 /**

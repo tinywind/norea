@@ -77,11 +77,8 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (command === "db_chapter_backfill_payload_digests") {
       return { processed: 0, nextAfterChapterId: null, remaining: 0 };
     }
-    if (
-      command === "db_source_renumber_list_journals" ||
-      command === "db_novel_merge_list_storage_journals"
-    ) {
-      return [];
+    if (command === "db_startup_recover_storage_transfers") {
+      return { value: null, effects: {} };
     }
     if (command === "db_repo_list") {
       return enqueueDb(async () =>
@@ -219,7 +216,9 @@ async function runHostTransaction<T>(
   run: (db: TestSqliteDatabase) => Promise<T>,
   remote = false,
 ): Promise<T> {
-  const { withWorkMetadataRollback } = await import("../lib/work-metadata");
+  const { withWorkMetadataRollback } = await import(
+    "../test/work-metadata-rollback"
+  );
   const { flushWorkMetadata, restoreWorkMetadataDirectories } = await import(
     "../test/sql/work-metadata"
   );
@@ -256,7 +255,9 @@ async function installRecoveryModules() {
   const { createWorkMetadataIpcHandler } = await import(
     "../test/mock-work-metadata-ipc"
   );
-  const { withWorkMetadataRollback } = await import("../lib/work-metadata");
+  const { withWorkMetadataRollback } = await import(
+    "../test/work-metadata-rollback"
+  );
   const { restoreWorkMetadataDirectories } = await import(
     "../test/sql/work-metadata"
   );

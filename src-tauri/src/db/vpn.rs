@@ -5,7 +5,7 @@ use reqwest::Url;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
-use tauri::State;
+use tauri::{AppHandle, Manager, Runtime, State};
 
 use crate::database::AppDatabase;
 use crate::db::tx::{with_write_tx, TxOptions};
@@ -1084,6 +1084,120 @@ async fn remove_owned_jobs_in_conn(
             .execute(&mut *conn)
             .await
             .map_err(|err| format!("delete owned chapter_download_queue rows: {err}"))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn vpn_verdict_pool<R: Runtime>(app: &AppHandle<R>) -> Result<SqlitePool, String> {
+    app.try_state::<AppDatabase>()
+        .map(|db| db.writer().clone())
+        .ok_or_else(|| "app database is not initialized for saved VPN profiles".to_string())
+}
+
+pub(crate) async fn get_vpn_gate_server_verdict(
+    pool: &SqlitePool,
+    ip: &str,
+) -> Result<Option<(String, i64)>, String> {
+    sqlx::query_as("SELECT verdict, updated_at FROM vpn_gate_server_verdict WHERE ip = ?1")
+        .bind(ip)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn list_vpn_gate_server_verdict_ips(
+    pool: &SqlitePool,
+) -> Result<HashSet<String>, String> {
+    let ips: Vec<String> = sqlx::query_scalar("SELECT ip FROM vpn_gate_server_verdict")
+        .fetch_all(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(ips.into_iter().collect())
+}
+
+pub(crate) async fn list_vpn_gate_server_verdict_map(
+    pool: &SqlitePool,
+) -> Result<HashMap<String, String>, String> {
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT ip, verdict FROM vpn_gate_server_verdict")
+            .fetch_all(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+    Ok(rows.into_iter().collect())
+}
+
+pub(crate) async fn upsert_vpn_gate_server_verdict_works(
+    pool: &SqlitePool,
+    ip: &str,
+) -> Result<i64, String> {
+    sqlx::query_scalar(
+        "INSERT INTO vpn_gate_server_verdict (ip, verdict) VALUES (?1, 'works') \
+         ON CONFLICT(ip) DO UPDATE SET verdict = excluded.verdict, updated_at = unixepoch() \
+         RETURNING updated_at",
+    )
+    .bind(ip)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| error.to_string())
+}
+
+/// Inserts or updates a host as `works`, keeping an existing `works` timestamp unchanged.
+pub(crate) async fn ensure_vpn_gate_server_verdict_works(
+    pool: &SqlitePool,
+    ip: &str,
+) -> Result<i64, String> {
+    sqlx::query_scalar(
+        "INSERT INTO vpn_gate_server_verdict (ip, verdict) VALUES (?1, 'works') \
+         ON CONFLICT(ip) DO UPDATE SET \
+           updated_at = CASE WHEN verdict = 'works' THEN updated_at ELSE unixepoch() END, \
+           verdict = 'works' \
+         RETURNING updated_at",
+    )
+    .bind(ip)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn upsert_vpn_gate_server_verdict_fails(
+    pool: &SqlitePool,
+    ip: &str,
+) -> Result<i64, String> {
+    sqlx::query_scalar(
+        "INSERT INTO vpn_gate_server_verdict (ip, verdict) VALUES (?1, 'fails') \
+         ON CONFLICT(ip) DO UPDATE SET verdict = excluded.verdict, updated_at = unixepoch() \
+         RETURNING updated_at",
+    )
+    .bind(ip)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn delete_vpn_gate_server_verdict(
+    pool: &SqlitePool,
+    ip: &str,
+) -> Result<(), String> {
+    sqlx::query("DELETE FROM vpn_gate_server_verdict WHERE ip = ?1")
+        .bind(ip)
+        .execute(pool)
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn delete_vpn_gate_server_works_verdicts(
+    pool: &SqlitePool,
+    hosts: &[String],
+) -> Result<(), String> {
+    for host in hosts {
+        sqlx::query("DELETE FROM vpn_gate_server_verdict WHERE ip = ?1 AND verdict = 'works'")
+            .bind(host)
+            .execute(pool)
+            .await
+            .map_err(|error| {
+                format!("could not clear the VPN profile preference of {host}: {error}")
+            })?;
     }
     Ok(())
 }
@@ -2425,6 +2539,70 @@ mod tests {
 
         let excluded_ips = list_active_excluded_vpn_profile_ips(db.writer()).await.unwrap();
         assert_eq!(excluded_ips, HashSet::from([excluded_active.ip]));
+
+        test_db.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn vpn_gate_server_verdict_helpers_round_trip_and_preserve_works_timestamp() {
+        let test_db = open_test_db().await;
+        let pool = test_db.db.writer();
+
+        assert_eq!(get_vpn_gate_server_verdict(pool, "198.51.100.1").await.unwrap(), None);
+        assert!(list_vpn_gate_server_verdict_ips(pool).await.unwrap().is_empty());
+        assert!(list_vpn_gate_server_verdict_map(pool).await.unwrap().is_empty());
+
+        let works_ts = upsert_vpn_gate_server_verdict_works(pool, "198.51.100.1")
+            .await
+            .unwrap();
+        assert_eq!(
+            get_vpn_gate_server_verdict(pool, "198.51.100.1").await.unwrap(),
+            Some(("works".to_string(), works_ts))
+        );
+
+        sqlx::query("UPDATE vpn_gate_server_verdict SET updated_at = 12345 WHERE ip = '198.51.100.1'")
+            .execute(pool)
+            .await
+            .unwrap();
+        let preserved_ts = ensure_vpn_gate_server_verdict_works(pool, "198.51.100.1")
+            .await
+            .unwrap();
+        assert_eq!(preserved_ts, 12345);
+
+        let fails_ts = upsert_vpn_gate_server_verdict_fails(pool, "vpn.example.test")
+            .await
+            .unwrap();
+        assert_eq!(
+            get_vpn_gate_server_verdict(pool, "vpn.example.test").await.unwrap(),
+            Some(("fails".to_string(), fails_ts))
+        );
+
+        let ips = list_vpn_gate_server_verdict_ips(pool).await.unwrap();
+        assert_eq!(
+            ips,
+            HashSet::from(["198.51.100.1".to_string(), "vpn.example.test".to_string()])
+        );
+        let map = list_vpn_gate_server_verdict_map(pool).await.unwrap();
+        assert_eq!(map.get("198.51.100.1").map(String::as_str), Some("works"));
+        assert_eq!(map.get("vpn.example.test").map(String::as_str), Some("fails"));
+
+        // Clearing works preferences leaves fails verdicts untouched.
+        delete_vpn_gate_server_works_verdicts(
+            pool,
+            &["198.51.100.1".to_string(), "vpn.example.test".to_string()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(get_vpn_gate_server_verdict(pool, "198.51.100.1").await.unwrap(), None);
+        assert_eq!(
+            get_vpn_gate_server_verdict(pool, "vpn.example.test").await.unwrap(),
+            Some(("fails".to_string(), fails_ts))
+        );
+
+        delete_vpn_gate_server_verdict(pool, "vpn.example.test")
+            .await
+            .unwrap();
+        assert_eq!(get_vpn_gate_server_verdict(pool, "vpn.example.test").await.unwrap(), None);
 
         test_db.db.close().await;
     }

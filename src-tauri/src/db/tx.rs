@@ -153,6 +153,35 @@ impl TxContext {
         crate::chapter_media::remove_work_metadata_file_at(root, relative)
     }
 
+    pub fn allocate_chapter_dir_temp(&mut self, base_relative_dir: &str) -> Result<String, String> {
+        self.metadata_journal
+            .next_dir_workspace(base_relative_dir, "moving")
+    }
+
+    pub fn move_chapter_dir(&mut self, root: &Path, from: &str, to: &str) -> Result<(), String> {
+        if from == to {
+            return Ok(());
+        }
+        if !crate::chapter_media::chapter_storage_dir_exists_at_root(root, from)? {
+            return Err("chapter media: chapter storage source does not exist".to_string());
+        }
+        self.metadata_journal.record_dir_move(root, from, to)?;
+        crate::chapter_media::rename_chapter_storage_dir_at_root(root, from, to)
+    }
+
+    pub fn prune_chapter_dir(&mut self, root: &Path, relative_dir: &str) -> Result<String, String> {
+        if !crate::chapter_media::chapter_storage_dir_exists_at_root(root, relative_dir)? {
+            return Err("chapter media: chapter storage dir to prune does not exist".to_string());
+        }
+        let trash = self
+            .metadata_journal
+            .next_dir_workspace(relative_dir, "prune")?;
+        self.metadata_journal
+            .record_dir_prune(root, relative_dir, &trash)?;
+        crate::chapter_media::rename_chapter_storage_dir_at_root(root, relative_dir, &trash)?;
+        Ok(trash)
+    }
+
     fn prepare_metadata_change(&mut self, root: &Path, relative: &str, intended: Option<&[u8]>) -> Result<(), String> {
         let previous = crate::chapter_media::read_work_metadata_bytes_at(root, relative)?;
         if let Some((original, next)) = self.metadata_file_guards.get(relative) {

@@ -49,7 +49,7 @@ export function hashPluginSource(source: string): string {
 
 const wrappedRuntimes = new WeakSet<Plugin>();
 
-function wrapRuntimeMethods(plugin: Plugin): Plugin {
+export function wrapRuntimeMethods(plugin: Plugin): Plugin {
   if (wrappedRuntimes.has(plugin)) return plugin;
   const popularNovels = plugin.popularNovels;
   const searchNovels = plugin.searchNovels;
@@ -156,14 +156,8 @@ export function createLazyPluginProxy(
     popularNovels: async (
       pageNo: number,
       options?: PluginPopularOptions,
-    ): Promise<NovelItem[]> => {
-      const runtime = immediateRuntime(handle);
-      return assertNovelItems(
-        runtime.id,
-        "popularNovels",
-        await runtime.popularNovels(pageNo, options),
-      );
-    },
+    ): Promise<NovelItem[]> =>
+      immediateRuntime(handle).popularNovels(pageNo, options),
     parseNovel: async (novelPath: string): Promise<SourceNovel> => {
       const runtime = immediateRuntime(handle);
       return runtime.parseNovel(novelPath);
@@ -185,14 +179,8 @@ export function createLazyPluginProxy(
     searchNovels: async (
       searchTerm: string,
       pageNo: number,
-    ): Promise<NovelItem[]> => {
-      const runtime = immediateRuntime(handle);
-      return assertNovelItems(
-        runtime.id,
-        "searchNovels",
-        await runtime.searchNovels(searchTerm, pageNo),
-      );
-    },
+    ): Promise<NovelItem[]> =>
+      immediateRuntime(handle).searchNovels(searchTerm, pageNo),
   } satisfies Plugin;
 
   Object.defineProperties(plugin, {

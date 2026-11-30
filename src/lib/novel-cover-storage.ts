@@ -169,6 +169,13 @@ export async function persistCachedNovelCoverSource(
   if (entry?.resolved) await entry.source?.persist?.(novel);
 }
 
+/** Whether a work has a persistent storage identity that can store a `cover.override.<ext>` file. */
+export function canStoreNovelCoverOverride(
+  novel: Pick<NovelCoverStorageInput, "id" | "sourceNovelId"> & { inLibrary: boolean },
+): boolean {
+  return Boolean(novel.sourceNovelId) && (novel.inLibrary || Boolean(resolvedNovelStorageDir(novel.id)));
+}
+
 export function acquireCachedNovelCoverSource(
   novel: NovelCoverDisplayInput,
   options: NovelCoverDisplayCacheOptions = {},

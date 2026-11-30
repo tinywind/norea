@@ -6,7 +6,8 @@ import { base64ToBytes, bytesToBase64 } from "../../lib/base64";
 import { chapterStorageDirectoryName, chapterStorageRelativeDir } from "../../lib/chapter-storage-path";
 import { isTauriRuntime } from "../../lib/tauri-runtime";
 import { clearAuthoritativeStorageDirs, rememberAuthoritativeChapterStorageDir, rememberResolvedNovelStorageDir, resolvedNovelStorageDir } from "../../lib/chapter-storage-resolution";
-import { availableNovelMetadataDirectory, discoverStoredNovelCover, listStoredNovelChapters, scanStoredNovelMetadata, parseNovelMetadata, readStoredNovelCover, readStoredNovelMetadata, registerNativeWorkChapterDirectories, removeStoredNovelCover, withWorkMetadataRollback, workMetadataOperation, writeStoredNovelCover, writeStoredNovelMetadata, type NovelMetadataV1 } from "../../lib/work-metadata";
+import { availableNovelMetadataDirectory, discoverStoredNovelCover, listStoredNovelChapters, scanStoredNovelMetadata, parseNovelMetadata, readStoredNovelCover, readStoredNovelMetadata, registerNativeWorkChapterDirectories, workMetadataOperation, type NovelMetadataV1 } from "../../lib/work-metadata";
+import { removeStoredNovelCover, withWorkMetadataRollback, workMetadataOperationWithRollback, writeStoredNovelCover, writeStoredNovelMetadata } from "../work-metadata-rollback";
 import { isLocalCoverSource } from "../../lib/local-cover";
 import { canAdoptChapterDownloadSnapshot, currentChapterDownloadRevision } from "../../lib/chapter-download-writes";
 import type { StoredNovelChapter } from "../../lib/work-metadata";
@@ -503,7 +504,7 @@ async function flushDirtyWorkMetadata(db: Database, fetched?: FetchedChapterCata
     const [novel] = await db.select<CachedNovel[]>(`SELECT id,plugin_id AS pluginId,source_novel_id AS sourceNovelId,path,name,cover,author,artist,summary,status,genres,rating,is_local AS isLocal FROM novel WHERE plugin_id=$1 AND path=$2`, [identity.pluginId, identity.path]);
     if (fileChanged && (!novel || fetched?.novelId !== novel.id)) throw new Error("work metadata: file changed outside the cache; refresh from the source before editing");
     if (!novel) {
-      if (known) await workMetadataOperation({ operation: "remove", path: `${known.directory}/novel.json` });
+      if (known) await workMetadataOperationWithRollback({ operation: "remove", path: `${known.directory}/novel.json` });
       await db.execute("DELETE FROM work_metadata_directory_cache WHERE novel_id IN (SELECT novel_id FROM work_metadata_file_cache WHERE plugin_id=$1 AND path=$2)", [identity.pluginId, identity.path]);
       await db.execute("DELETE FROM work_metadata_file_cache WHERE plugin_id=$1 AND path=$2", [identity.pluginId, identity.path]);
       forgetNovelMetadataFile(identity.pluginId, identity.path); continue;

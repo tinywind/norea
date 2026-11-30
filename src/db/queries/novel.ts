@@ -458,12 +458,10 @@ export async function updateLocalNovelMetadata(
   novelId: number,
   input: LocalNovelMetadataInput,
 ): Promise<void> {
-  const name = input.name.trim();
-  if (!name) throw new Error("local novel: name is required");
   await invokeDbMutation("db_novel_update_local_metadata", {
     novelId,
     input: {
-      name,
+      name: input.name,
       cover: input.cover ?? null,
       summary: input.summary ?? null,
       author: input.author ?? null,

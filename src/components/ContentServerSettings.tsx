@@ -2,10 +2,13 @@ import { useState } from "react";
 import { Button, NumberInput, Select, Text, TextInput } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "../i18n";
 import { describeError } from "../lib/errors";
 import { ContentServerError } from "../lib/content-sync/client";
+import {
+  DEFAULT_DEVICE_NAME_QUERY_KEY,
+  getDefaultDeviceName,
+} from "../lib/content-sync/device";
 import { contentSyncErrorKey } from "../lib/content-sync/error-summary";
 import {
   syncContentServer,
@@ -39,8 +42,8 @@ export function ContentServerSettings() {
   const serverUrl = useContentSyncStore((state) => state.serverUrl);
   const deviceName = useContentSyncStore((state) => state.deviceName);
   const defaultDeviceName = useQuery({
-    queryKey: ["device", "default-name"],
-    queryFn: () => invoke<string>("get_default_device_name"),
+    queryKey: DEFAULT_DEVICE_NAME_QUERY_KEY,
+    queryFn: getDefaultDeviceName,
     staleTime: Infinity,
   });
   const syncMode = useContentSyncStore((state) => state.syncMode);

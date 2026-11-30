@@ -12,8 +12,6 @@ use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 use tauri::{AppHandle, Manager, State};
 
-use crate::database::AppDatabase;
-
 use super::download_workers::{DownloadVpnWorkerRef, DownloadVpnWorkers};
 use super::finder::{VpnGateFinder, VpnGateServer};
 use super::transport::{PluginVpnTransportCursor, PluginVpnTransportFailure};
@@ -687,9 +685,7 @@ pub(crate) async fn plugin_vpn_apply_finder_profile(
 }
 
 pub(crate) async fn saved_profile_database<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<sqlx::SqlitePool, String> {
-    app.try_state::<AppDatabase>()
-        .map(|db| db.writer().clone())
-        .ok_or_else(|| "app database is not initialized for saved VPN profiles".to_string())
+    crate::db::vpn::vpn_verdict_pool(app)
 }
 
 #[tauri::command]

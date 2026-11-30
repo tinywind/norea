@@ -108,9 +108,18 @@ const baseNovel: NovelDetailRecord = {
   },
 };
 
-function Probe({ novel = baseNovel, opened = true }: { novel?: NovelDetailRecord; opened?: boolean }) {
+function Probe({
+  novel = baseNovel,
+  opened = true,
+  coverOverrideSupported,
+}: {
+  novel?: NovelDetailRecord;
+  opened?: boolean;
+  coverOverrideSupported?: boolean;
+}) {
   rendered = NovelMetadataOverrideEditor({
     active: true,
+    coverOverrideSupported,
     novel,
     onClose: vi.fn(),
     opened,
@@ -255,5 +264,16 @@ describe("NovelMetadataOverrideEditor", () => {
       { name: null, status: null },
       { mode: "clear" },
     );
+  });
+
+  it("disables cover selection when coverOverrideSupported capability is false", async () => {
+    harness = mountBackNavigationHarness();
+    await harness.render(<Probe coverOverrideSupported={false} />);
+
+    const elements = collectElements(rendered);
+    const chooseCoverBtn = elements.find(
+      (el) => el.type === Button && el.props.children === "library.localNovel.coverChoose",
+    )!;
+    expect(chooseCoverBtn.props.disabled).toBe(true);
   });
 });

@@ -28,6 +28,11 @@ import {
 } from "../lib/chapter-media";
 import { describeError } from "../lib/errors";
 import {
+  FINISHED_PROGRESS,
+  shouldFlushProgressValue,
+  shouldResetNavigationCompletion,
+} from "../lib/reader/progress-policy";
+import {
   useReaderStore,
   type ReaderAppearanceSettings,
   type ReaderGeneralSettings,
@@ -639,7 +644,7 @@ function PdfReaderContentInner(
     latestProgressRef.current = nextProgress;
     lastSavedProgressRef.current = Math.round(nextProgress);
     setProgress(nextProgress);
-    if (nextProgress < 97) {
+    if (shouldResetNavigationCompletion(nextProgress)) {
       completedForNavigationRef.current = false;
     }
   }, [initialProgress]);
@@ -717,10 +722,7 @@ function PdfReaderContentInner(
     const callback = onProgressChangeRef.current;
     if (!callback) return;
     const rounded = Math.round(clampProgress(value));
-    if (
-      rounded >= 97 ||
-      Math.abs(rounded - lastSavedProgressRef.current) >= 1
-    ) {
+    if (shouldFlushProgressValue(rounded, lastSavedProgressRef.current)) {
       lastSavedProgressRef.current = rounded;
       callback(rounded);
     }
@@ -994,8 +996,8 @@ function PdfReaderContentInner(
           }
         }
         completedForNavigationRef.current = true;
-        latestProgressRef.current = 100;
-        setProgress(100);
+        latestProgressRef.current = FINISHED_PROGRESS;
+        setProgress(FINISHED_PROGRESS);
         if (progressTimerRef.current !== null) {
           window.clearTimeout(progressTimerRef.current);
           progressTimerRef.current = null;
@@ -1003,11 +1005,11 @@ function PdfReaderContentInner(
         if (options?.force) {
           const callback = onProgressChangeRef.current;
           if (!callback) return false;
-          lastSavedProgressRef.current = 100;
-          callback(100);
+          lastSavedProgressRef.current = FINISHED_PROGRESS;
+          callback(FINISHED_PROGRESS);
           return true;
         }
-        flushProgress(100);
+        flushProgress(FINISHED_PROGRESS);
         return true;
       },
       patchMediaElements() {},
@@ -1476,7 +1478,7 @@ function PdfReaderContentInner(
       const currentPageCount = pageCountRef.current;
       if (!node || currentPageCount <= 0 || !isProgressReady()) return;
       const clamped = clampProgress(value);
-      if (clamped < 97) {
+      if (shouldResetNavigationCompletion(clamped)) {
         completedForNavigationRef.current = false;
       }
       latestProgressRef.current = clamped;

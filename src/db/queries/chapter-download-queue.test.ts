@@ -65,37 +65,26 @@ describe("chapter-download-queue IPC boundary", () => {
     );
   });
 
-  it("validates batch ownership locally before invoking db_download_queue_enqueue_pending_vpn", async () => {
+  it("forwards pending VPN jobs to db_download_queue_enqueue_pending_vpn and propagates Rust validation errors", async () => {
+    mockedInvoke.mockRejectedValueOnce(
+      new Error("A pending VPN download requires a batch identity."),
+    );
     await expect(
       enqueuePendingVpnDownloadJobs("   ", [job(1)]),
     ).rejects.toThrow(/batch identity/i);
-    await expect(
-      enqueuePendingVpnDownloadJobs("run-a", [
-        { ...job(1), vpnBatchId: "another-run" },
-      ]),
-    ).rejects.toThrow(/another VPN owner/i);
-    await expect(
-      enqueuePendingVpnDownloadJobs("run-a", [
-        { ...job(1), vpnPlanId: "plan-a", vpnRangeId: "range-a" },
-      ]),
-    ).rejects.toThrow(/another VPN owner/i);
-    expect(mockedInvoke).not.toHaveBeenCalled();
 
     mockedInvoke.mockResolvedValueOnce({ value: null, effects: {} });
     await enqueuePendingVpnDownloadJobs("run-a", [job(1), job(2)]);
-    expect(mockedInvoke).toHaveBeenCalledWith(
+    expect(mockedInvoke).toHaveBeenLastCalledWith(
       "db_download_queue_enqueue_pending_vpn",
       {
         batchId: "run-a",
-        jobs: [
-          { ...job(1), vpnBatchId: "run-a" },
-          { ...job(2), vpnBatchId: "run-a" },
-        ],
+        jobs: [job(1), job(2)],
       },
     );
   });
 
-  it("validates captured ordinary ownership before adopting jobs in Rust", async () => {
+  it("forwards captured ordinary queue rows to db_download_queue_adopt_ordinary and propagates Rust validation errors", async () => {
     const valid = {
       job: job(1),
       jobJson: JSON.stringify(job(1)),
@@ -106,17 +95,19 @@ describe("chapter-download-queue IPC boundary", () => {
       jobJson: JSON.stringify({ ...job(2), vpnBatchId: "run-b" }),
       updatedAtMs: 20,
     };
+    mockedInvoke.mockRejectedValueOnce(
+      new Error("Chapter 2 no longer has ordinary ownership."),
+    );
     await expect(
       adoptOrdinaryChapterDownloadJobs("run-a", [invalid]),
     ).rejects.toThrow(/ordinary ownership/i);
-    expect(mockedInvoke).not.toHaveBeenCalled();
 
     const adopted = [{ ...job(1), vpnBatchId: "run-a" }];
     mockedInvoke.mockResolvedValueOnce({ value: adopted, effects: {} });
     await expect(
       adoptOrdinaryChapterDownloadJobs("run-a", [valid]),
     ).resolves.toEqual(adopted);
-    expect(mockedInvoke).toHaveBeenCalledWith(
+    expect(mockedInvoke).toHaveBeenLastCalledWith(
       "db_download_queue_adopt_ordinary",
       {
         batchId: "run-a",

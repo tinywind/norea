@@ -35,11 +35,8 @@ beforeEach(() => {
   runtime.tauri = true;
   events.listeners.clear();
   invokeMock.mockImplementation(async (command: string) => {
-    if (
-      command === "db_source_renumber_list_journals" ||
-      command === "db_novel_merge_list_storage_journals"
-    ) {
-      return [];
+    if (command === "db_startup_recover_storage_transfers") {
+      return { value: null, effects: {} };
     }
     if (command === "db_work_metadata_restore_directories") {
       return { files: [], chapters: [] };
@@ -89,12 +86,7 @@ describe("initializeDatabaseSession", () => {
     });
     expect(
       invokeMock.mock.calls.filter(
-        ([cmd]) => cmd === "db_source_renumber_list_journals",
-      ),
-    ).toHaveLength(1);
-    expect(
-      invokeMock.mock.calls.filter(
-        ([cmd]) => cmd === "db_novel_merge_list_storage_journals",
+        ([cmd]) => cmd === "db_startup_recover_storage_transfers",
       ),
     ).toHaveLength(1);
     expect(
@@ -107,15 +99,12 @@ describe("initializeDatabaseSession", () => {
   it("resets session recovery state when initial journal recovery fails so retries succeed", async () => {
     let failOnce = true;
     invokeMock.mockImplementation(async (command: string) => {
-      if (command === "db_source_renumber_list_journals") {
+      if (command === "db_startup_recover_storage_transfers") {
         if (failOnce) {
           failOnce = false;
           throw new Error("temporary startup failure");
         }
-        return [];
-      }
-      if (command === "db_novel_merge_list_storage_journals") {
-        return [];
+        return { value: null, effects: {} };
       }
       if (command === "db_work_metadata_restore_directories") {
         return { files: [], chapters: [] };
@@ -154,11 +143,8 @@ describe("initializeDatabaseSession", () => {
       releaseRecovery = resolve;
     });
     invokeMock.mockImplementation(async (command: string) => {
-      if (
-        command === "db_source_renumber_list_journals" ||
-        command === "db_novel_merge_list_storage_journals"
-      ) {
-        return [];
+      if (command === "db_startup_recover_storage_transfers") {
+        return { value: null, effects: {} };
       }
       if (command === "db_work_metadata_restore_directories") {
         return { files: [], chapters: [] };

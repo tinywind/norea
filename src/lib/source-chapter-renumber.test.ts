@@ -99,7 +99,7 @@ import {
   type StoredRenumberChapter,
 } from "./source-chapter-renumber";
 import { flushWorkMetadata, restoreWorkMetadataDirectories, scanStoredNovelChaptersToCache } from "../test/sql/work-metadata";
-import { withWorkMetadataRollback } from "./work-metadata";
+import { withWorkMetadataRollback } from "../test/work-metadata-rollback";
 import { prepareChapterStorageTransfer, finalizeChapterStorageTransfer, rollbackChapterStorageTransfer } from "./chapter-storage-transfer";
 import { syncNovelFromSource } from "./plugins/sync-novel";
 import { isNovelMigrationSourceHeld } from "../db/queries/content-sync";

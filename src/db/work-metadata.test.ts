@@ -51,7 +51,8 @@ import { applyNovelMetadataToCache, flushWorkMetadata, initializeWorkMetadata, k
 import { withChapterDownloadDeletion, withChapterDownloadWrite } from "../lib/chapter-download-writes";
 import { adoptStoredChapterContentMetadata } from "./queries/chapter";
 import { getLibraryNovelSummary, listLibraryNovels } from "./queries/novel";
-import { installStoredNovelMetadata, listStoredNovelChapters, listStoredNovelMetadata, persistNovelCover, subscribeWorkMetadataChanges, writeStoredNovelCover, writeStoredNovelMetadata, type NovelMetadataV1 } from "../lib/work-metadata";
+import { installStoredNovelMetadata, listStoredNovelChapters, listStoredNovelMetadata, persistNovelCover, subscribeWorkMetadataChanges, type NovelMetadataV1 } from "../lib/work-metadata";
+import { writeStoredNovelCover, writeStoredNovelMetadata } from "../test/work-metadata-rollback";
 import { clearNovelCoverDisplayCache, getNovelCoverSnapshot, peekCachedNovelCoverSrc, persistCachedNovelCoverSource, resolveCachedNovelCoverSrc, subscribeNovelCoverChanges } from "../lib/novel-cover-storage";
 import * as http from "../lib/http";
 import { chapterStorageRelativeDir, novelStorageRelativeDir } from "../lib/chapter-storage-path";

@@ -242,11 +242,9 @@ fn valid_index(index: &StoredIndex) -> bool {
 }
 
 async fn host_verdicts(pool: &SqlitePool) -> Result<HashMap<String, String>, String> {
-    let rows: Vec<(String, String)> = sqlx::query_as("SELECT ip, verdict FROM vpn_gate_server_verdict")
-        .fetch_all(pool)
+    crate::db::vpn::list_vpn_gate_server_verdict_map(pool)
         .await
-        .map_err(|error| format!("could not read VPN server verdicts: {error}"))?;
-    Ok(rows.into_iter().collect())
+        .map_err(|error| format!("could not read VPN server verdicts: {error}"))
 }
 
 fn unix_now() -> i64 {
@@ -289,8 +287,9 @@ impl SavedProfileVault {
         }
         self.stored.save_manual(&host, bytes, unix_now())?;
         // Keep an existing Preferred timestamp so the host's verdict row does not change needlessly.
-        let updated_at: i64 = sqlx::query_scalar("INSERT INTO vpn_gate_server_verdict (ip, verdict) VALUES (?, 'works') ON CONFLICT(ip) DO UPDATE SET updated_at = CASE WHEN verdict = 'works' THEN updated_at ELSE unixepoch() END, verdict = 'works' RETURNING updated_at")
-            .bind(&host).fetch_one(pool).await.map_err(|error| format!("could not save the VPN profile preference: {error}"))?;
+        let updated_at = crate::db::vpn::ensure_vpn_gate_server_verdict_works(pool, &host)
+            .await
+            .map_err(|error| format!("could not save the VPN profile preference: {error}"))?;
         Ok(VpnGateServerVerdictMutation {
             verdict: Some(VpnGateServerVerdict { ip: host, verdict: VpnGateServerVerdictValue::Works, updated_at }),
             saved_profile: None,
@@ -329,12 +328,14 @@ impl SavedProfileVault {
             return Ok(result);
         }
         let verdict = if verdict.is_some() {
-            let updated_at: i64 = sqlx::query_scalar("INSERT INTO vpn_gate_server_verdict (ip, verdict) VALUES (?, 'fails') ON CONFLICT(ip) DO UPDATE SET verdict = excluded.verdict, updated_at = unixepoch() RETURNING updated_at")
-                .bind(host).fetch_one(pool).await.map_err(|error| format!("could not save the VPN profile preference: {error}"))?;
+            let updated_at = crate::db::vpn::upsert_vpn_gate_server_verdict_fails(pool, host)
+                .await
+                .map_err(|error| format!("could not save the VPN profile preference: {error}"))?;
             Some(VpnGateServerVerdict { ip: host.to_string(), verdict: VpnGateServerVerdictValue::Fails, updated_at })
         } else {
-            sqlx::query("DELETE FROM vpn_gate_server_verdict WHERE ip = ?")
-                .bind(host).execute(pool).await.map_err(|error| format!("could not clear the VPN profile preference: {error}"))?;
+            crate::db::vpn::delete_vpn_gate_server_verdict(pool, host)
+                .await
+                .map_err(|error| format!("could not clear the VPN profile preference: {error}"))?;
             None
         };
         Ok(VpnGateServerVerdictMutation { verdict, saved_profile: None, cleanup_error: manual_error })

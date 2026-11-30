@@ -38,10 +38,9 @@ export interface InsertCategoryInput {
 }
 
 export async function insertCategory(input: InsertCategoryInput): Promise<void> {
-  const name = normalizeCategoryName(input.name);
   await invokeDbMutation("db_category_insert", {
     input: {
-      name,
+      name: input.name,
       sort: input.sort ?? null,
     },
   });
@@ -55,12 +54,10 @@ export async function updateCategory(
   id: number,
   input: UpdateCategoryInput,
 ): Promise<void> {
-  assertManualCategoryId(id);
-  const name = normalizeCategoryName(input.name);
   try {
     await invokeDbMutation("db_category_update", {
       id,
-      input: { name },
+      input: { name: input.name },
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -75,23 +72,12 @@ export async function reorderCategories(
   orderedIds: readonly number[],
 ): Promise<void> {
   if (orderedIds.length === 0) return;
-  const seen = new Set<number>();
-  const normalizedIds: number[] = [];
-  for (const id of orderedIds) {
-    assertManualCategoryId(id);
-    if (seen.has(id)) {
-      throw new Error("Category reorder ids must be unique.");
-    }
-    seen.add(id);
-    normalizedIds.push(id);
-  }
   await invokeDbMutation("db_category_reorder", {
-    orderedIds: normalizedIds,
+    orderedIds: [...orderedIds],
   });
 }
 
 export async function deleteCategory(id: number): Promise<void> {
-  assertManualCategoryId(id);
   await invokeDbMutation("db_category_delete", { id });
 }
 
@@ -99,7 +85,6 @@ export async function addNovelsToCategory(
   novelIds: readonly number[],
   categoryId: number,
 ): Promise<void> {
-  assertManualCategoryId(categoryId);
   const uniqueNovelIds = filterPositiveIntegerIds(novelIds);
   if (uniqueNovelIds.length === 0) return;
 
@@ -113,7 +98,6 @@ export async function removeNovelsFromCategory(
   novelIds: readonly number[],
   categoryId: number,
 ): Promise<void> {
-  assertManualCategoryId(categoryId);
   const uniqueNovelIds = filterPositiveIntegerIds(novelIds);
   if (uniqueNovelIds.length === 0) return;
 
@@ -163,11 +147,7 @@ export async function setNovelCategories(
   novelId: number,
   categoryIds: readonly number[],
 ): Promise<void> {
-  if (!Number.isInteger(novelId) || novelId <= 0) {
-    throw new NovelCategoryError("work-not-found");
-  }
   const uniqueCategoryIds = Array.from(new Set(categoryIds));
-  uniqueCategoryIds.forEach(assertManualCategoryId);
 
   try {
     await invokeDbMutation("db_category_set_for_novel", {
@@ -190,18 +170,4 @@ function filterPositiveIntegerIds(ids: readonly number[]): number[] {
   return Array.from(new Set(ids)).filter(
     (id) => Number.isInteger(id) && id > 0,
   );
-}
-
-function normalizeCategoryName(name: string): string {
-  const trimmed = name.trim();
-  if (trimmed === "") {
-    throw new Error("Category name is required.");
-  }
-  return trimmed;
-}
-
-function assertManualCategoryId(id: number): void {
-  if (!Number.isInteger(id) || id <= 0) {
-    throw new Error("Select a manual category.");
-  }
 }

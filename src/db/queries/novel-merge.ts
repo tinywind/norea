@@ -74,12 +74,6 @@ export interface NovelMergeTargetPreviewRecord {
   composition: ChapterCompositionV1 | null;
 }
 
-function assertPositiveId(value: number, label: string): void {
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new Error(`${label} must be a positive integer.`);
-  }
-}
-
 export async function findNovelMergeTargetPreview(
   pluginId: string,
   path: string,
@@ -95,15 +89,6 @@ export async function findNovelMergeTargetPreview(
 export async function applyNovelMergeInDb(
   input: ApplyNovelMergeInput,
 ): Promise<NovelMergeDatabaseResult> {
-  if (input.incomingMigrationCommit && input.contentSyncServerUrl) {
-    throw new Error("An incoming migration cannot create an outgoing migration.");
-  }
-  assertPositiveId(input.sourceNovelId, "Source novel id");
-  assertPositiveId(input.targetNovelId, "Target novel id");
-  if (input.sourceNovelId === input.targetNovelId) {
-    throw new Error("Source and target novels must be different.");
-  }
-
   return invokeDbMutation<NovelMergeDatabaseResult>("db_novel_merge_apply", {
     input: {
       sourceNovelId: input.sourceNovelId,

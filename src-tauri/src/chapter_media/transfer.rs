@@ -1,11 +1,10 @@
 //! Chapter storage transfers and explicit directory operations.
 
-use super::cache::remove_existing_path;
 use super::chapter_media_blocking;
 use super::media::{copy_file_without_copy_file_range, regular_file_len};
 use super::paths::{
-    ensure_contents_nomedia, media_root, relative_storage_path, safe_relative_storage_path,
-    CONTENTS_ROOT_DIR, MEDIA_ARCHIVE_FILE, MEDIA_DOWNLOAD_DIR,
+    ensure_contents_nomedia, media_root, relative_storage_path, CONTENTS_ROOT_DIR,
+    MEDIA_ARCHIVE_FILE, MEDIA_DOWNLOAD_DIR,
 };
 use super::types::{
     ChapterStorageTransferEntry, ChapterStorageTransferOutcome, ChapterStorageTransferPreparation,
@@ -607,7 +606,7 @@ fn validate_transfer_entries(entries: &[ChapterStorageTransferEntry]) -> Result<
     Ok(())
 }
 
-fn prepare_chapter_storage_transfer_at_root(
+pub(crate) fn prepare_chapter_storage_transfer_at_root(
     root: &Path,
     entries: Vec<ChapterStorageTransferEntry>,
     token: &str,
@@ -721,7 +720,7 @@ fn validate_transfer_preparation(
     validate_transfer_entries(&entries)
 }
 
-fn finalize_chapter_storage_transfer_at_root(
+pub(crate) fn finalize_chapter_storage_transfer_at_root(
     root: &Path,
     preparation: &ChapterStorageTransferPreparation,
 ) -> Result<(), String> {
@@ -767,7 +766,7 @@ fn finalize_chapter_storage_transfer_at_root(
     )
 }
 
-fn rollback_chapter_storage_transfer_at_root(
+pub(crate) fn rollback_chapter_storage_transfer_at_root(
     root: &Path,
     preparation: &ChapterStorageTransferPreparation,
 ) -> Result<(), String> {
@@ -847,98 +846,148 @@ pub async fn chapter_storage_remove_dir(
     .await
 }
 
-fn chapter_storage_remove_dir_sync(app: AppHandle, relative_dir: String) -> Result<(), String> {
-    let media_root = media_root(&app)?;
-    let relative_dir = safe_chapter_storage_removal_relative_dir(&relative_dir)?;
+pub(crate) fn remove_chapter_storage_dir_at_root(
+    media_root: &Path,
+    relative_dir: &str,
+) -> Result<(), String> {
+    let relative_dir = safe_chapter_storage_removal_relative_dir(relative_dir)?;
     let path = media_root.join(&relative_dir);
-    if storage_metadata(&media_root, "chapter media: inspect storage root")?.is_some() {
-        validate_storage_path_ancestors(&media_root, &relative_dir)?;
+    if storage_metadata(media_root, "chapter media: inspect storage root")?.is_some() {
+        validate_storage_path_ancestors(media_root, &relative_dir)?;
         remove_transfer_path(&path, "chapter media: remove chapter storage dir")?;
     }
     super::work_metadata::forget_chapter_directories_under(&path)
 }
 
-#[tauri::command]
-pub async fn chapter_storage_relocate_dir(
-    app: AppHandle,
-    old_relative_dir: String,
-    new_relative_dir: String,
-) -> Result<(), String> {
-    chapter_media_blocking("relocate storage dir", move || {
-        chapter_storage_relocate_dir_sync(app, old_relative_dir, new_relative_dir)
-    })
-    .await
+fn chapter_storage_remove_dir_sync(app: AppHandle, relative_dir: String) -> Result<(), String> {
+    let media_root = media_root(&app)?;
+    remove_chapter_storage_dir_at_root(&media_root, &relative_dir)
 }
 
-fn chapter_storage_relocate_dir_sync(
-    app: AppHandle,
-    old_relative_dir: String,
-    new_relative_dir: String,
-) -> Result<(), String> {
-    let media_root = media_root(&app)?;
-    let old_relative_dir = safe_relative_storage_path(&old_relative_dir)?;
-    let new_relative_dir = safe_relative_storage_path(&new_relative_dir)?;
-    if old_relative_dir == new_relative_dir {
-        return Ok(());
+pub(crate) fn chapter_storage_dir_exists_at_root(
+    root: &Path,
+    relative_dir: &str,
+) -> Result<bool, String> {
+    let relative = safe_chapter_storage_relative_dir(relative_dir)?;
+    if storage_metadata(root, "chapter media: inspect storage root")?.is_none() {
+        return Ok(false);
     }
+    validate_storage_path_ancestors(root, &relative)?;
+    match storage_metadata(&root.join(&relative), "chapter media: inspect chapter storage dir")? {
+        None => Ok(false),
+        Some(metadata) if metadata.is_dir() => Ok(true),
+        Some(_) => Err("chapter media: chapter storage path is not a directory".to_string()),
+    }
+}
 
-    let old_path = media_root.join(old_relative_dir);
-    let new_path = media_root.join(new_relative_dir);
-    if !old_path.exists() {
+pub(crate) fn rename_chapter_storage_dir_at_root(
+    root: &Path,
+    from_relative_dir: &str,
+    to_relative_dir: &str,
+) -> Result<(), String> {
+    let from_relative = safe_chapter_storage_relative_dir(from_relative_dir)?;
+    let to_relative = safe_chapter_storage_relative_dir(to_relative_dir)?;
+    if from_relative == to_relative {
         return Ok(());
     }
-    if !old_path.is_dir() {
+    validate_storage_path_ancestors(root, &from_relative)?;
+    validate_storage_path_ancestors(root, &to_relative)?;
+    let from_path = root.join(&from_relative);
+    let to_path = root.join(&to_relative);
+    let from_meta = storage_metadata(&from_path, "chapter media: inspect chapter storage source")?
+        .ok_or_else(|| "chapter media: chapter storage source does not exist".to_string())?;
+    if !from_meta.is_dir() {
         return Err("chapter media: old chapter storage path is not a directory".to_string());
     }
-    if let Some(parent) = new_path.parent() {
+    validate_storage_tree_without_symlinks(&from_path)?;
+    if storage_metadata(&to_path, "chapter media: inspect chapter storage target")?.is_some() {
+        return Err("chapter media: chapter storage target already exists".to_string());
+    }
+    if let Some(parent) = to_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| format!("chapter media: create relocated storage parent: {err}"))?;
     }
-    remove_existing_path(&new_path, "chapter media: remove relocated storage target")?;
-    fs::rename(&old_path, &new_path)
+    validate_storage_path_ancestors(root, &to_relative)?;
+    fs::rename(&from_path, &to_path)
         .map_err(|err| format!("chapter media: relocate chapter storage dir: {err}"))
 }
 
-#[tauri::command]
-pub async fn chapter_storage_prune_dir_children(
-    app: AppHandle,
-    relative_dir: String,
-    keep_names: Vec<String>,
+pub(crate) fn undo_rename_chapter_storage_dir_at_root(
+    root: &Path,
+    from_relative_dir: &str,
+    to_relative_dir: &str,
 ) -> Result<(), String> {
-    chapter_media_blocking("prune storage dir children", move || {
-        chapter_storage_prune_dir_children_sync(app, relative_dir, keep_names)
-    })
-    .await
+    let from_relative = safe_chapter_storage_relative_dir(from_relative_dir)?;
+    let to_relative = safe_chapter_storage_relative_dir(to_relative_dir)?;
+    if !root.is_dir() {
+        return Err(format!(
+            "metadata undo needs storage folder '{}'",
+            root.display()
+        ));
+    }
+    validate_storage_path_ancestors(root, &from_relative)?;
+    validate_storage_path_ancestors(root, &to_relative)?;
+    let from_path = root.join(&from_relative);
+    let to_path = root.join(&to_relative);
+    let from_meta = storage_metadata(&from_path, "chapter media: inspect rollback source")?;
+    let to_meta = storage_metadata(&to_path, "chapter media: inspect rollback target")?;
+    match (from_meta, to_meta) {
+        (Some(_), None) => Ok(()),
+        (None, Some(meta)) => {
+            if !meta.is_dir() {
+                return Err(
+                    "chapter media: chapter storage rollback target is not a directory".to_string(),
+                );
+            }
+            validate_storage_tree_without_symlinks(&to_path)?;
+            if let Some(parent) = from_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|err| format!("chapter media: recreate rollback parent: {err}"))?;
+            }
+            fs::rename(&to_path, &from_path)
+                .map_err(|err| format!("chapter media: restore chapter storage dir: {err}"))
+        }
+        (Some(_), Some(_)) => Err(
+            "chapter media: cannot restore chapter storage dir over an occupied path".to_string(),
+        ),
+        (None, None) => {
+            Err("chapter media: chapter storage dir disappeared before rollback".to_string())
+        }
+    }
 }
 
-fn chapter_storage_prune_dir_children_sync(
-    app: AppHandle,
-    relative_dir: String,
-    keep_names: Vec<String>,
-) -> Result<(), String> {
-    let media_root = media_root(&app)?;
-    let relative_dir = safe_relative_storage_path(&relative_dir)?;
-    let path = media_root.join(relative_dir);
-    if !path.is_dir() {
-        return Ok(());
+pub(crate) fn list_chapter_storage_child_dirs_at_root(
+    root: &Path,
+    novel_relative_dir: &str,
+) -> Result<Vec<String>, String> {
+    let novel_relative = safe_content_storage_relative_dir(novel_relative_dir, &[3])?;
+    if storage_metadata(root, "chapter media: inspect storage root")?.is_none() {
+        return Ok(Vec::new());
     }
-    let keep_names = keep_names
-        .into_iter()
-        .filter(|name| !name.is_empty() && !name.contains('/') && !name.contains('\\'))
-        .collect::<std::collections::HashSet<_>>();
+    validate_storage_path_ancestors(root, &novel_relative)?;
+    let path = root.join(&novel_relative);
+    let Some(metadata) = storage_metadata(&path, "chapter media: inspect novel storage dir")?
+    else {
+        return Ok(Vec::new());
+    };
+    if !metadata.is_dir() {
+        return Err("chapter media: novel storage path is not a directory".to_string());
+    }
+    let mut dirs = Vec::new();
     for entry in fs::read_dir(&path).map_err(|err| format!("chapter media: read dir: {err}"))? {
         let entry = entry.map_err(|err| format!("chapter media: read entry: {err}"))?;
-        let entry_name = entry.file_name().to_string_lossy().to_string();
-        if keep_names.contains(&entry_name) {
-            continue;
+        let file_type = entry
+            .file_type()
+            .map_err(|err| format!("chapter media: read entry type: {err}"))?;
+        if file_type.is_symlink() {
+            return Err("chapter media: symbolic links are not allowed".to_string());
         }
-        let child_path = entry.path();
-        if child_path.is_dir() {
-            fs::remove_dir_all(&child_path)
-                .map_err(|err| format!("chapter media: remove stale storage dir: {err}"))?;
+        if file_type.is_dir() {
+            dirs.push(entry.file_name().to_string_lossy().into_owned());
         }
     }
-    Ok(())
+    dirs.sort();
+    Ok(dirs)
 }
 
 #[cfg(test)]

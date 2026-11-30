@@ -2,11 +2,11 @@ import { UserCategoryName, withCategoryNames } from "./UserCategoryName";
 import { useEffect, useRef, useState } from "react";
 import { Button, Group, NumberInput, Paper, ScrollArea, SimpleGrid, Stack, Switch, Text, TextInput } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { invoke } from "@tauri-apps/api/core";
 import { formatDateTimeForLocale, useTranslation, type AppLocale, type TranslationKey } from "../i18n";
 import { describeError } from "../lib/errors";
 import { subscribeAppLifecycle } from "../lib/app-lifecycle";
 import { ContentServerError } from "../lib/content-sync/client";
+import { DEFAULT_DEVICE_NAME_QUERY_KEY, getDefaultDeviceName } from "../lib/content-sync/device";
 import { formatUserStateErrorSummary } from "../lib/content-sync/error-summary";
 import {
   getUserStateStatus, rebindUserStateWorkspace, resolveUserStateConflict,
@@ -219,7 +219,7 @@ export function ReadingStateSettings({ serverUrl }: { serverUrl: string }) {
   const setEnabled = useUserStateStore(state => state.setEnabled);
   const setRetention = useUserStateStore(state => state.setRetention);
   const defaultName = useQuery({
-    queryKey: ["device", "default-name"], queryFn: () => invoke<string>("get_default_device_name"),
+    queryKey: DEFAULT_DEVICE_NAME_QUERY_KEY, queryFn: getDefaultDeviceName,
     staleTime: Infinity, meta: { errorPresentation: "inline" },
   });
   const status = useQuery({

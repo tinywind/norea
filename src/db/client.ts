@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   applyDbMutationEffects,
+  invokeDbMutation,
   type DbMutationEffects,
   type DbMutationEnvelope,
 } from "./ipc";
@@ -44,14 +45,7 @@ function ensureSessionRecovered(): Promise<void> {
   if (!sessionRecoveryPromise) {
     sessionRecoveryPromise = (async () => {
       if (!isTauriRuntime()) return;
-      const { recoverSourceChapterRenumbers } = await import(
-        "../lib/source-chapter-renumber"
-      );
-      await recoverSourceChapterRenumbers();
-      const { recoverNovelMergeStorage } = await import(
-        "../lib/novel-merge-storage"
-      );
-      await recoverNovelMergeStorage();
+      await invokeDbMutation<void>("db_startup_recover_storage_transfers");
       await restoreWorkMetadataDirectoriesFromRust(false);
     })().catch((error: unknown) => {
       sessionRecoveryPromise = null;

@@ -6,18 +6,14 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import type { ChapterListRow } from "../../db/queries/chapter";
 import {
-  listChaptersByNovel,
-  type ChapterListRow,
-} from "../../db/queries/chapter";
-import {
-  reorderLocalNovelChapters,
   updateLocalNovelMetadata,
   type LocalNovelMetadataInput,
   type NovelDetailRecord,
 } from "../../db/queries/novel";
 import { useTranslation } from "../../i18n";
-import { syncLocalChapterStorageAfterOrderChange } from "../../lib/local-chapter-storage";
+import { reorderLocalNovelChaptersWithStorage } from "../../lib/local-chapter-storage";
 import { pickLocalFiles } from "../../lib/local-file-picker";
 import { clearLocalImportFileCache, localImportFileSizeLimit } from "../../lib/local-import";
 import { importLocalFileToLibrary } from "../../lib/local-import-library";
@@ -121,14 +117,7 @@ export function useLocalNovelEditor(
   const reorderLocalChapters = useMutation({
     mutationFn: async (chapterIds: number[]) => {
       if (!novel?.isLocal) return;
-      const previousChapters = await listChaptersByNovel(id);
-      await reorderLocalNovelChapters(id, chapterIds);
-      const nextChapters = await listChaptersByNovel(id);
-      await syncLocalChapterStorageAfterOrderChange({
-        nextChapters,
-        novel,
-        previousChapters,
-      });
+      await reorderLocalNovelChaptersWithStorage(novel, chapterIds);
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: chaptersKey(id) });

@@ -58,12 +58,12 @@ describe("getLibraryCategoryCounts", () => {
 });
 
 describe("insertCategory", () => {
-  it("trims name and forwards sort", async () => {
+  it("forwards name and sort to db_category_insert for Rust validation", async () => {
     mockedInvoke.mockResolvedValueOnce({ value: undefined, effects: {} });
     await insertCategory({ name: " Reading ", sort: 5 });
 
     expect(mockedInvoke).toHaveBeenCalledWith("db_category_insert", {
-      input: { name: "Reading", sort: 5 },
+      input: { name: " Reading ", sort: 5 },
     });
   });
 
@@ -76,22 +76,22 @@ describe("insertCategory", () => {
     });
   });
 
-  it("rejects blank names before invoking IPC", async () => {
+  it("propagates Rust blank-name rejection", async () => {
+    mockedInvoke.mockRejectedValueOnce(new Error("Category name is required."));
     await expect(insertCategory({ name: "   " })).rejects.toThrow(
       "Category name is required.",
     );
-    expect(mockedInvoke).not.toHaveBeenCalled();
   });
 });
 
 describe("updateCategory", () => {
-  it("renames manual categories with trimmed name", async () => {
+  it("forwards rename payload to db_category_update", async () => {
     mockedInvoke.mockResolvedValueOnce({ value: undefined, effects: {} });
     await updateCategory(7, { name: " New Name " });
 
     expect(mockedInvoke).toHaveBeenCalledWith("db_category_update", {
       id: 7,
-      input: { name: "New Name" },
+      input: { name: " New Name " },
     });
   });
 
@@ -124,17 +124,17 @@ describe("reorderCategories", () => {
     expect(mockedInvoke).not.toHaveBeenCalled();
   });
 
-  it("rejects synthetic, non-integer, or duplicate category ids before invoking IPC", async () => {
+  it("propagates Rust validation errors for invalid or duplicate reorder ids", async () => {
+    mockedInvoke.mockRejectedValueOnce(new Error("Select a manual category."));
     await expect(reorderCategories([4, -1])).rejects.toThrow(
       "Select a manual category",
     );
-    await expect(reorderCategories([4, 1.5])).rejects.toThrow(
-      "Select a manual category",
+    mockedInvoke.mockRejectedValueOnce(
+      new Error("db category: duplicate category id in reorder"),
     );
     await expect(reorderCategories([4, 4])).rejects.toThrow(
-      "Category reorder ids must be unique.",
+      "duplicate category id in reorder",
     );
-    expect(mockedInvoke).not.toHaveBeenCalled();
   });
 });
 
@@ -190,11 +190,11 @@ describe("work category assignments", () => {
     expect(mockedInvoke).not.toHaveBeenCalled();
   });
 
-  it("rejects the synthetic uncategorized filter as a category to remove", async () => {
+  it("propagates Rust rejection for the synthetic uncategorized filter as a category to remove", async () => {
+    mockedInvoke.mockRejectedValueOnce(new Error("Select a manual category."));
     await expect(removeNovelsFromCategory([1], -1)).rejects.toThrow(
       "Select a manual category",
     );
-    expect(mockedInvoke).not.toHaveBeenCalled();
   });
 
   it("deduplicates selected category IDs for setNovelCategories", async () => {
@@ -230,11 +230,13 @@ describe("work category assignments", () => {
     );
   });
 
-  it("rejects non-positive work IDs before invoking IPC", async () => {
+  it("maps Rust work-not-found rejection for non-positive work IDs", async () => {
+    mockedInvoke.mockRejectedValueOnce(
+      new Error("novel-category:work-not-found"),
+    );
     await expect(setNovelCategories(0, [13])).rejects.toMatchObject({
       code: "work-not-found",
     });
-    expect(mockedInvoke).not.toHaveBeenCalled();
   });
 });
 

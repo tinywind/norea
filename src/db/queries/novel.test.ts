@@ -281,11 +281,23 @@ describe("detail, count, and membership mutations", () => {
 });
 
 describe("local novel mutations", () => {
-  it("validates local metadata name and forwards normalized fields", async () => {
+  it("forwards local metadata fields to Rust and surfaces authoritative validation errors", async () => {
+    invokeMock.mockRejectedValueOnce(new Error("local novel: name is required"));
     await expect(
       updateLocalNovelMetadata(12, { name: "   " }),
     ).rejects.toThrow("local novel: name is required");
-    expect(invokeMock).not.toHaveBeenCalled();
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "db_novel_update_local_metadata", {
+      novelId: 12,
+      input: {
+        name: "   ",
+        cover: null,
+        summary: null,
+        author: null,
+        artist: null,
+        status: null,
+        genres: null,
+      },
+    });
 
     invokeMock.mockResolvedValueOnce({ value: null, effects: {} });
     await updateLocalNovelMetadata(12, {
@@ -294,10 +306,10 @@ describe("local novel mutations", () => {
       summary: "",
       author: "Writer",
     });
-    expect(invokeMock).toHaveBeenCalledWith("db_novel_update_local_metadata", {
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "db_novel_update_local_metadata", {
       novelId: 12,
       input: {
-        name: "Manual Book",
+        name: "  Manual Book  ",
         cover: LOCAL_COVER,
         summary: "",
         author: "Writer",

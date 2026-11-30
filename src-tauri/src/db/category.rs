@@ -12,7 +12,7 @@ use super::user_state::core::{
     record_cleared_reading_progress_in_tx, record_membership_in_tx,
     snapshot_reading_progress_clear_targets_in_tx, stable_category_id_in_tx, RecordCategoryOptions,
 };
-use super::{DbMutationEffects, DbMutationEnvelope, ReadMode};
+use super::{DbMutationEnvelope, ReadMode};
 
 pub const UNCATEGORIZED_CATEGORY_ID: i64 = -1;
 const CATEGORY_BUSY_RETRIES: u32 = 3;
@@ -715,7 +715,6 @@ pub async fn db_category_insert(
     db: State<'_, AppDatabase>,
     input: InsertCategoryInputDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    normalize_category_name(&input.name)?;
     with_write_tx(
         db.pool_for(ReadMode::Queued),
         category_tx_options(),
@@ -730,8 +729,6 @@ pub async fn db_category_update(
     id: i64,
     input: UpdateCategoryInputDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    assert_manual_category_id(id)?;
-    normalize_category_name(&input.name)?;
     with_write_tx(
         db.pool_for(ReadMode::Queued),
         category_tx_options(),
@@ -747,13 +744,6 @@ pub async fn db_category_reorder(
     db: State<'_, AppDatabase>,
     ordered_ids: Vec<i64>,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    let mut seen = HashSet::with_capacity(ordered_ids.len());
-    for &id in &ordered_ids {
-        assert_manual_category_id(id)?;
-        if !seen.insert(id) {
-            return Err("db category: duplicate category id in reorder".to_string());
-        }
-    }
     with_write_tx(
         db.pool_for(ReadMode::Queued),
         category_tx_options(),
@@ -769,7 +759,6 @@ pub async fn db_category_delete(
     db: State<'_, AppDatabase>,
     id: i64,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    assert_manual_category_id(id)?;
     with_write_tx(
         db.pool_for(ReadMode::Queued),
         category_tx_options(),
@@ -784,20 +773,12 @@ pub async fn db_category_add_novels(
     novel_ids: Vec<i64>,
     category_id: i64,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    assert_manual_category_id(category_id)?;
-    let unique = dedupe_positive_ids(&novel_ids);
-    if unique.is_empty() {
-        return Ok(DbMutationEnvelope {
-            value: (),
-            effects: DbMutationEffects::default(),
-        });
-    }
     with_write_tx(
         db.pool_for(ReadMode::Queued),
         category_tx_options(),
         move |conn, ctx| {
             Box::pin(async move {
-                add_novels_to_category_in_tx(conn, ctx, &unique, category_id).await
+                add_novels_to_category_in_tx(conn, ctx, &novel_ids, category_id).await
             })
         },
     )
@@ -810,20 +791,12 @@ pub async fn db_category_remove_novels(
     novel_ids: Vec<i64>,
     category_id: i64,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    assert_manual_category_id(category_id)?;
-    let unique = dedupe_positive_ids(&novel_ids);
-    if unique.is_empty() {
-        return Ok(DbMutationEnvelope {
-            value: (),
-            effects: DbMutationEffects::default(),
-        });
-    }
     with_write_tx(
         db.pool_for(ReadMode::Queued),
         category_tx_options(),
         move |conn, ctx| {
             Box::pin(async move {
-                remove_novels_from_category_in_tx(conn, ctx, &unique, category_id).await
+                remove_novels_from_category_in_tx(conn, ctx, &novel_ids, category_id).await
             })
         },
     )
@@ -836,8 +809,7 @@ pub async fn db_category_count_novels_by_category(
     novel_ids: Vec<i64>,
     mode: Option<ReadMode>,
 ) -> Result<Vec<CategoryNovelCountDto>, String> {
-    let unique = dedupe_positive_ids(&novel_ids);
-    if unique.is_empty() {
+    if novel_ids.is_empty() {
         return Ok(Vec::new());
     }
     let mut conn = db
@@ -845,7 +817,7 @@ pub async fn db_category_count_novels_by_category(
         .acquire()
         .await
         .map_err(|err| format!("db category: acquire read connection: {err}"))?;
-    count_novels_by_category_in_conn(&mut conn, &unique).await
+    count_novels_by_category_in_conn(&mut conn, &novel_ids).await
 }
 
 #[tauri::command]
@@ -868,12 +840,6 @@ pub async fn db_category_set_for_novel(
     novel_id: i64,
     category_ids: Vec<i64>,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    if novel_id <= 0 {
-        return Err("novel-category:work-not-found".to_string());
-    }
-    for &cat_id in &category_ids {
-        assert_manual_category_id(cat_id)?;
-    }
     with_write_tx(
         db.pool_for(ReadMode::Queued),
         category_tx_options(),
@@ -1825,5 +1791,103 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(intent_count, 0);
+    }
+
+    #[tokio::test]
+    async fn category_mutations_validate_names_and_manual_ids() {
+        let harness = open_test_db().await;
+        let pool = harness.db.writer();
+
+        let blank_insert = with_write_tx(pool, category_tx_options(), |conn, ctx| {
+            Box::pin(async move {
+                insert_category_in_tx(
+                    conn,
+                    ctx,
+                    &InsertCategoryInputDto {
+                        name: "   ".to_string(),
+                        sort: None,
+                    },
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(blank_insert, "Category name is required.");
+
+        let blank_update = with_write_tx(pool, category_tx_options(), |conn, ctx| {
+            Box::pin(async move {
+                update_category_in_tx(
+                    conn,
+                    ctx,
+                    1,
+                    &UpdateCategoryInputDto {
+                        name: " \t ".to_string(),
+                    },
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(blank_update, "Category name is required.");
+
+        let synthetic_update = with_write_tx(pool, category_tx_options(), |conn, ctx| {
+            Box::pin(async move {
+                update_category_in_tx(
+                    conn,
+                    ctx,
+                    UNCATEGORIZED_CATEGORY_ID,
+                    &UpdateCategoryInputDto {
+                        name: "Valid".to_string(),
+                    },
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(synthetic_update, "Select a manual category.");
+
+        let synthetic_delete = with_write_tx(pool, category_tx_options(), |conn, ctx| {
+            Box::pin(async move { delete_category_in_tx(conn, ctx, 0).await })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(synthetic_delete, "Select a manual category.");
+
+        let synthetic_add = with_write_tx(pool, category_tx_options(), |conn, ctx| {
+            Box::pin(async move {
+                add_novels_to_category_in_tx(conn, ctx, &[1], UNCATEGORIZED_CATEGORY_ID).await
+            })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(synthetic_add, "Select a manual category.");
+
+        let synthetic_remove = with_write_tx(pool, category_tx_options(), |conn, ctx| {
+            Box::pin(async move {
+                remove_novels_from_category_in_tx(conn, ctx, &[1], UNCATEGORIZED_CATEGORY_ID).await
+            })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(synthetic_remove, "Select a manual category.");
+
+        let invalid_novel = with_write_tx(pool, category_tx_options(), |conn, ctx| {
+            Box::pin(async move { set_novel_categories_in_tx(conn, ctx, 0, &[1]).await })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(invalid_novel, "novel-category:work-not-found");
+
+        let synthetic_set = with_write_tx(pool, category_tx_options(), |conn, ctx| {
+            Box::pin(async move {
+                set_novel_categories_in_tx(conn, ctx, 1, &[UNCATEGORIZED_CATEGORY_ID]).await
+            })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(synthetic_set, "Select a manual category.");
     }
 }

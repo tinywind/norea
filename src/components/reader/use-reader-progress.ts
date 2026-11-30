@@ -7,10 +7,15 @@ import {
   useState,
 } from "react";
 import {
-  registerBeforeAppSuspend,
-  subscribeAppLifecycle,
-} from "../../lib/app-lifecycle";
-import { setPendingReaderProgress } from "../../lib/tasks/sync-runtime";
+  createReaderPendingProgressTracker,
+  registerReaderProgressSuspendFlush,
+  type ReaderPendingProgressTracker,
+} from "../../lib/reader/progress-lifecycle";
+import {
+  FINISHED_PROGRESS,
+  shouldFlushProgressValue,
+  shouldResetNavigationCompletion,
+} from "../../lib/reader/progress-policy";
 import {
   type ReaderChapterScrollAnchor,
   type ReaderScrollAnchor,
@@ -96,7 +101,13 @@ export function useReaderProgress({
   );
   const pendingProgressSaveRef = useRef<number | null>(null);
   const progressTimerRef = useRef<number | null>(null);
-  const hasPendingProgressSaveRef = useRef(false);
+  const pendingProgressTrackerRef = useRef<ReaderPendingProgressTracker | null>(
+    null,
+  );
+  if (!pendingProgressTrackerRef.current) {
+    pendingProgressTrackerRef.current = createReaderPendingProgressTracker();
+  }
+  const pendingProgressTracker = pendingProgressTrackerRef.current;
   const preparationPositionRef = useRef({ preparing, progress: initialProgress, anchor: initialScrollAnchor });
   const appliedInitialContentKeyRef = useRef<
     number | string | undefined | null
@@ -119,7 +130,7 @@ export function useReaderProgress({
       const shouldCommit =
         options.force ||
         nextProgress <= 0 ||
-        nextProgress >= 100 ||
+        nextProgress >= FINISHED_PROGRESS ||
         Math.abs(nextProgress - renderedProgressRef.current) >=
           PROGRESS_RENDER_DELTA;
       if (!shouldCommit) return;
@@ -137,10 +148,7 @@ export function useReaderProgress({
     (value: number) => {
       if (!onProgressChange) return;
       const rounded = Math.round(clampProgress(value));
-      if (
-        rounded >= 97 ||
-        Math.abs(rounded - lastSavedProgressRef.current) >= 1
-      ) {
+      if (shouldFlushProgressValue(rounded, lastSavedProgressRef.current)) {
         lastSavedProgressRef.current = rounded;
         onProgressChange(rounded);
       }
@@ -175,16 +183,12 @@ export function useReaderProgress({
     virtualDocument.segments.length,
   ]);
 
-  const setOwnedPendingReaderProgress = useCallback((pending: boolean) => {
-    if (pending) {
-      hasPendingProgressSaveRef.current = true;
-      setPendingReaderProgress(true);
-      return;
-    }
-    if (!hasPendingProgressSaveRef.current) return;
-    hasPendingProgressSaveRef.current = false;
-    setPendingReaderProgress(false);
-  }, []);
+  const setOwnedPendingReaderProgress = useCallback(
+    (pending: boolean) => {
+      pendingProgressTracker.setPending(pending);
+    },
+    [pendingProgressTracker],
+  );
 
   const scheduleProgressSave = useCallback(
     (value: number) => {
@@ -231,18 +235,11 @@ export function useReaderProgress({
       persistScrollAnchor();
       setOwnedPendingReaderProgress(false);
     };
-    const unsubscribeLifecycle = subscribeAppLifecycle((active) => {
-      if (!active) persistBeforeSuspension();
-    });
-    const unregisterSuspend = registerBeforeAppSuspend(
+    const unregisterSuspendFlush = registerReaderProgressSuspendFlush(
       persistBeforeSuspension,
-      "flush",
     );
-    window.addEventListener("pagehide", persistBeforeSuspension);
     return () => {
-      unsubscribeLifecycle();
-      unregisterSuspend();
-      window.removeEventListener("pagehide", persistBeforeSuspension);
+      unregisterSuspendFlush();
       setOwnedPendingReaderProgress(false);
     };
   }, [
@@ -488,7 +485,7 @@ export function useReaderProgress({
     }
     if (preparationChanged && !preparing) {
       scrollAnchorDirtyRef.current = false;
-      if (nextProgress < 97) {
+      if (shouldResetNavigationCompletion(nextProgress)) {
         completedForNavigationRef.current = false;
       }
     }
@@ -509,7 +506,7 @@ export function useReaderProgress({
     latestProgressRef.current = nextProgress;
     setRenderedProgress(nextProgress, { force: true });
     lastSavedProgressRef.current = Math.round(nextProgress);
-    if (nextProgress < 97) {
+    if (shouldResetNavigationCompletion(nextProgress)) {
       completedForNavigationRef.current = false;
     }
   }, [
@@ -678,7 +675,7 @@ export function useReaderProgress({
       }
       scrollAnchorDirtyRef.current = true;
       const clamped = clampProgress(value);
-      if (clamped < 97) {
+      if (shouldResetNavigationCompletion(clamped)) {
         completedForNavigationRef.current = false;
       }
       if (isPagedReader) {
@@ -734,8 +731,8 @@ export function useReaderProgress({
         return false;
       }
       completedForNavigationRef.current = true;
-      latestProgressRef.current = 100;
-      setRenderedProgress(100, { force: true });
+      latestProgressRef.current = FINISHED_PROGRESS;
+      setRenderedProgress(FINISHED_PROGRESS, { force: true });
       if (progressTimerRef.current !== null) {
         window.clearTimeout(progressTimerRef.current);
         progressTimerRef.current = null;
@@ -746,7 +743,7 @@ export function useReaderProgress({
       if (!onProgressChange) {
         return false;
       }
-      flushProgress(100);
+      flushProgress(FINISHED_PROGRESS);
       scrollAnchorDirtyRef.current = true;
       persistScrollAnchor();
       return true;

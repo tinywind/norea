@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::ser::{SerializeMap, SerializeSeq};
@@ -8,7 +9,13 @@ use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 use tauri::{AppHandle, State};
 
-use crate::chapter_media::is_storage_id;
+use crate::chapter_media::{
+    finalize_chapter_storage_transfer_at_root, is_storage_id, read_work_metadata_bytes_at,
+    remove_chapter_storage_dir_at_root, remove_work_metadata_file_at,
+    restore_work_metadata_bytes_at, rollback_chapter_storage_transfer_at_root,
+    ChapterStorageTransferOutcome, ChapterStorageTransferPreparation,
+    ChapterStorageTransferPreparedEntry,
+};
 use crate::database::AppDatabase;
 
 use super::chapter::{
@@ -582,6 +589,221 @@ pub async fn verify_novel_merge_storage_recovery_in_conn(
     }
 
     Ok(Some(job))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn to_chapter_storage_transfer_preparation(
+    dto: &ChapterStorageTransferPreparationDto,
+) -> Result<ChapterStorageTransferPreparation, String> {
+    let mut entries = Vec::with_capacity(dto.entries.len());
+    for entry in &dto.entries {
+        let outcome = match entry.outcome.as_str() {
+            "copiedSource" => ChapterStorageTransferOutcome::CopiedSource,
+            "movedSource" => ChapterStorageTransferOutcome::MovedSource,
+            "keptTarget" => ChapterStorageTransferOutcome::KeptTarget,
+            "sourceNotDownloaded" => ChapterStorageTransferOutcome::SourceNotDownloaded,
+            _ => {
+                return Err("Chapter storage transfer returned an invalid outcome.".to_string());
+            }
+        };
+        let content_bytes = u64::try_from(entry.content_bytes)
+            .map_err(|_| "Chapter storage transfer returned invalid content bytes.".to_string())?;
+        let media_bytes = u64::try_from(entry.media_bytes)
+            .map_err(|_| "Chapter storage transfer returned invalid media bytes.".to_string())?;
+        entries.push(ChapterStorageTransferPreparedEntry {
+            entry_id: entry.entry_id.clone(),
+            source_relative_dir: entry.source_relative_dir.clone(),
+            target_relative_dir: entry.target_relative_dir.clone(),
+            outcome,
+            replaced_target: entry.replaced_target,
+            content_file: entry.content_file.clone(),
+            content_bytes,
+            media_bytes,
+        });
+    }
+    Ok(ChapterStorageTransferPreparation {
+        token: dto.token.clone(),
+        entries,
+    })
+}
+
+fn merge_metadata_matches(current_bytes: Option<&[u8]>, expected_b64: Option<&str>) -> bool {
+    match (current_bytes, expected_b64) {
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+        (Some(current), Some(expected)) => {
+            let Ok(expected_bytes) = decode_base64(expected) else {
+                return false;
+            };
+            if current == expected_bytes.as_slice() {
+                return true;
+            }
+            let parse_canonical = |bytes: &[u8]| -> Option<JsonValue> {
+                let raw: JsonValue = serde_json::from_slice(bytes).ok()?;
+                let parsed = parse_novel_metadata(&raw).ok()?;
+                let serialized = serde_json::to_value(&parsed).ok()?;
+                Some(canonical_json_value(&serialized))
+            };
+            match (parse_canonical(current), parse_canonical(&expected_bytes)) {
+                (Some(lhs), Some(rhs)) => lhs == rhs,
+                _ => false,
+            }
+        }
+    }
+}
+
+fn novel_merge_storage_rollback_preparation(
+    job: &NovelMergeStorageJournalDto,
+) -> Result<ChapterStorageTransferPreparation, String> {
+    if let Some(ref preparation) = job.preparation {
+        return to_chapter_storage_transfer_preparation(preparation);
+    }
+    Ok(ChapterStorageTransferPreparation {
+        token: job.token.clone(),
+        entries: job
+            .entries
+            .iter()
+            .map(|entry| ChapterStorageTransferPreparedEntry {
+                entry_id: entry.entry_id.clone(),
+                source_relative_dir: entry.source_relative_dir.clone(),
+                target_relative_dir: entry.target_relative_dir.clone(),
+                outcome: ChapterStorageTransferOutcome::MovedSource,
+                replaced_target: true,
+                content_file: Some(format!("{}/content.html", entry.target_relative_dir)),
+                content_bytes: 0,
+                media_bytes: 0,
+            })
+            .collect(),
+    })
+}
+
+fn finish_novel_merge_storage_files_at_root(
+    root: &Path,
+    job: &NovelMergeStorageJournalDto,
+) -> Result<(), String> {
+    if job.phase == "preparing" {
+        for work in [&job.source, &job.target] {
+            let path = format!("{}/novel.json", work.directory);
+            let current = read_work_metadata_bytes_at(root, &path)?;
+            if !merge_metadata_matches(current.as_deref(), work.metadata_body.as_deref())
+                && !merge_metadata_matches(current.as_deref(), work.next_metadata_body.as_deref())
+            {
+                return Err(
+                    "Work merge metadata changed outside the interrupted operation. Existing files were retained."
+                        .to_string(),
+                );
+            }
+        }
+        let preparation = novel_merge_storage_rollback_preparation(job)?;
+        rollback_chapter_storage_transfer_at_root(root, &preparation)?;
+        for work in [&job.source, &job.target] {
+            let path = format!("{}/novel.json", work.directory);
+            match &work.metadata_body {
+                None => remove_work_metadata_file_at(root, &path)?,
+                Some(body_b64) => {
+                    let bytes = decode_base64(body_b64)?;
+                    restore_work_metadata_bytes_at(root, &path, &bytes)?;
+                }
+            }
+        }
+    } else {
+        let prep_dto = job
+            .preparation
+            .as_ref()
+            .ok_or_else(|| "Committed work merge storage receipt is missing.".to_string())?;
+        let preparation = to_chapter_storage_transfer_preparation(prep_dto)?;
+        finalize_chapter_storage_transfer_at_root(root, &preparation)?;
+        for directory in &job.cleanup_directories {
+            remove_chapter_storage_dir_at_root(root, directory)?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn finish_novel_merge_storage_at_root(
+    db: &AppDatabase,
+    storage_root: Option<&Path>,
+    token: &str,
+) -> Result<DbMutationEnvelope<()>, String> {
+    let job = {
+        let mut conn = db
+            .writer()
+            .acquire()
+            .await
+            .map_err(|err| format!("db novel merge: acquire connection: {err}"))?;
+        verify_novel_merge_storage_recovery_in_conn(&mut conn, token).await?
+    };
+    let Some(job) = job else {
+        return Ok(DbMutationEnvelope {
+            value: (),
+            effects: Default::default(),
+        });
+    };
+    let root = storage_root
+        .ok_or_else(|| "Android media storage folder has not been selected.".to_string())?
+        .to_path_buf();
+    let job_for_fs = job.clone();
+    tokio::task::spawn_blocking(move || finish_novel_merge_storage_files_at_root(&root, &job_for_fs))
+        .await
+        .map_err(|err| format!("db novel merge: finish storage task: {err}"))??;
+
+    let token = token.to_string();
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..Default::default()
+        },
+        move |conn, _ctx| {
+            Box::pin(async move {
+                sqlx::query("DELETE FROM content_sync_cache WHERE cache_key = ?1")
+                    .bind(format!("{NOVEL_MERGE_STORAGE_PREFIX}{token}"))
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|err| format!("db novel merge: delete storage journal: {err}"))?;
+                Ok(())
+            })
+        },
+    )
+    .await
+}
+
+pub async fn recover_novel_merge_storage_at_root(
+    db: &AppDatabase,
+    storage_root: Option<&Path>,
+    work_ids: Option<&[i64]>,
+) -> Result<DbMutationEnvelope<()>, String> {
+    let payloads = {
+        let mut conn = db
+            .writer()
+            .acquire()
+            .await
+            .map_err(|err| format!("db novel merge: acquire connection: {err}"))?;
+        list_novel_merge_storage_journals_in_conn(&mut conn, work_ids).await?
+    };
+    if payloads.is_empty() {
+        return Ok(DbMutationEnvelope {
+            value: (),
+            effects: Default::default(),
+        });
+    }
+    let root = storage_root
+        .ok_or_else(|| "Android media storage folder has not been selected.".to_string())?;
+    for payload in payloads {
+        let job = parse_novel_merge_storage_journal(&payload)?;
+        finish_novel_merge_storage_at_root(db, Some(root), &job.token).await?;
+    }
+    Ok(DbMutationEnvelope {
+        value: (),
+        effects: Default::default(),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2360,24 +2582,131 @@ pub async fn save_source_chapter_renumber_journal_in_tx(
     Ok(())
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct VerifyRenumberJournalDto {
-    phase: String,
-    work: RenumberWorkDto,
-    changes: Vec<SourceChapterNumberChangeDto>,
-    metadata_fingerprint: Option<String>,
+pub struct SourceChapterRenumberJournalDto {
+    pub version: i64,
+    pub operation_id: String,
+    pub phase: String,
+    pub work: RenumberWorkDto,
+    pub changes: Vec<SourceChapterNumberChangeDto>,
+    pub metadata_body: Option<String>,
+    pub metadata_fingerprint: Option<String>,
+    pub server_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation: Option<ChapterStorageTransferPreparationDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_files: Option<Vec<ChapterRenumberMetadataFileDto>>,
 }
 
-pub async fn verify_source_chapter_renumber_recovery_in_conn(
-    conn: &mut SqliteConnection,
-    raw_job: &JsonValue,
+fn validate_renumber_preparation(
+    job: &SourceChapterRenumberJournalDto,
+    preparation: &ChapterStorageTransferPreparationDto,
 ) -> Result<(), String> {
-    let job: VerifyRenumberJournalDto =
-        serde_json::from_value(raw_job.clone()).map_err(|_| {
+    if preparation.token != job.operation_id || preparation.entries.len() != job.changes.len() {
+        return Err("Chapter number storage receipt does not match its journal.".to_string());
+    }
+    let changes: HashMap<String, &SourceChapterNumberChangeDto> = job
+        .changes
+        .iter()
+        .map(|change| (change.id.to_string(), change))
+        .collect();
+    let mut seen = HashSet::with_capacity(preparation.entries.len());
+    for entry in &preparation.entries {
+        let Some(change) = changes.get(&entry.entry_id) else {
+            return Err(
+                "Chapter number storage transfer could not preserve every existing download."
+                    .to_string(),
+            );
+        };
+        if !seen.insert(entry.entry_id.as_str())
+            || entry.source_relative_dir != change.source_relative_dir
+            || entry.target_relative_dir != change.target_relative_dir
+            || entry.replaced_target
+            || (entry.outcome != "copiedSource" && entry.outcome != "sourceNotDownloaded")
+            || (entry.outcome == "sourceNotDownloaded" && change.is_downloaded)
+        {
+            return Err(
+                "Chapter number storage transfer could not preserve every existing download."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn parse_source_chapter_renumber_journal(
+    payload: &str,
+    require_committed_preparation: bool,
+) -> Result<SourceChapterRenumberJournalDto, String> {
+    let job: SourceChapterRenumberJournalDto = serde_json::from_str(payload).map_err(|_| {
+        "Stored chapter number reconciliation is invalid; existing files were retained.".to_string()
+    })?;
+    let valid_op_id = !job.operation_id.is_empty()
+        && job.operation_id.len() <= 128
+        && job
+            .operation_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !matches!(job.version, 1 | 2)
+        || !valid_op_id
+        || !matches!(job.phase.as_str(), "preparing" | "committed")
+        || job.work.id <= 0
+        || job.work.id > MAX_SAFE_INT_I64
+        || !is_storage_id(&job.work.plugin_id)
+        || !is_storage_id(&job.work.source_novel_id)
+        || job.work.path.is_empty()
+        || job.changes.is_empty()
+    {
+        return Err(
             "Stored chapter number reconciliation is invalid; existing files were retained."
-                .to_string()
-        })?;
+                .to_string(),
+        );
+    }
+    validate_renumber_metadata_files(job.version, &job.work, job.metadata_files.as_deref())?;
+    let root = format!("contents/{}/{}", job.work.plugin_id, job.work.source_novel_id);
+    let mut ids = HashSet::with_capacity(job.changes.len());
+    let mut sources = HashSet::with_capacity(job.changes.len());
+    let mut targets = HashSet::with_capacity(job.changes.len());
+    for change in &job.changes {
+        let from = canonical_chapter_number_str(&change.chapter_number);
+        let to = canonical_chapter_number_str(&change.next_chapter_number);
+        if change.id <= 0
+            || change.id > MAX_SAFE_INT_I64
+            || !ids.insert(change.id)
+            || change.path.is_empty()
+            || change.next_path.is_empty()
+            || from.as_deref() != Some(change.chapter_number.as_str())
+            || to.as_deref() != Some(change.next_chapter_number.as_str())
+            || change.chapter_number == change.next_chapter_number
+            || change.source_relative_dir != format!("{root}/{}", change.chapter_number)
+            || change.target_relative_dir != format!("{root}/{}", change.next_chapter_number)
+            || !sources.insert(change.source_relative_dir.as_str())
+            || !targets.insert(change.target_relative_dir.as_str())
+        {
+            return Err(
+                "Stored chapter number mapping is invalid; existing files were retained."
+                    .to_string(),
+            );
+        }
+    }
+    assert_source_chapter_number_changes_supported(&job.changes)?;
+    if targets.iter().any(|target| sources.contains(target)) {
+        return Err("Stored chapter number mapping overlaps.".to_string());
+    }
+    if let Some(ref preparation) = job.preparation {
+        validate_renumber_preparation(&job, preparation)?;
+    }
+    if job.phase == "committed" && require_committed_preparation && job.preparation.is_none() {
+        return Err("Committed chapter number reconciliation has no storage receipt.".to_string());
+    }
+    Ok(job)
+}
+
+async fn verify_source_chapter_renumber_recovery_dto_in_conn(
+    conn: &mut SqliteConnection,
+    job: &SourceChapterRenumberJournalDto,
+) -> Result<(), String> {
     let row = sqlx::query(
         "SELECT id, plugin_id, source_novel_id, path FROM novel WHERE id = ?1",
     )
@@ -2457,6 +2786,225 @@ pub async fn verify_source_chapter_renumber_recovery_in_conn(
     }
 
     Ok(())
+}
+
+pub async fn verify_source_chapter_renumber_recovery_in_conn(
+    conn: &mut SqliteConnection,
+    raw_job: &JsonValue,
+) -> Result<(), String> {
+    let payload = serde_json::to_string(raw_job).map_err(|_| {
+        "Stored chapter number reconciliation is invalid; existing files were retained.".to_string()
+    })?;
+    let job = parse_source_chapter_renumber_journal(&payload, false)?;
+    verify_source_chapter_renumber_recovery_dto_in_conn(conn, &job).await
+}
+
+fn inspect_renumber_metadata_files_at_root(
+    root: &Path,
+    job: &SourceChapterRenumberJournalDto,
+    committed: bool,
+) -> Result<Vec<(ChapterRenumberMetadataFileDto, Option<String>)>, String> {
+    validate_renumber_metadata_files(job.version, &job.work, job.metadata_files.as_deref())?;
+    let mut checked = Vec::new();
+    for file in job.metadata_files.as_deref().unwrap_or(&[]) {
+        if let Some(ref body_b64) = file.body {
+            let bytes = decode_base64(body_b64)
+                .map_err(|_| "Stored cover backup encoding is invalid.".to_string())?;
+            if Some(sha256_hex(&bytes)) != file.sha256 {
+                return Err(
+                    "Stored cover backup does not match its digest. Existing files were retained."
+                        .to_string(),
+                );
+            }
+        }
+        let current = read_work_metadata_bytes_at(root, &file.path).map_err(|err| {
+            if err.contains("exceeds size limit") {
+                "Current cover exceeds the recovery byte limit. Existing files were retained."
+                    .to_string()
+            } else {
+                err
+            }
+        })?;
+        let current_sha256 = current.as_deref().map(sha256_hex);
+        let accepted = if committed {
+            current_sha256.as_deref() == Some(file.next_sha256.as_str())
+        } else {
+            current_sha256 == file.sha256
+                || current_sha256.as_deref() == Some(file.next_sha256.as_str())
+        };
+        if !accepted {
+            return Err(
+                "The cover changed outside chapter reconciliation. Existing files and the recovery backup were retained."
+                    .to_string(),
+            );
+        }
+        checked.push((file.clone(), current_sha256));
+    }
+    Ok(checked)
+}
+
+fn pending_renumber_rollback_preparation(
+    job: &SourceChapterRenumberJournalDto,
+) -> Result<ChapterStorageTransferPreparation, String> {
+    if let Some(ref preparation) = job.preparation {
+        return to_chapter_storage_transfer_preparation(preparation);
+    }
+    Ok(ChapterStorageTransferPreparation {
+        token: job.operation_id.clone(),
+        entries: job
+            .changes
+            .iter()
+            .map(|change| ChapterStorageTransferPreparedEntry {
+                entry_id: change.id.to_string(),
+                source_relative_dir: change.source_relative_dir.clone(),
+                target_relative_dir: change.target_relative_dir.clone(),
+                outcome: ChapterStorageTransferOutcome::CopiedSource,
+                replaced_target: false,
+                content_file: Some(format!("{}/content.html", change.target_relative_dir)),
+                content_bytes: 0,
+                media_bytes: 0,
+            })
+            .collect(),
+    })
+}
+
+fn finish_source_chapter_renumber_files_at_root(
+    root: &Path,
+    job: &SourceChapterRenumberJournalDto,
+) -> Result<(), String> {
+    let committed = job.phase == "committed";
+    let metadata_files = inspect_renumber_metadata_files_at_root(root, job, committed)?;
+    if committed {
+        let prep_dto = job.preparation.as_ref().ok_or_else(|| {
+            "Committed chapter number reconciliation has no storage receipt.".to_string()
+        })?;
+        let preparation = to_chapter_storage_transfer_preparation(prep_dto)?;
+        finalize_chapter_storage_transfer_at_root(root, &preparation)?;
+    } else {
+        let preparation = pending_renumber_rollback_preparation(job)?;
+        rollback_chapter_storage_transfer_at_root(root, &preparation)?;
+        for (file, current_sha256) in metadata_files {
+            if current_sha256 == file.sha256 {
+                continue;
+            }
+            match &file.body {
+                None => remove_work_metadata_file_at(root, &file.path)?,
+                Some(body_b64) => {
+                    let bytes = decode_base64(body_b64)?;
+                    restore_work_metadata_bytes_at(root, &file.path, &bytes)?;
+                }
+            }
+        }
+        let metadata_path = format!(
+            "contents/{}/{}/novel.json",
+            job.work.plugin_id, job.work.source_novel_id
+        );
+        match &job.metadata_body {
+            None => remove_work_metadata_file_at(root, &metadata_path)?,
+            Some(body_b64) => {
+                let bytes = decode_base64(body_b64)?;
+                restore_work_metadata_bytes_at(root, &metadata_path, &bytes)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn finish_source_chapter_renumber_at_root(
+    db: &AppDatabase,
+    storage_root: Option<&Path>,
+    operation_id: &str,
+) -> Result<DbMutationEnvelope<()>, String> {
+    let job = {
+        let mut conn = db
+            .writer()
+            .acquire()
+            .await
+            .map_err(|err| format!("db source renumber: acquire connection: {err}"))?;
+        let payload: Option<String> =
+            sqlx::query_scalar("SELECT payload FROM content_sync_cache WHERE cache_key = ?1")
+                .bind(format!("{SOURCE_CHAPTER_RENUMBER_PREFIX}{operation_id}"))
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(|err| format!("db source renumber: read journal: {err}"))?;
+        let Some(payload) = payload else {
+            return Ok(DbMutationEnvelope {
+                value: (),
+                effects: Default::default(),
+            });
+        };
+        let job = parse_source_chapter_renumber_journal(&payload, true)?;
+        if job.operation_id != operation_id {
+            return Err(
+                "Stored chapter number reconciliation is invalid; existing files were retained."
+                    .to_string(),
+            );
+        }
+        verify_source_chapter_renumber_recovery_dto_in_conn(&mut conn, &job).await?;
+        job
+    };
+
+    let root = storage_root
+        .ok_or_else(|| "Android media storage folder has not been selected.".to_string())?
+        .to_path_buf();
+    let job_for_fs = job.clone();
+    tokio::task::spawn_blocking(move || {
+        finish_source_chapter_renumber_files_at_root(&root, &job_for_fs)
+    })
+    .await
+    .map_err(|err| format!("db source renumber: finish storage task: {err}"))??;
+
+    let op_id = operation_id.to_string();
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..Default::default()
+        },
+        move |conn, _ctx| {
+            Box::pin(async move {
+                sqlx::query("DELETE FROM content_sync_cache WHERE cache_key = ?1")
+                    .bind(format!("{SOURCE_CHAPTER_RENUMBER_PREFIX}{op_id}"))
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|err| format!("db source renumber: delete journal: {err}"))?;
+                Ok(())
+            })
+        },
+    )
+    .await
+}
+
+pub async fn recover_source_chapter_renumbers_at_root(
+    db: &AppDatabase,
+    storage_root: Option<&Path>,
+    work_id: Option<i64>,
+) -> Result<DbMutationEnvelope<()>, String> {
+    let payloads = {
+        let mut conn = db
+            .writer()
+            .acquire()
+            .await
+            .map_err(|err| format!("db source renumber: acquire connection: {err}"))?;
+        list_source_renumber_journals_in_conn(&mut conn, work_id).await?
+    };
+    if payloads.is_empty() {
+        return Ok(DbMutationEnvelope {
+            value: (),
+            effects: Default::default(),
+        });
+    }
+    let root = storage_root
+        .ok_or_else(|| "Android media storage folder has not been selected.".to_string())?;
+    for payload in payloads {
+        let job = parse_source_chapter_renumber_journal(&payload, true)?;
+        finish_source_chapter_renumber_at_root(db, Some(root), &job.operation_id).await?;
+    }
+    Ok(DbMutationEnvelope {
+        value: (),
+        effects: Default::default(),
+    })
 }
 
 // --- Tauri Commands ---
@@ -2571,57 +3119,23 @@ pub async fn db_novel_merge_commit_storage_journal(
 }
 
 #[tauri::command]
-pub async fn db_novel_merge_list_storage_journals(
-    db: State<'_, AppDatabase>,
-    work_ids: Option<Vec<i64>>,
-    read_mode: Option<ReadMode>,
-) -> Result<Vec<String>, String> {
-    let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
-        .acquire()
-        .await
-        .map_err(|err| format!("db novel merge: acquire connection: {err}"))?;
-    list_novel_merge_storage_journals_in_conn(&mut conn, work_ids.as_deref()).await
-}
-
-#[tauri::command]
-pub async fn db_novel_merge_verify_storage_recovery(
-    db: State<'_, AppDatabase>,
-    token: String,
-    read_mode: Option<ReadMode>,
-) -> Result<Option<NovelMergeStorageJournalDto>, String> {
-    let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
-        .acquire()
-        .await
-        .map_err(|err| format!("db novel merge: acquire connection: {err}"))?;
-    verify_novel_merge_storage_recovery_in_conn(&mut conn, &token).await
-}
-
-#[tauri::command]
-pub async fn db_novel_merge_delete_storage_journal(
+pub async fn db_novel_merge_finish_storage(
+    app: AppHandle,
     db: State<'_, AppDatabase>,
     token: String,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    with_write_tx(
-        db.writer(),
-        TxOptions {
-            publish_metadata: false,
-            notify_content_sync: false,
-            ..Default::default()
-        },
-        move |conn, _ctx| {
-            Box::pin(async move {
-                sqlx::query("DELETE FROM content_sync_cache WHERE cache_key = ?1")
-                    .bind(format!("{NOVEL_MERGE_STORAGE_PREFIX}{token}"))
-                    .execute(&mut *conn)
-                    .await
-                    .map_err(|err| format!("db novel merge: delete storage journal: {err}"))?;
-                Ok(())
-            })
-        },
-    )
-    .await
+    let root = crate::chapter_media::optional_media_root(&app)?;
+    finish_novel_merge_storage_at_root(db.inner(), root.as_deref(), &token).await
+}
+
+#[tauri::command]
+pub async fn db_novel_merge_recover_storage(
+    app: AppHandle,
+    db: State<'_, AppDatabase>,
+    work_ids: Option<Vec<i64>>,
+) -> Result<DbMutationEnvelope<()>, String> {
+    let root = crate::chapter_media::optional_media_root(&app)?;
+    recover_novel_merge_storage_at_root(db.inner(), root.as_deref(), work_ids.as_deref()).await
 }
 
 #[tauri::command]
@@ -2863,43 +3377,33 @@ pub async fn db_source_renumber_commit(
 }
 
 #[tauri::command]
-pub async fn db_source_renumber_verify_recovery(
-    db: State<'_, AppDatabase>,
-    job: JsonValue,
-    read_mode: Option<ReadMode>,
-) -> Result<(), String> {
-    let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
-        .acquire()
-        .await
-        .map_err(|err| format!("db source renumber: acquire connection: {err}"))?;
-    verify_source_chapter_renumber_recovery_in_conn(&mut conn, &job).await
-}
-
-#[tauri::command]
-pub async fn db_source_renumber_delete_journal(
+pub async fn db_source_renumber_finish(
+    app: AppHandle,
     db: State<'_, AppDatabase>,
     operation_id: String,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    with_write_tx(
-        db.writer(),
-        TxOptions {
-            publish_metadata: false,
-            notify_content_sync: false,
-            ..Default::default()
-        },
-        move |conn, _ctx| {
-            Box::pin(async move {
-                sqlx::query("DELETE FROM content_sync_cache WHERE cache_key = ?1")
-                    .bind(format!("{SOURCE_CHAPTER_RENUMBER_PREFIX}{operation_id}"))
-                    .execute(&mut *conn)
-                    .await
-                    .map_err(|err| format!("db source renumber: delete journal: {err}"))?;
-                Ok(())
-            })
-        },
-    )
-    .await
+    let root = crate::chapter_media::optional_media_root(&app)?;
+    finish_source_chapter_renumber_at_root(db.inner(), root.as_deref(), &operation_id).await
+}
+
+#[tauri::command]
+pub async fn db_source_renumber_recover(
+    app: AppHandle,
+    db: State<'_, AppDatabase>,
+    work_id: Option<i64>,
+) -> Result<DbMutationEnvelope<()>, String> {
+    let root = crate::chapter_media::optional_media_root(&app)?;
+    recover_source_chapter_renumbers_at_root(db.inner(), root.as_deref(), work_id).await
+}
+
+#[tauri::command]
+pub async fn db_startup_recover_storage_transfers(
+    app: AppHandle,
+    db: State<'_, AppDatabase>,
+) -> Result<DbMutationEnvelope<()>, String> {
+    let root = crate::chapter_media::optional_media_root(&app)?;
+    recover_source_chapter_renumbers_at_root(db.inner(), root.as_deref(), None).await?;
+    recover_novel_merge_storage_at_root(db.inner(), root.as_deref(), None).await
 }
 
 #[cfg(test)]
@@ -3301,5 +3805,448 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(stored_type.as_deref(), Some("epub"));
+    }
+
+    #[tokio::test]
+    async fn novel_merge_storage_recovery_preserves_direct_move_ledger_rollback_and_finalization() {
+        use crate::chapter_media::{
+            prepare_chapter_storage_transfer_at_root, ChapterStorageTransferEntry,
+        };
+        let test_db = open_test_db().await;
+        let root = test_db.dir.path().to_path_buf();
+        let pool = test_db.db.writer();
+
+        sqlx::query(
+            "INSERT INTO novel (id, plugin_id, source_novel_id, path, name) VALUES \
+             (1, 'source-a', 'a', '/a', 'Work A'), \
+             (2, 'source-b', 'b', '/b', 'Work B')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO work_metadata_file_cache (plugin_id, path, novel_id, directory, fingerprint) VALUES \
+             ('source-a', '/a', 1, 'contents/source-a/a', 'fp-a'), \
+             ('source-b', '/b', 2, 'contents/source-b/b', 'fp-b')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let source_meta_json = serde_json::json!({
+            "schemaVersion": 1,
+            "identity": { "pluginId": "source-a", "novelId": "a", "novelPath": "/a" },
+            "novel": { "name": "Work A", "author": null, "artist": null, "summary": null, "status": null, "genres": null, "rating": null, "isLocal": false },
+            "cover": null,
+            "chapters": { "1": "Ch 1" }
+        });
+        let target_meta_json = serde_json::json!({
+            "schemaVersion": 1,
+            "identity": { "pluginId": "source-b", "novelId": "b", "novelPath": "/b" },
+            "novel": { "name": "Work B", "author": null, "artist": null, "summary": null, "status": null, "genres": null, "rating": null, "isLocal": false },
+            "cover": null,
+            "chapters": { "1": "Target 1" }
+        });
+        let source_meta_bytes = serde_json::to_vec(&source_meta_json).unwrap();
+        let target_meta_bytes = serde_json::to_vec(&target_meta_json).unwrap();
+
+        std::fs::create_dir_all(root.join("contents/source-a/a/1")).unwrap();
+        std::fs::create_dir_all(root.join("contents/source-b/b")).unwrap();
+        std::fs::write(
+            root.join("contents/source-a/a/1/content.html"),
+            b"<p>moved chapter</p>",
+        )
+        .unwrap();
+        std::fs::write(root.join("contents/source-a/a/novel.json"), &source_meta_bytes).unwrap();
+        std::fs::write(root.join("contents/source-b/b/novel.json"), &target_meta_bytes).unwrap();
+
+        // 1. Create preparing journal, execute direct move (.norea-transfer-<token>.moves),
+        //    simulate crash before saving preparation receipt and after deleting source novel.json.
+        let token = "merge-rollback-token-1".to_string();
+        let input = CreateNovelMergeStorageJournalInputDto {
+            token: Some(token.clone()),
+            source: MergeStorageWorkDto {
+                id: 1,
+                plugin_id: "source-a".to_string(),
+                source_novel_id: Some("a".to_string()),
+                path: "/a".to_string(),
+            },
+            source_directory: "contents/source-a/a".to_string(),
+            source_metadata_body: Some(encode_base64(&source_meta_bytes)),
+            target: MergeStorageWorkDto {
+                id: 2,
+                plugin_id: "source-b".to_string(),
+                source_novel_id: Some("b".to_string()),
+                path: "/b".to_string(),
+            },
+            target_directory: "contents/source-b/b".to_string(),
+            target_metadata_body: Some(encode_base64(&target_meta_bytes)),
+            entries: vec![ChapterStorageTransferEntryDto {
+                entry_id: "11".to_string(),
+                source_relative_dir: "contents/source-a/a/1".to_string(),
+                target_relative_dir: "contents/source-b/b/2".to_string(),
+            }],
+            cleanup_directories: vec!["contents/source-a/a".to_string()],
+            composition: None,
+        };
+        with_write_tx(pool, TxOptions::default(), {
+            let input = input.clone();
+            move |conn, _ctx| {
+                Box::pin(async move { create_novel_merge_storage_journal_in_tx(conn, &input).await })
+            }
+        })
+        .await
+        .unwrap();
+
+        let _prep = prepare_chapter_storage_transfer_at_root(
+            &root,
+            vec![ChapterStorageTransferEntry {
+                entry_id: "11".to_string(),
+                source_relative_dir: "contents/source-a/a/1".to_string(),
+                target_relative_dir: "contents/source-b/b/2".to_string(),
+            }],
+            &token,
+            false,
+            true,
+        )
+        .unwrap();
+        let ledger_path = root.join(format!(".norea-transfer-{token}.moves"));
+        assert!(ledger_path.is_file(), "direct move ledger must be written");
+        assert!(root.join("contents/source-b/b/2/content.html").is_file());
+        assert!(!root.join("contents/source-a/a/1").exists());
+        std::fs::remove_file(root.join("contents/source-a/a/novel.json")).unwrap();
+
+        // External edit to target/novel.json must halt recovery without touching files or journal.
+        std::fs::write(root.join("contents/source-b/b/novel.json"), b"outside-edit").unwrap();
+        let err = recover_novel_merge_storage_at_root(&test_db.db, Some(&root), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("metadata changed"));
+        assert!(ledger_path.is_file());
+        assert!(root.join("contents/source-b/b/2/content.html").is_file());
+
+        // Restore expected target metadata; recovery now rolls back the direct move via .moves ledger.
+        std::fs::write(root.join("contents/source-b/b/novel.json"), &target_meta_bytes).unwrap();
+        recover_novel_merge_storage_at_root(&test_db.db, Some(&root), None)
+            .await
+            .unwrap();
+        assert!(!ledger_path.exists());
+        assert_eq!(
+            std::fs::read(root.join("contents/source-a/a/1/content.html")).unwrap(),
+            b"<p>moved chapter</p>"
+        );
+        assert!(!root.join("contents/source-b/b/2").exists());
+        assert_eq!(
+            std::fs::read(root.join("contents/source-a/a/novel.json")).unwrap(),
+            source_meta_bytes
+        );
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM content_sync_cache WHERE cache_key LIKE 'norea-novel-merge-storage:%'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, 0);
+
+        // 2. Committed merge finalizes transfer, removes ledger & cleanup dir, and is idempotent.
+        let commit_token = "merge-commit-token-2".to_string();
+        let mut committed_job = with_write_tx(pool, TxOptions::default(), {
+            let mut input2 = input;
+            input2.token = Some(commit_token.clone());
+            move |conn, _ctx| {
+                Box::pin(async move { create_novel_merge_storage_journal_in_tx(conn, &input2).await })
+            }
+        })
+        .await
+        .unwrap()
+        .value;
+        let prep2 = prepare_chapter_storage_transfer_at_root(
+            &root,
+            vec![ChapterStorageTransferEntry {
+                entry_id: "11".to_string(),
+                source_relative_dir: "contents/source-a/a/1".to_string(),
+                target_relative_dir: "contents/source-b/b/2".to_string(),
+            }],
+            &commit_token,
+            false,
+            true,
+        )
+        .unwrap();
+        committed_job.preparation = Some(ChapterStorageTransferPreparationDto {
+            token: prep2.token.clone(),
+            entries: prep2
+                .entries
+                .iter()
+                .map(|e| ChapterStorageTransferPreparedEntryDto {
+                    entry_id: e.entry_id.clone(),
+                    source_relative_dir: e.source_relative_dir.clone(),
+                    target_relative_dir: e.target_relative_dir.clone(),
+                    outcome: "movedSource".to_string(),
+                    replaced_target: e.replaced_target,
+                    content_file: e.content_file.clone(),
+                    content_bytes: e.content_bytes as i64,
+                    media_bytes: e.media_bytes as i64,
+                })
+                .collect(),
+        });
+        with_write_tx(pool, TxOptions::default(), {
+            let committed_job = committed_job.clone();
+            let commit_token = commit_token.clone();
+            move |conn, _ctx| {
+                Box::pin(async move {
+                    save_novel_merge_storage_journal_in_tx(conn, &committed_job).await?;
+                    commit_novel_merge_storage_in_tx(conn, &commit_token).await?;
+                    sqlx::query("DELETE FROM novel WHERE id = 1")
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(|err| err.to_string())?;
+                    Ok(())
+                })
+            }
+        })
+        .await
+        .unwrap();
+
+        recover_novel_merge_storage_at_root(&test_db.db, Some(&root), None)
+            .await
+            .unwrap();
+        recover_novel_merge_storage_at_root(&test_db.db, Some(&root), None)
+            .await
+            .unwrap();
+        assert!(!root.join(format!(".norea-transfer-{commit_token}.moves")).exists());
+        assert!(!root.join("contents/source-a/a").exists());
+        assert_eq!(
+            std::fs::read(root.join("contents/source-b/b/2/content.html")).unwrap(),
+            b"<p>moved chapter</p>"
+        );
+        test_db.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn source_chapter_renumber_recovery_rolls_back_and_finalizes_covers_and_folders() {
+        use crate::chapter_media::{
+            prepare_chapter_storage_transfer_at_root, ChapterStorageTransferEntry,
+        };
+        let test_db = open_test_db().await;
+        let root = test_db.dir.path().to_path_buf();
+        let pool = test_db.db.writer();
+
+        sqlx::query(
+            "INSERT INTO novel (id, plugin_id, source_novel_id, path, name) \
+             VALUES (7, 'source', 'book', '/book', 'Book')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO chapter (id, novel_id, path, name, position, chapter_number, is_downloaded) \
+             VALUES (11, 7, '/chapter/1000', 'First', 1, '1000', 1)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO work_metadata_file_cache (plugin_id, path, novel_id, directory, fingerprint) \
+             VALUES ('source', '/book', 7, 'contents/source/book', 'fp-before')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO work_metadata_directory_cache (chapter_id, novel_id, directory) \
+             VALUES (11, 7, 'contents/source/book/1000')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let old_meta = br#"{"schemaVersion":1,"identity":{"pluginId":"source","novelId":"book","novelPath":"/book"},"novel":{"name":"Book"},"chapters":{"1000":"First"}}"#;
+        let old_cover = b"old-cover-bytes";
+        let next_cover = b"next-cover-bytes";
+        std::fs::create_dir_all(root.join("contents/source/book/1000")).unwrap();
+        std::fs::write(
+            root.join("contents/source/book/1000/content.html"),
+            b"<p>ch1000</p>",
+        )
+        .unwrap();
+        std::fs::write(root.join("contents/source/book/novel.json"), old_meta).unwrap();
+        std::fs::write(root.join("contents/source/book/cover.png"), old_cover).unwrap();
+
+        let op_id = "renumber-op-rollback".to_string();
+        let prep = prepare_chapter_storage_transfer_at_root(
+            &root,
+            vec![ChapterStorageTransferEntry {
+                entry_id: "11".to_string(),
+                source_relative_dir: "contents/source/book/1000".to_string(),
+                target_relative_dir: "contents/source/book/1".to_string(),
+            }],
+            &op_id,
+            true,
+            false,
+        )
+        .unwrap();
+
+        let job_value = serde_json::json!({
+            "version": 2,
+            "operationId": op_id,
+            "phase": "preparing",
+            "work": { "id": 7, "pluginId": "source", "sourceNovelId": "book", "path": "/book" },
+            "changes": [{
+                "id": 11,
+                "path": "/chapter/1000",
+                "chapterNumber": "1000",
+                "nextPath": "/chapter/1000",
+                "nextChapterNumber": "1",
+                "sourceRelativeDir": "contents/source/book/1000",
+                "targetRelativeDir": "contents/source/book/1",
+                "isDownloaded": true
+            }],
+            "metadataBody": encode_base64(old_meta),
+            "metadataFingerprint": "fp-before",
+            "serverUrl": null,
+            "preparation": {
+                "token": prep.token,
+                "entries": [{
+                    "entryId": "11",
+                    "sourceRelativeDir": "contents/source/book/1000",
+                    "targetRelativeDir": "contents/source/book/1",
+                    "outcome": "copiedSource",
+                    "replacedTarget": false,
+                    "contentFile": "contents/source/book/1/content.html",
+                    "contentBytes": prep.entries[0].content_bytes,
+                    "mediaBytes": prep.entries[0].media_bytes
+                }]
+            },
+            "metadataFiles": [{
+                "path": "contents/source/book/cover.png",
+                "body": encode_base64(old_cover),
+                "sha256": sha256_hex(old_cover),
+                "nextSha256": sha256_hex(next_cover)
+            }]
+        });
+        with_write_tx(pool, TxOptions::default(), {
+            let job_value = job_value.clone();
+            move |conn, _ctx| {
+                Box::pin(async move {
+                    save_source_chapter_renumber_journal_in_tx(conn, &job_value).await
+                })
+            }
+        })
+        .await
+        .unwrap();
+
+        // Unexpected cover edit stops recovery without touching files or journal.
+        std::fs::write(root.join("contents/source/book/cover.png"), b"foreign-cover").unwrap();
+        let err = recover_source_chapter_renumbers_at_root(&test_db.db, Some(&root), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("cover changed outside"));
+        assert!(root.join("contents/source/book/1/content.html").is_file());
+        assert!(root.join("contents/source/book/1000/content.html").is_file());
+
+        // Expected intended cover + updated novel.json rolls back cleanly to pre-reconciliation state.
+        std::fs::write(root.join("contents/source/book/cover.png"), next_cover).unwrap();
+        std::fs::write(root.join("contents/source/book/novel.json"), b"{}").unwrap();
+        recover_source_chapter_renumbers_at_root(&test_db.db, Some(&root), None)
+            .await
+            .unwrap();
+        assert!(!root.join("contents/source/book/1").exists());
+        assert_eq!(
+            std::fs::read(root.join("contents/source/book/1000/content.html")).unwrap(),
+            b"<p>ch1000</p>"
+        );
+        assert_eq!(
+            std::fs::read(root.join("contents/source/book/cover.png")).unwrap(),
+            old_cover
+        );
+        assert_eq!(
+            std::fs::read(root.join("contents/source/book/novel.json")).unwrap(),
+            old_meta
+        );
+
+        // 2. Committed renumber finalization removes old source copy and preserves target + new cover.
+        let op_commit = "renumber-op-commit".to_string();
+        let prep2 = prepare_chapter_storage_transfer_at_root(
+            &root,
+            vec![ChapterStorageTransferEntry {
+                entry_id: "11".to_string(),
+                source_relative_dir: "contents/source/book/1000".to_string(),
+                target_relative_dir: "contents/source/book/1".to_string(),
+            }],
+            &op_commit,
+            true,
+            false,
+        )
+        .unwrap();
+        std::fs::write(root.join("contents/source/book/cover.png"), next_cover).unwrap();
+        let committed_job = serde_json::json!({
+            "version": 2,
+            "operationId": op_commit,
+            "phase": "committed",
+            "work": { "id": 7, "pluginId": "source", "sourceNovelId": "book", "path": "/book" },
+            "changes": [{
+                "id": 11,
+                "path": "/chapter/1000",
+                "chapterNumber": "1000",
+                "nextPath": "/chapter/1000",
+                "nextChapterNumber": "1",
+                "sourceRelativeDir": "contents/source/book/1000",
+                "targetRelativeDir": "contents/source/book/1",
+                "isDownloaded": true
+            }],
+            "metadataBody": encode_base64(old_meta),
+            "metadataFingerprint": "fp-before",
+            "serverUrl": null,
+            "preparation": {
+                "token": prep2.token,
+                "entries": [{
+                    "entryId": "11",
+                    "sourceRelativeDir": "contents/source/book/1000",
+                    "targetRelativeDir": "contents/source/book/1",
+                    "outcome": "copiedSource",
+                    "replacedTarget": false,
+                    "contentFile": "contents/source/book/1/content.html",
+                    "contentBytes": prep2.entries[0].content_bytes,
+                    "mediaBytes": prep2.entries[0].media_bytes
+                }]
+            },
+            "metadataFiles": [{
+                "path": "contents/source/book/cover.png",
+                "body": encode_base64(old_cover),
+                "sha256": sha256_hex(old_cover),
+                "nextSha256": sha256_hex(next_cover)
+            }]
+        });
+        with_write_tx(pool, TxOptions::default(), move |conn, _ctx| {
+            Box::pin(async move {
+                sqlx::query("UPDATE chapter SET chapter_number = '1' WHERE id = 11")
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                sqlx::query(
+                    "UPDATE work_metadata_directory_cache SET directory = 'contents/source/book/1' WHERE chapter_id = 11",
+                )
+                .execute(&mut *conn)
+                .await
+                .map_err(|err| err.to_string())?;
+                save_source_chapter_renumber_journal_in_tx(conn, &committed_job).await
+            })
+        })
+        .await
+        .unwrap();
+
+        recover_source_chapter_renumbers_at_root(&test_db.db, Some(&root), None)
+            .await
+            .unwrap();
+        assert!(!root.join("contents/source/book/1000").exists());
+        assert_eq!(
+            std::fs::read(root.join("contents/source/book/1/content.html")).unwrap(),
+            b"<p>ch1000</p>"
+        );
+        assert_eq!(
+            std::fs::read(root.join("contents/source/book/cover.png")).unwrap(),
+            next_cover
+        );
+        test_db.db.close().await;
     }
 }

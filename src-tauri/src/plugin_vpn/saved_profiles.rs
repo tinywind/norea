@@ -333,13 +333,9 @@ impl SavedProfileVault {
         self.require_healthy()?;
         let mut invalid = Vec::new();
         for profile in &self.index.profiles {
-            let verdict: Option<(String, i64)> = sqlx::query_as(
-                "SELECT verdict, updated_at FROM vpn_gate_server_verdict WHERE ip = ?",
-            )
-            .bind(&profile.ip)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| format!("could not verify saved VPN profile approval: {error}"))?;
+            let verdict = crate::db::vpn::get_vpn_gate_server_verdict(pool, &profile.ip)
+                .await
+                .map_err(|error| format!("could not verify saved VPN profile approval: {error}"))?;
             let valid_file = read_private_file(
                 &self.directory.join(format!("{}.ovpn", profile.ip)),
                 MAX_PROFILE_BYTES,
@@ -437,8 +433,9 @@ impl SavedProfileVault {
         // Commit the absence before publishing bytes: an interrupted reapproval cannot resurrect the old entry.
         self.persist()?;
         publish_private_file(&self.directory.join(format!("{ip}.ovpn")), bytes)?;
-        let updated_at: i64 = sqlx::query_scalar("INSERT INTO vpn_gate_server_verdict (ip, verdict) VALUES (?, 'works') ON CONFLICT(ip) DO UPDATE SET verdict = excluded.verdict, updated_at = unixepoch() RETURNING updated_at")
-            .bind(ip).fetch_one(pool).await.map_err(|error| format!("could not save VPN Gate approval: {error}"))?;
+        let updated_at = crate::db::vpn::upsert_vpn_gate_server_verdict_works(pool, ip)
+            .await
+            .map_err(|error| format!("could not save VPN Gate approval: {error}"))?;
         let sequence = self
             .index
             .sequence
@@ -484,17 +481,16 @@ impl SavedProfileVault {
         self.forget(ip);
         let publication_error = self.persist().err();
         let persisted_verdict: Result<Option<VpnGateServerVerdict>, String> = async { Ok(if verdict.is_some() {
-            let updated_at: i64 = sqlx::query_scalar("INSERT INTO vpn_gate_server_verdict (ip, verdict) VALUES (?, 'fails') ON CONFLICT(ip) DO UPDATE SET verdict = excluded.verdict, updated_at = unixepoch() RETURNING updated_at")
-                .bind(ip).fetch_one(pool).await.map_err(|error| format!("could not save VPN Gate revocation: {error}"))?;
+            let updated_at = crate::db::vpn::upsert_vpn_gate_server_verdict_fails(pool, ip)
+                .await
+                .map_err(|error| format!("could not save VPN Gate revocation: {error}"))?;
             Some(VpnGateServerVerdict {
                 ip: ip.to_string(),
                 verdict: VpnGateServerVerdictValue::Fails,
                 updated_at,
             })
         } else {
-            sqlx::query("DELETE FROM vpn_gate_server_verdict WHERE ip = ?")
-                .bind(ip)
-                .execute(pool)
+            crate::db::vpn::delete_vpn_gate_server_verdict(pool, ip)
                 .await
                 .map_err(|error| format!("could not clear VPN Gate approval: {error}"))?;
             None
@@ -637,8 +633,9 @@ impl SavedProfileVault {
             let Ok(Some((tested, bytes))) = self.automatic.read(&candidate.id, &candidate.hash) else { continue };
             let protocol = validate_saved_profile(&tested.ip, &bytes)?;
             publish_private_file(&self.directory.join(format!("{}.ovpn", tested.ip)), &bytes)?;
-            let updated_at: i64 = sqlx::query_scalar("INSERT INTO vpn_gate_server_verdict (ip, verdict) VALUES (?, 'works') ON CONFLICT(ip) DO UPDATE SET verdict = excluded.verdict, updated_at = unixepoch() RETURNING updated_at")
-                .bind(&tested.ip).fetch_one(pool).await.map_err(|error| format!("could not save VPN Gate approval: {error}"))?;
+            let updated_at = crate::db::vpn::upsert_vpn_gate_server_verdict_works(pool, &tested.ip)
+                .await
+                .map_err(|error| format!("could not save VPN Gate approval: {error}"))?;
             let sequence = self
                 .index
                 .sequence
@@ -802,22 +799,13 @@ impl SavedProfileVault {
 
 /// Removes Preferred from hosts whose profile file is gone for good: nothing could reconnect them.
 pub(crate) async fn clear_preferences(pool: &SqlitePool, hosts: &[String]) -> Result<(), String> {
-    for host in hosts {
-        sqlx::query("DELETE FROM vpn_gate_server_verdict WHERE ip = ? AND verdict = 'works'")
-            .bind(host)
-            .execute(pool)
-            .await
-            .map_err(|error| format!("could not clear the VPN profile preference of {host}: {error}"))?;
-    }
-    Ok(())
+    crate::db::vpn::delete_vpn_gate_server_works_verdicts(pool, hosts).await
 }
 
 async fn marked_ips(pool: &SqlitePool) -> Result<HashSet<String>, String> {
-    let ips: Vec<String> = sqlx::query_scalar("SELECT ip FROM vpn_gate_server_verdict")
-        .fetch_all(pool)
+    crate::db::vpn::list_vpn_gate_server_verdict_ips(pool)
         .await
-        .map_err(|error| format!("could not read VPN Gate verdicts: {error}"))?;
-    Ok(ips.into_iter().collect())
+        .map_err(|error| format!("could not read VPN Gate verdicts: {error}"))
 }
 
 pub(crate) fn profile_hash(bytes: &[u8]) -> String {

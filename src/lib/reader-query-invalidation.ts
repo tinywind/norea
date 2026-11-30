@@ -1,7 +1,6 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { getChapterById, type ChapterListRow } from "../db/queries/chapter";
-
-const FINISHED_PROGRESS = 100;
+import { FINISHED_PROGRESS } from "./reader/progress-policy";
 
 export type QueryInvalidator = Pick<QueryClient, "invalidateQueries">;
 type ChapterDownloadQueryCache = Pick<

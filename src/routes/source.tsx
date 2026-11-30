@@ -57,7 +57,7 @@ import { enqueueOpenNovelFromSourceTask } from "../lib/plugins/open-novel-task";
 import { openPluginSite } from "../lib/plugins/open-plugin-site";
 import { FilterTypes, type Filters } from "../lib/plugins/filterTypes";
 import { pluginManager } from "../lib/plugins/manager";
-import { assertNovelItems } from "../lib/plugins/return-contracts";
+import { fetchSourceListing } from "../lib/plugins/source-listing";
 import {
   emptySourceFilterValues,
   readSourceFilters,
@@ -70,7 +70,6 @@ import {
 } from "../lib/navigation-history";
 import { useLibraryNovelMembership } from "../lib/use-library-novel-membership";
 import { useUserWorkCategories } from "../lib/use-user-work-categories";
-import { enqueueSourceTask } from "../lib/tasks/source-tasks";
 import {
   taskScheduler,
   type TaskHandle,
@@ -563,7 +562,6 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
           scopeKey: listingScopeKey,
         } satisfies ListingPage;
       }
-      const taskKind = isKeywordMode ? "source.search" : "source.listPopular";
       const title = isKeywordMode
         ? t("tasks.task.sourceSearch", {
             query: trimmedSearch,
@@ -573,51 +571,26 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
             mode: popularModeLabel,
             source: plugin.name,
           });
-      const task = enqueueSourceTask<NovelItem[]>({
-        plugin,
-        kind: taskKind,
-        priority: "interactive",
-        title,
-        subject: {
-          path: isKeywordMode
-            ? `keyword:${trimmedSearch}:${page}`
-            : `popular:${page}`,
-        },
-        dedupeKey: isKeywordMode
-          ? `source.search:${plugin.id}:${trimmedSearch}:${page}`
-          : `source.list:${plugin.id}:popular:${activeFilterScope}:${page}`,
-        run: async (context) => {
-          const runtimePlugin = pluginManager.getPluginForExecutor(
-            plugin.id,
-            context.executor ?? "immediate",
-          );
-          if (isKeywordMode) {
-            return assertNovelItems(
-              plugin.id,
-              "searchNovels",
-              await runtimePlugin.searchNovels(trimmedSearch, page),
-            );
-          }
-          return assertNovelItems(
-            plugin.id,
-            "popularNovels",
-            await runtimePlugin.popularNovels(page, {
-              showLatestNovels: false,
-              filters: activeFilters as never,
-            }),
-          );
-        },
-      });
-      const cancelTask = () => taskScheduler.cancel(task.id);
-      signal.addEventListener("abort", cancelTask, { once: true });
-      if (signal.aborted) cancelTask();
-
-      try {
-        const items = await task.promise;
-        return { items, page, scopeKey: listingScopeKey };
-      } finally {
-        signal.removeEventListener("abort", cancelTask);
-      }
+      const items = await fetchSourceListing(
+        isKeywordMode
+          ? {
+              mode: "search",
+              plugin,
+              query: trimmedSearch,
+              page,
+              title,
+            }
+          : {
+              mode: "popular",
+              plugin,
+              page,
+              filterScope: activeFilterScope,
+              filters: activeFilters,
+              title,
+            },
+        signal,
+      );
+      return { items, page, scopeKey: listingScopeKey };
     },
   });
 

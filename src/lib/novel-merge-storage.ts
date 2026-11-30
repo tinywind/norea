@@ -1,21 +1,13 @@
-import { invokeDbMutation, invokeDbQuery } from "../db/ipc";
+import { invokeDbMutation } from "../db/ipc";
 import { flushPendingWorkMetadata } from "../db/work-metadata";
-import { base64ToBytes } from "./base64";
 import type { ChapterCompositionV1 } from "./chapter-composition";
 import { novelStorageRelativeDir } from "./chapter-storage-path";
-import {
-  finalizeChapterStorageTransfer,
-  removeChapterStorageDirectory,
-  rollbackChapterStorageTransfer,
-  type ChapterStorageTransferEntry,
-  type ChapterStorageTransferPreparation,
+import type {
+  ChapterStorageTransferEntry,
+  ChapterStorageTransferPreparation,
 } from "./chapter-storage-transfer";
 import { workMetadataOperation } from "./work-metadata";
-import {
-  canonicalMetadataValue,
-  parseNovelMetadata,
-  safeMetadataChild,
-} from "./work-metadata/schema";
+import { safeMetadataChild } from "./work-metadata/schema";
 
 export interface MergeStorageWork {
   id: number;
@@ -176,91 +168,14 @@ export async function commitNovelMergeStorage(token: string): Promise<void> {
 }
 
 export async function finishNovelMergeStorage(token: string): Promise<void> {
-  const job = await invokeDbQuery<NovelMergeStorageJournal | null>(
-    "db_novel_merge_verify_storage_recovery",
-    { token },
-  );
-  if (!job) return;
-
-  if (job.phase === "preparing") {
-    for (const work of [job.source, job.target]) {
-      const { body } = await workMetadataOperation({
-        operation: "read",
-        path: `${work.directory}/novel.json`,
-      });
-      const current = body ?? null;
-      const sameMetadata = (expected: string | null) => {
-        if (current === expected) return true;
-        if (current === null || expected === null) return false;
-        try {
-          const parse = (value: string) =>
-            canonicalMetadataValue(
-              parseNovelMetadata(
-                JSON.parse(new TextDecoder().decode(base64ToBytes(value))),
-              ),
-            );
-          return JSON.stringify(parse(current)) === JSON.stringify(parse(expected));
-        } catch {
-          return false;
-        }
-      };
-      if (!sameMetadata(work.metadataBody) && !sameMetadata(work.nextMetadataBody)) {
-        throw new Error(
-          "Work merge metadata changed outside the interrupted operation. Existing files were retained.",
-        );
-      }
-    }
-  }
-
-  if (job.phase === "committed") {
-    if (!job.preparation) {
-      throw new Error("Committed work merge storage receipt is missing.");
-    }
-    await finalizeChapterStorageTransfer(job.preparation);
-    for (const directory of job.cleanupDirectories) {
-      await removeChapterStorageDirectory(directory);
-    }
-  } else {
-    await rollbackChapterStorageTransfer(
-      job.preparation ?? {
-        token: job.token,
-        entries: job.entries.map((entry) => ({
-          ...entry,
-          outcome: "movedSource",
-          replacedTarget: true,
-          contentFile: `${entry.targetRelativeDir}/content.html`,
-          contentBytes: 0,
-          mediaBytes: 0,
-        })),
-      },
-    );
-    for (const work of [job.source, job.target]) {
-      await workMetadataOperation(
-        work.metadataBody === null
-          ? { operation: "remove", path: `${work.directory}/novel.json` }
-          : {
-              operation: "write",
-              path: `${work.directory}/novel.json`,
-              body: work.metadataBody,
-            },
-      );
-    }
-  }
-
-  await invokeDbMutation<void>("db_novel_merge_delete_storage_journal", {
-    token,
-  });
+  await invokeDbMutation<void>("db_novel_merge_finish_storage", { token });
 }
 
 /** Resolve interrupted moves before metadata scanning can mistake their folders for new downloads. */
 export async function recoverNovelMergeStorage(
   workIds?: readonly number[],
 ): Promise<void> {
-  const payloads = await invokeDbQuery<string[]>(
-    "db_novel_merge_list_storage_journals",
-    { workIds: workIds ? [...workIds] : null },
-  );
-  for (const payload of payloads) {
-    await finishNovelMergeStorage(parseNovelMergeStorageJournal(payload).token);
-  }
+  await invokeDbMutation<void>("db_novel_merge_recover_storage", {
+    workIds: workIds ? [...workIds] : null,
+  });
 }

@@ -130,9 +130,7 @@ pub(crate) async fn validate_vault_backup(
         if entry.sha256 != profile.hash || validate_saved_profile(&profile.ip, &bytes)? != profile.protocol {
             return Err("VPN vault backup profile identity or protocol differs".into());
         }
-        let verdict: Option<(String, i64)> = sqlx::query_as(
-            "SELECT verdict,updated_at FROM vpn_gate_server_verdict WHERE ip=?",
-        ).bind(&profile.ip).fetch_optional(pool).await.map_err(|error| error.to_string())?;
+        let verdict = crate::db::vpn::get_vpn_gate_server_verdict(pool, &profile.ip).await?;
         if verdict != Some(("works".into(), profile.approved_at)) {
             return Err("VPN vault backup profile approval does not match its database".into());
         }

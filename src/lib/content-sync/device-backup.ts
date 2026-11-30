@@ -12,7 +12,7 @@ import { waitForUserStateSynchronization } from "../user-state/maintenance";
 import { synchronizeUserState } from "../user-state/sync";
 import { USER_STATE_VERSION } from "../user-state/types";
 import { contentServerRequest, normalizeContentServerUrl } from "./client";
-import { registerContentDevice, type ContentCapabilities } from "./device";
+import { getDefaultDeviceName, registerContentDevice, type ContentCapabilities } from "./device";
 import { runContentStorageOperation } from "./storage-operation";
 import { runContentSyncOperation } from "./sync";
 
@@ -45,7 +45,7 @@ function assertServer(server: string): void {
   if (useContentSyncStore.getState().serverUrl !== server) throw new DeviceBackupError("changed");
 }
 export async function defaultBackupDeviceName(): Promise<string> {
-  const name = useContentSyncStore.getState().deviceName || await invoke<string>("get_default_device_name");
+  const name = useContentSyncStore.getState().deviceName || await getDefaultDeviceName();
   if (!name.trim() || name.trim() !== name || [...name].length > 120 || /[\u0000-\u001f\u007f]/.test(name) || name === "." || name === "..") {
     throw new DeviceBackupError("invalidName");
   }

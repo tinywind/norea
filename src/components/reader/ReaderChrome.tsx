@@ -24,9 +24,9 @@ import {
   RepairIcon,
 } from "../ui/icons";
 import { ResponsiveSheet } from "../ui/ResponsiveSheet";
+import { FINISHED_PROGRESS } from "../../lib/reader/progress-policy";
 import { ReaderQuickSettings } from "./ReaderQuickSettings";
 
-const FINISHED_PROGRESS = 100;
 const READER_CHAPTER_ROW_HEIGHT = 36;
 
 const READER_CHAPTER_PANEL_FALLBACK_ROWS = 36;

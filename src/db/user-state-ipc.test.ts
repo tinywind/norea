@@ -215,7 +215,14 @@ describe("user-state Rust IPC wrappers", () => {
         binding,
         olderThanSecs: USER_STATE_OPERATION_RETENTION_SECS,
       });
-      await expect(pruneUserStateOperations(binding, -1)).rejects.toThrow(/non-negative/);
+      vi.mocked(invoke).mockRejectedValueOnce(
+        new Error(
+          "Operation retention age must be a non-negative number of seconds.",
+        ),
+      );
+      await expect(pruneUserStateOperations(binding, -1)).rejects.toThrow(
+        /non-negative/,
+      );
       expect(ledgerEvents.length).toBeGreaterThanOrEqual(7);
     } finally {
       unsubLedger();
