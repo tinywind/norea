@@ -113,16 +113,42 @@
 }
 
 .norea-downloads-novel-row[data-selecting] {
+  background: transparent;
+  border: 0;
+  color: inherit;
   cursor: pointer;
+  font: inherit;
   grid-template-columns: auto 3.5rem minmax(0, 1fr);
+  text-align: start;
+  width: 100%;
+}
+
+.norea-downloads-novel-row[data-selecting]:focus-visible {
+  outline: var(--norea-focus-width) solid var(--norea-color-focus);
+  outline-offset: -0.125rem;
 }
 
 .norea-downloads-novel[data-selected] {
   background: var(--norea-color-selected);
 }
 
+/* Round check: an empty ring when unselected, a filled accent disc with a check when selected. */
 .norea-downloads-select {
+  align-items: center;
   align-self: center;
+  border: 0.125rem solid var(--norea-color-rule-strong);
+  border-radius: 50%;
+  box-sizing: border-box;
+  color: var(--norea-color-on-accent);
+  display: inline-flex;
+  height: 1.5rem;
+  justify-content: center;
+  width: 1.5rem;
+}
+
+.norea-downloads-select[data-checked="true"] {
+  background: var(--norea-color-accent);
+  border-color: var(--norea-color-accent);
 }
 
 .norea-downloads-novel-main {

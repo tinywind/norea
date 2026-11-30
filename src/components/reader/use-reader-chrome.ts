@@ -12,11 +12,13 @@ interface ReaderChromeOptions {
   chapterId: number;
   fullPageReader: boolean;
   readerStateVisible: boolean;
+  wideReader?: boolean;
 }
 export function useReaderChrome({
   chapterId,
   fullPageReader,
   readerStateVisible,
+  wideReader = false,
 }: ReaderChromeOptions) {
   const chromeHideTimerRef = useRef<number | null>(null);
   const focusInsideChromeRef = useRef(false);
@@ -27,9 +29,10 @@ export function useReaderChrome({
   const [fullPageChromeVisible, setFullPageChromeVisible] = useState(false);
   const [readerSettingsOpen, setReaderSettingsOpen] = useState(false);
   const [chapterListOpen, setChapterListOpen] = useState(false);
+  const chapterSheetOpen = chapterListOpen && !wideReader;
   const chromeAutoHide = fullPageReader && !readerStateVisible;
   const readerChromeVisible = !chromeAutoHide || fullPageChromeVisible;
-  const overlayOpen = readerSettingsOpen || chapterListOpen;
+  const overlayOpen = readerSettingsOpen || chapterSheetOpen;
   chromeVisibleRef.current = chromeAutoHide && fullPageChromeVisible;
   overlayOpenRef.current = overlayOpen;
 
@@ -126,16 +129,17 @@ export function useReaderChrome({
   }, []);
 
   const openChapterList = useCallback(() => {
+    if (wideReader) return;
     clearChromeHideTimer();
     setChapterListOpen(true);
-  }, [clearChromeHideTimer]);
+  }, [clearChromeHideTimer, wideReader]);
 
   const closeChapterList = useCallback(() => {
     setChapterListOpen(false);
   }, []);
 
   const closeTopReaderOverlay = useCallback((): boolean => {
-    if (chapterListOpen) {
+    if (chapterSheetOpen) {
       setChapterListOpen(false);
       return true;
     }
@@ -144,7 +148,11 @@ export function useReaderChrome({
       return true;
     }
     return false;
-  }, [chapterListOpen, readerSettingsOpen]);
+  }, [chapterSheetOpen, readerSettingsOpen]);
+
+  useEffect(() => {
+    if (wideReader) setChapterListOpen(false);
+  }, [wideReader]);
 
   useEffect(() => {
     if (!overlayOpen && chromeVisibleRef.current) scheduleChromeHide();
@@ -160,7 +168,7 @@ export function useReaderChrome({
     readerChromeVisible,
     readerChromeDismissible: chromeAutoHide && readerChromeVisible,
     readerSettingsOpen,
-    chapterListOpen,
+    chapterListOpen: chapterSheetOpen,
     openReaderSettingsPanel,
     closeReaderSettingsPanel,
     openChapterList,

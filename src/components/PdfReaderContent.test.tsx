@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
   Children,
   isValidElement,
@@ -9,11 +10,18 @@ import { getDocument } from "pdfjs-dist";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReaderContentHandle } from "./ReaderContent";
 import { clampPdfZoom, PdfReaderContent, stepPdfZoom } from "./PdfReaderContent";
-import { READER_GENERAL_DEFAULTS } from "../store/reader";
+import { ReaderStatusOverlay } from "./reader/ReaderStatusOverlay";
+import {
+  READER_APPEARANCE_DEFAULTS,
+  READER_GENERAL_DEFAULTS,
+  type ReaderAppearanceSettings,
+  type ReaderGeneralSettings,
+} from "../store/reader";
 
 const hooks = vi.hoisted(() => ({
   cursor: 0,
   dirty: false,
+  pageActive: true,
   values: [] as unknown[],
   pendingEffects: [] as Array<() => void>,
 }));
@@ -74,6 +82,9 @@ vi.mock("pdfjs-dist", () => ({
 vi.mock("../i18n", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
+vi.mock("../lib/page-activity", () => ({
+  usePageActivity: () => hooks.pageActive,
+}));
 vi.mock("../store/reader", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../store/reader")>();
   return {
@@ -112,6 +123,19 @@ function findNode(
   return undefined;
 }
 
+function findNodeByType<P>(
+  tree: ReactNode,
+  type: unknown,
+): ReactElement<P> | undefined {
+  if (!isValidElement<{ children?: ReactNode }>(tree)) return undefined;
+  if (tree.type === type) return tree as ReactElement<P>;
+  for (const child of Children.toArray(tree.props.children)) {
+    const found = findNodeByType<P>(child, type);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 describe("PDF progress readiness", () => {
   let dispose: (() => void) | undefined;
 
@@ -119,6 +143,7 @@ describe("PDF progress readiness", () => {
     vi.useFakeTimers();
     hooks.cursor = 0;
     hooks.dirty = false;
+    hooks.pageActive = true;
     hooks.values = [];
     hooks.pendingEffects = [];
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -134,11 +159,25 @@ describe("PDF progress readiness", () => {
   });
 
   function mountReader({
+    appearanceSettings,
+    chromeVisible = true,
     dataUrl = "data:application/pdf,%25PDF-1.4",
+    generalSettings,
     initialProgress = 0,
+    pageActive = true,
     pageReader = false,
     onToggleChrome = vi.fn(),
+  }: {
+    appearanceSettings?: Partial<ReaderAppearanceSettings>;
+    chromeVisible?: boolean;
+    dataUrl?: string;
+    generalSettings?: Partial<ReaderGeneralSettings>;
+    initialProgress?: number;
+    pageActive?: boolean;
+    pageReader?: boolean;
+    onToggleChrome?: () => void;
   } = {}) {
+    hooks.pageActive = pageActive;
     let resolveDocument!: (document: { numPages: number }) => void;
     let rejectDocument!: (error: Error) => void;
     const documentPromise = new Promise<{ numPages: number }>((resolve, reject) => {
@@ -151,6 +190,8 @@ describe("PDF progress readiness", () => {
     } as unknown as ReturnType<typeof getDocument>);
     const frames: Array<() => void> = [];
     vi.stubGlobal("window", {
+      setInterval,
+      clearInterval,
       setTimeout,
       clearTimeout,
       requestAnimationFrame: (callback: () => void) => frames.push(callback),
@@ -171,8 +212,12 @@ describe("PDF progress readiness", () => {
     const ref = { current: null as ReaderContentHandle | null };
     const onProgressChange = vi.fn();
     const props: ComponentProps<typeof PdfReaderContent> = {
+      appearanceSettings: appearanceSettings
+        ? { ...READER_APPEARANCE_DEFAULTS, ...appearanceSettings }
+        : undefined,
+      chromeVisible,
       dataUrl,
-      generalSettings: { ...READER_GENERAL_DEFAULTS, pageReader },
+      generalSettings: { ...READER_GENERAL_DEFAULTS, pageReader, ...generalSettings },
       initialProgress,
       onProgressChange,
       onToggleChrome,
@@ -223,6 +268,11 @@ describe("PDF progress readiness", () => {
         findNode(tree, (node) => (node as { title?: string }).title === "reader.loadFailed")
           ?.props as { message?: string; title?: string } | undefined,
       seekbar: () => findNode(tree, (node) => typeof node.onSeek === "function")!.props,
+      statusOverlay: () =>
+        findNodeByType<ComponentProps<typeof ReaderStatusOverlay>>(
+          tree,
+          ReaderStatusOverlay,
+        )?.props,
       button: (label: string) => findNode(tree, (node) => node.label === label || (node as { "aria-label"?: string })["aria-label"] === label)?.props as { disabled?: boolean; onClick: () => void } | undefined,
       viewportNode: () => findNode(tree, (node) => node.className?.startsWith("norea-pdf-reader-viewport") === true)!.props as Record<string, unknown>,
       scroll: () => findNode(tree, (node) => typeof node.onScroll === "function")!.props.onScroll!(),
@@ -446,6 +496,117 @@ describe("PDF progress readiness", () => {
     const invalid = mountReader({ dataUrl: "data:application/pdf-without-comma" });
     await invalid.settle();
     expect(invalid.stateView()?.message).toBe("reader.pdfInvalidData");
+  });
+
+  it("wires keepScreenOn, status overlay, and scroll-mode autoScroll in PDF reader", async () => {
+    const release = vi.fn().mockResolvedValue(undefined);
+    const request = vi.fn().mockResolvedValue({ release });
+    vi.stubGlobal("navigator", { wakeLock: { request } });
+
+    const reader = mountReader({
+      appearanceSettings: { textColor: "#abcdef" },
+      chromeVisible: false,
+      generalSettings: {
+        autoScroll: true,
+        autoScrollInterval: 50,
+        autoScrollOffset: 3,
+        keepScreenOn: true,
+        showBatteryAndTime: true,
+        showScrollPercentage: true,
+      },
+      pageReader: false,
+    });
+    reader.resolveDocument({ numPages: 4 });
+    await reader.settle();
+
+    expect(request).toHaveBeenCalledWith("screen");
+    expect(reader.statusOverlay()).toEqual({
+      progressLabel: "reader.pageLabel",
+      showBatteryAndTime: true,
+      showProgress: true,
+      textColor: "#abcdef",
+    });
+
+    vi.advanceTimersByTime(110);
+    expect(reader.viewport.scrollBy).toHaveBeenCalledTimes(2);
+    expect(reader.viewport.scrollBy).toHaveBeenCalledWith({
+      top: 3,
+      behavior: "auto",
+    });
+
+    dispose?.();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("skips wake lock and autoScroll when inactive or in paged PDF mode", async () => {
+    const request = vi.fn().mockResolvedValue({ release: vi.fn() });
+    vi.stubGlobal("navigator", { wakeLock: { request } });
+
+    const paged = mountReader({
+      chromeVisible: true,
+      generalSettings: {
+        autoScroll: true,
+        autoScrollInterval: 50,
+        autoScrollOffset: 2,
+        keepScreenOn: true,
+        showBatteryAndTime: false,
+        showScrollPercentage: true,
+      },
+      pageReader: true,
+    });
+    paged.resolveDocument({ numPages: 2 });
+    await paged.settle();
+    vi.advanceTimersByTime(150);
+    expect(paged.viewport.scrollBy).not.toHaveBeenCalled();
+    expect(paged.statusOverlay()).toMatchObject({
+      showProgress: false,
+      showBatteryAndTime: false,
+    });
+    dispose?.();
+
+    hooks.cursor = 0;
+    hooks.dirty = false;
+    hooks.values = [];
+    hooks.pendingEffects = [];
+    request.mockClear();
+
+    const inactive = mountReader({
+      generalSettings: {
+        autoScroll: true,
+        autoScrollInterval: 50,
+        autoScrollOffset: 2,
+        keepScreenOn: true,
+      },
+      pageActive: false,
+      pageReader: false,
+    });
+    vi.advanceTimersByTime(150);
+    expect(request).not.toHaveBeenCalled();
+    expect(inactive.viewport.scrollBy).not.toHaveBeenCalled();
+  });
+
+  it("themes the PDF zoom overlay with reader chrome surface and ink tokens", () => {
+    const css = readFileSync(
+      new URL("../styles/reader.css", import.meta.url),
+      "utf8",
+    );
+    const zoomRule = /\.norea-pdf-reader-zoom \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(zoomRule).toContain(
+      "background: var(--norea-reader-chrome-raised, var(--norea-color-surface-raised));",
+    );
+    expect(zoomRule).toContain(
+      "color: var(--norea-reader-ink, var(--norea-color-ink));",
+    );
+    const zoomValue =
+      /\.norea-pdf-reader-zoom-value \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(zoomValue).toContain(
+      "color: var(--norea-reader-ink-muted, var(--norea-color-ink-muted));",
+    );
+    const zoomLevel =
+      /\.norea-pdf-reader-zoom-level \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(zoomLevel).toContain(
+      "color: var(--norea-reader-ink, var(--norea-color-ink));",
+    );
   });
 });
 

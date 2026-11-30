@@ -1,4 +1,4 @@
-import { Button } from "@mantine/core";
+import { Button, Group } from "@mantine/core";
 import type { ReactElement, ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -46,7 +46,9 @@ beforeEach(() => {
 
 it("shows explicit source-work pauses, not obsolete positive per-work policies", () => {
   const tree = elements(NovelDownloadGoalSettings({ isBusy: false }));
-  expect(tree.filter(element => element.type === ListRow).map(element => element.props.title)).toEqual(["One", "Two"]);
+  const rows = tree.filter(element => element.type === Group && element.props.role === "group");
+  expect(rows.map(element => element.props["aria-label"])).toEqual(["One", "Two"]);
+  expect(tree.some(element => element.type === ListRow || element.type === "button")).toBe(false);
   expect(tree.some(element => element.props.role === "radiogroup")).toBe(false);
   expect(mocks.resume).not.toHaveBeenCalled();
 });
@@ -64,8 +66,9 @@ it("resumes all visible paused works only after an explicit action and refreshes
 
 it("can resume one paused work without resuming the others", async () => {
   const tree = elements(NovelDownloadGoalSettings({ isBusy: false }));
-  const one = tree.find(element => element.type === ListRow && element.props.title === "One")!;
-  ((one.props.trailing as ReactElement<{ onClick: () => void }>).props.onClick)();
+  const one = tree.find(element => element.type === Group && element.props["aria-label"] === "One")!;
+  const resumeButton = elements(one.props.children as ReactNode).find(element => element.type === Button)!;
+  (resumeButton.props.onClick as () => void)();
   await mocks.operation;
   expect(mocks.resume).toHaveBeenCalledExactlyOnceWith([1]);
 });
@@ -74,5 +77,5 @@ it("shows the empty pause state without a per-work policy editor", () => {
   mocks.goals = [{ novelId: 4, goal: { kind: "entire" } }];
   const tree = elements(NovelDownloadGoalSettings({ isBusy: false }));
   expect(tree.some(element => element.props.children === "settings.downloads.pausedWorks.empty")).toBe(true);
-  expect(tree.some(element => element.type === Button || element.type === ListRow)).toBe(false);
+  expect(tree.some(element => element.type === Button || element.type === ListRow || element.props.role === "group")).toBe(false);
 });

@@ -1,7 +1,6 @@
 import {
   useId,
   type ComponentPropsWithoutRef,
-  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import {
@@ -308,83 +307,5 @@ export function StateView({
       ) : null}
       {detailsBlock}
     </StatusAlert>
-  );
-}
-
-interface ListRowProps extends Omit<PaperProps, "title"> {
-  actions?: ReactNode;
-  ariaLabel?: string;
-  badges?: ReactNode;
-  heading: ReactNode;
-  leading?: ReactNode;
-  meta?: ReactNode;
-  onActivate?: () => void;
-  subtitle?: ReactNode;
-}
-
-export function ListRow({
-  actions,
-  ariaLabel,
-  badges,
-  className,
-  heading,
-  leading,
-  meta,
-  onActivate,
-  subtitle,
-  ...props
-}: ListRowProps) {
-  const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (!onActivate) return;
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    onActivate();
-  };
-
-  return (
-    <Paper
-      className={`norea-surface norea-list-row${onActivate ? " norea-list-row--interactive norea-state-layer" : ""}${className ? ` ${className}` : ""}`}
-      onClick={onActivate}
-      onKeyDown={handleKeyDown}
-      p="md"
-      radius="sm"
-      role={onActivate ? "button" : undefined}
-      tabIndex={onActivate ? 0 : undefined}
-      withBorder
-      {...(ariaLabel ? { "aria-label": ariaLabel } : {})}
-      {...props}
-    >
-      <Group align="center" gap="md" wrap="nowrap">
-        {leading ? <Box className="norea-list-row-leading">{leading}</Box> : null}
-        <Box className="norea-list-row-main">
-          <Group gap="xs" wrap="wrap">
-            <Box className="norea-list-row-heading">{heading}</Box>
-            {badges}
-          </Group>
-          {subtitle ? (
-            <Box className="norea-list-row-subtitle">
-              {subtitle}
-            </Box>
-          ) : null}
-          {meta ? (
-            <Group className="norea-list-row-meta" gap="xs" mt={6} wrap="wrap">
-              {meta}
-            </Group>
-          ) : null}
-        </Box>
-        {actions ? (
-          <Group
-            className="norea-list-row-actions"
-            gap="xs"
-            justify="flex-end"
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
-            wrap="wrap"
-          >
-            {actions}
-          </Group>
-        ) : null}
-      </Group>
-    </Paper>
   );
 }

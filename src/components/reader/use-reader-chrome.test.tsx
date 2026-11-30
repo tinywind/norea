@@ -172,4 +172,30 @@ describe("reader chrome contract", () => {
     await run(() => chrome.closeReaderSettingsPanel());
     expect(chrome.readerSettingsOpen).toBe(false);
   });
+
+  it("clears the chapter sheet when resizing into wide reader mode so auto-hide and Escape stay coherent", async () => {
+    await render({ wideReader: false });
+    await run(() => chrome.handleReaderMenuTap());
+    await run(() => chrome.openChapterList());
+    expect(chrome.chapterListOpen).toBe(true);
+    await run(() => vi.advanceTimersByTime(12_000));
+    expect(chrome.readerChromeVisible).toBe(true);
+
+    await render({ wideReader: true });
+    expect(chrome.chapterListOpen).toBe(false);
+    let closed = true;
+    await run(() => { closed = chrome.closeTopReaderOverlay(); });
+    expect(closed).toBe(false);
+    await run(() => vi.advanceTimersByTime(5000));
+    expect(chrome.readerChromeVisible).toBe(false);
+
+    // Narrowing back below 1200px must not reopen the cleared chapter sheet.
+    await render({ wideReader: false });
+    expect(chrome.chapterListOpen).toBe(false);
+
+    // Opening the mobile chapter sheet while already in wide mode is a no-op.
+    await render({ wideReader: true });
+    await run(() => chrome.openChapterList());
+    expect(chrome.chapterListOpen).toBe(false);
+  });
 });

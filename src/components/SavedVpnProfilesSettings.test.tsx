@@ -51,7 +51,7 @@ import { ResponsiveSheet } from "./ui/ResponsiveSheet";
 import { SettingsFieldRow, SettingsInlineControls } from "./SettingsPrimitives";
 import { VpnGateServerVerdictControl } from "./VpnGateServerVerdictControl";
 
-interface Props { children?: ReactNode; title?: ReactNode; error?: ReactNode; status?: string | null; className?: string; label?: string; "aria-label"?: string; value?: unknown; disabled?: boolean; opened?: boolean; min?: number; max?: number; onChange?: (value: number | string | null) => unknown; onClick?: () => unknown; data?: { value: string; disabled?: boolean }[]; ip?: string; verdict?: string | null; preferDisabledReason?: string | null }
+interface Props { children?: ReactNode; title?: ReactNode; error?: ReactNode; status?: string | null; className?: string; label?: string; "aria-label"?: string; value?: unknown; disabled?: boolean; nested?: boolean; opened?: boolean; min?: number; max?: number; onChange?: (value: number | string | null) => unknown; onClick?: () => unknown; onClose?: () => unknown; data?: { value: string; disabled?: boolean }[]; ip?: string; verdict?: string | null; preferDisabledReason?: string | null }
 function controls(node: ReactNode): ReactElement<Props>[] {
   if (Array.isArray(node)) return node.flatMap(controls);
   if (!node || typeof node !== "object" || !("props" in node)) return [];
@@ -317,7 +317,7 @@ it("shows only the three most recent problems of a profile with the page causes"
   expect(text.indexOf("saved.cause.site-forbidden")).toBeLessThan(text.indexOf("saved.cause.page-unresponsive"));
 });
 
-it("sorts saved profiles by name or date added in either direction", () => {
+it("sorts saved profiles by name or date added in either direction", async () => {
   mocks.vault.data!.profiles = [
     { id: "late", ip: "10.0.0.2", protocol: "udp", hash: "a".repeat(64), approvedAt: 300, approvalSequence: 2 },
     { id: "early", ip: "9.0.0.1", protocol: "udp", hash: "b".repeat(64), approvedAt: 100, approvalSequence: 1 },
@@ -331,12 +331,21 @@ it("sorts saved profiles by name or date added in either direction", () => {
   view = render();
   const sheet = view.find(element => element.type === ResponsiveSheet && element.props.title === "library.viewOptions.sort")!;
   expect(sheet.props.opened).toBe(true);
+  expect(sheet.props.nested).toBe(true);
   view.find(element => element.props.label === "library.viewOptions.sortBy")!.props.onChange!("added");
   view = render();
   expect(rowIps(view)).toEqual(["9.0.0.1", "vpn.example.net", "10.0.0.2"]);
   control(view, "library.viewOptions.direction").props.onChange!("desc");
   view = render();
   expect(rowIps(view)).toEqual(["10.0.0.2", "vpn.example.net", "9.0.0.1"]);
+
+  // Closing the manager resets the nested sort sheet so reopening does not restore it.
+  const managerSheet = view.find(element => element.type === ResponsiveSheet && element.props.title === "settings.data.pluginVpn.saved.manage")!;
+  await managerSheet.props.onClose!();
+  await Promise.resolve();
+  view = openManager();
+  const reopenedSort = view.find(element => element.type === ResponsiveSheet && element.props.title === "library.viewOptions.sort")!;
+  expect(reopenedSort.props.opened).toBe(false);
 });
 
 it("keeps loading and query failures distinct from a real empty vault", () => {

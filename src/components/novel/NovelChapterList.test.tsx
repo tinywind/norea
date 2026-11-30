@@ -6,7 +6,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 import type { ChapterListRow } from "../../db/queries/chapter";
 import type { ChapterDownloadStatus } from "../../lib/tasks/chapter-download";
-import { CHAPTER_ROW_HEIGHT, VirtualChapterList } from "./NovelChapterList";
+import {
+  CHAPTER_ROW_HEIGHT,
+  COARSE_CHAPTER_ROW_MIN_HEIGHT,
+  getChapterRowHeight,
+  VirtualChapterList,
+} from "./NovelChapterList";
 
 const rowClickHandlers = vi.hoisted(() => new Map<string, (() => void) | undefined>());
 vi.mock("../IconButton", async importOriginal => {
@@ -467,7 +472,28 @@ describe("row geometry", () => {
   it("windows rows at the height the stylesheet gives them", () => {
     const css = readFileSync(new URL("../../styles/novel.css", import.meta.url), "utf8");
     const rule = /\.norea-novel-chapter \{([^}]*)\}/.exec(css)?.[1] ?? "";
-    expect(rule).toContain(`height: ${CHAPTER_ROW_HEIGHT / 16}rem;`);
+    expect(rule).toContain(`height: max(${CHAPTER_ROW_HEIGHT / 16}rem, var(--norea-control-md));`);
+  });
+
+  it("keeps coarse-pointer chapter rows at least 44px tall at reduced font scales", () => {
+    expect(getChapterRowHeight(75, false)).toBe(39);
+    expect(getChapterRowHeight(80, false)).toBeCloseTo(41.6);
+    expect(getChapterRowHeight(75, true)).toBe(COARSE_CHAPTER_ROW_MIN_HEIGHT);
+    expect(getChapterRowHeight(80, true)).toBe(COARSE_CHAPTER_ROW_MIN_HEIGHT);
+    expect(getChapterRowHeight(100, true)).toBe(CHAPTER_ROW_HEIGHT);
+    expect(getChapterRowHeight(150, true)).toBe(78);
+  });
+
+  it("sizes the chapter download ring proportionally in rem instead of fixed pixels", () => {
+    const css = readFileSync(new URL("../../styles/novel.css", import.meta.url), "utf8");
+    const ringSvg = /\.norea-chapter-download-ring svg \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(ringSvg).toContain("height: 1.375rem;");
+    expect(ringSvg).toContain("width: 1.375rem;");
+
+    const running = renderRow({}, { kind: "running", phase: "source-download" });
+    const svg = running("[role='progressbar'] svg");
+    expect(svg.attr("width")).toBeUndefined();
+    expect(svg.attr("height")).toBeUndefined();
   });
 
   it("renders only a window of a long list", () => {

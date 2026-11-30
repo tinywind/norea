@@ -223,6 +223,7 @@ export function SavedVpnProfilesSettings({ connectingProfileId = null, disabled 
   async function closeManager(): Promise<void> {
     if (!(await discardStaged())) return;
     exitSelection();
+    setSortOpened(false);
     setOpened(false);
   }
 
@@ -407,7 +408,7 @@ export function SavedVpnProfilesSettings({ connectingProfileId = null, disabled 
           })}
         </Stack>
       </ResponsiveSheet>
-      <ResponsiveSheet onClose={() => setSortOpened(false)} opened={opened && sortOpened} title={t("library.viewOptions.sort")}>
+      <ResponsiveSheet nested onClose={() => setSortOpened(false)} opened={opened && sortOpened} title={t("library.viewOptions.sort")}>
         <Stack gap="lg">
           <SegmentedToggle
             aria-label={t("library.viewOptions.direction")}

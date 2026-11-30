@@ -2,6 +2,7 @@ import { useImperativeHandle, type ReactNode, type Ref } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { StateView } from "../components/AppFrame";
 import { ReaderContent } from "../components/ReaderContent";
+import { ReaderBottomBar, ReaderChapterSheet } from "../components/reader/ReaderChrome";
 import { ReaderEndOfNovel } from "../components/reader/ReaderEndOfNovel";
 import {
   collectElements,
@@ -14,6 +15,7 @@ import {
   novelDetailQueryKey,
 } from "../lib/reader-query-invalidation";
 import { useReaderStore } from "../store/reader";
+import { useReaderLayoutStore } from "../store/reader-layout";
 
 const mocks = vi.hoisted(() => ({
   chapterQuery: {
@@ -63,6 +65,8 @@ const mocks = vi.hoisted(() => ({
   setInitialProgressOverride: vi.fn(),
   onBeforeBack: undefined as (() => void) | undefined,
   queryOptions: [] as { enabled: boolean; queryKey?: unknown[] }[],
+  wideReader: false,
+  keyboardOptions: null as { modalOverlayOpen: boolean; closeTopReaderOverlay: () => boolean } | null,
 }));
 
 vi.mock("@tanstack/react-query", () => ({
@@ -83,7 +87,7 @@ vi.mock("@tanstack/react-query", () => ({
   useMutation: () => ({ isPending: false, mutate: vi.fn() }),
   useQueryClient: () => ({}),
 }));
-vi.mock("@mantine/hooks", () => ({ useMediaQuery: () => false }));
+vi.mock("@mantine/hooks", () => ({ useMediaQuery: () => mocks.wideReader }));
 vi.mock("../i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("../lib/use-body-flag", () => ({ useBodyFlag: vi.fn() }));
 vi.mock("../lib/plugins/manager", () => ({ pluginManager: { getPlugin: () => undefined } }));
@@ -95,7 +99,11 @@ vi.mock("../components/reader/ReaderEndOfNovel", () => ({
   useNovelEndCheck: () => ({ check: { status: "idle" }, run: vi.fn() }),
 }));
 vi.mock("../components/reader/use-next-reader-chapter", () => ({ useNextReaderChapter: vi.fn() }));
-vi.mock("../components/reader/use-reader-keyboard", () => ({ useReaderKeyboard: vi.fn() }));
+vi.mock("../components/reader/use-reader-keyboard", () => ({
+  useReaderKeyboard: (options: { modalOverlayOpen: boolean; closeTopReaderOverlay: () => boolean }) => {
+    mocks.keyboardOptions = options;
+  },
+}));
 vi.mock("../components/reader/use-reader-persistence", () => ({
   useReaderPersistence: () => ({ incognitoMode: false, persistProgress: mocks.persistProgress }),
 }));
@@ -171,6 +179,9 @@ beforeEach(() => {
   mocks.onBeforeBack = undefined;
   mocks.queryOptions = [];
   mocks.initialProgressOverride = null;
+  mocks.wideReader = false;
+  mocks.keyboardOptions = null;
+  useReaderLayoutStore.getState().setChapterPanelOpen(true);
   useReaderStore.getState().resetReadingProgress();
 });
 
@@ -451,4 +462,47 @@ it("renders a localized novel-not-found state with back recovery when the parent
   expect(state.props.color).toBe("warn");
   (state.props.action as { onClick: () => void }).onClick();
   expect(mocks.handleReaderBack).toHaveBeenCalledOnce();
+});
+
+it("clears chapter sheet state and keyboard overlay lock when widening across the 1200px breakpoint", async () => {
+  useReaderLayoutStore.getState().setChapterPanelOpen(false);
+  const chapter = {
+    id: 52, novelId: 7, name: "Ch 52", position: 52, chapterNumber: "52",
+    progress: 0, isDownloaded: true, contentBytes: 100, contentType: "html",
+    content: "<p>Body</p>", bookmark: false,
+  };
+  mocks.chapterQuery.data = chapter;
+  mocks.chapterListQuery.data = [chapter];
+  mocks.novelQuery.data = { id: 7, name: "Novel", isLocal: false, pluginId: "src" };
+  mocks.docState = {
+    activeChapterId: 52, content: "<p>Body</p>", hasChapterContent: true, isPdfChapter: false,
+    readerContentKey: "52:stored",
+    readerPreparation: { document: null, error: null, isPending: false },
+    readerProgressPersistenceReady: true,
+  };
+
+  let elements = await render(52);
+  const bottomBar = () => elements.find((element) => element.type === ReaderBottomBar)!;
+  const chapterSheet = () => elements.find((element) => element.type === ReaderChapterSheet)!;
+
+  await harness!.run(() => {
+    (bottomBar().props.onOpenChapters as () => void)();
+  });
+  elements = collectElements(tree);
+  expect(chapterSheet().props.opened).toBe(true);
+  expect(bottomBar().props.chapterListExpanded).toBe(true);
+  expect(mocks.keyboardOptions?.modalOverlayOpen).toBe(true);
+
+  mocks.wideReader = true;
+  elements = await render(52);
+  expect(chapterSheet().props.opened).toBe(false);
+  expect(bottomBar().props.chapterListExpanded).toBe(false);
+  expect(mocks.keyboardOptions?.modalOverlayOpen).toBe(false);
+  expect(mocks.keyboardOptions?.closeTopReaderOverlay()).toBe(false);
+
+  mocks.wideReader = false;
+  elements = await render(52);
+  expect(chapterSheet().props.opened).toBe(false);
+  expect(bottomBar().props.chapterListExpanded).toBe(false);
+  expect(mocks.keyboardOptions?.modalOverlayOpen).toBe(false);
 });

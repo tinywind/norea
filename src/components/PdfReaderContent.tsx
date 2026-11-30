@@ -27,6 +27,7 @@ import {
   type ChapterMediaStorageContext,
 } from "../lib/chapter-media";
 import { describeError } from "../lib/errors";
+import { usePageActivity } from "../lib/page-activity";
 import {
   FINISHED_PROGRESS,
   shouldFlushProgressValue,
@@ -42,8 +43,11 @@ import { StateView } from "./AppFrame";
 import { MinusIcon, PlusIcon } from "./ui/icons";
 import type { ReaderContentHandle } from "./ReaderContent";
 import { ReaderSeekbars } from "./ReaderSeekbars";
+import { ReaderStatusOverlay } from "./reader/ReaderStatusOverlay";
 import { isInteractiveTarget, getReaderTapAction } from "./reader/reader-content-metrics";
 import { stopReaderMediaClick } from "./reader/reader-content-media";
+import { useReaderAutoScroll } from "./reader/use-reader-auto-scroll";
+import { useReaderWakeLock } from "./reader/use-reader-wake-lock";
 import {
   prefixSegmentHeights,
   virtualRangeForScroll,
@@ -517,6 +521,7 @@ function PdfReaderContentInner(
     generalSettings,
   } = props;
   const { t } = useTranslation();
+  const pageActive = usePageActivity();
   const storedGeneral = useReaderStore((state) => state.general);
   const storedAppearance = useReaderStore((state) => state.appearance);
   const general = generalSettings ?? storedGeneral;
@@ -570,6 +575,13 @@ function PdfReaderContentInner(
   const viewportHeight =
     requestedViewportHeight ?? "calc(var(--norea-app-content-height) - 3.75rem)";
   const isPagedReader = general.pageReader;
+  useReaderWakeLock(pageActive && general.keepScreenOn);
+  useReaderAutoScroll(
+    viewportRef,
+    pageActive && general.autoScroll && !isPagedReader,
+    general.autoScrollInterval,
+    general.autoScrollOffset,
+  );
   const isTwoPageReader =
     isPagedReader && general.twoPageReader && twoPageMediaMatches;
   const visiblePageCount = isTwoPageReader ? 2 : 1;
@@ -1533,6 +1545,16 @@ function PdfReaderContentInner(
     flushProgress(latestProgressRef.current);
   }, [flushProgress]);
 
+  const positionLabel =
+    pageCount > 0
+      ? t("reader.pageLabel", {
+          current: isPagedReader
+            ? pageNumber
+            : getScrollPageIndex(progress, pageCount),
+          total: pageCount,
+        })
+      : `${Math.round(progress)}%`;
+
   return (
     <Box
       className="norea-pdf-reader-stage"
@@ -1699,6 +1721,12 @@ function PdfReaderContentInner(
           </Button>
         </div>
       ) : null}
+      <ReaderStatusOverlay
+        showProgress={general.showScrollPercentage && !chromeVisible}
+        showBatteryAndTime={general.showBatteryAndTime}
+        progressLabel={positionLabel}
+        textColor={appearance.textColor}
+      />
       <ReaderSeekbars
         container={seekbarContainer}
         label={t("reader.progressAria", { progress: Math.round(progress) })}
@@ -1706,16 +1734,7 @@ function PdfReaderContentInner(
         onActiveChange={onSeekbarActiveChange}
         onCommit={commitSeekProgress}
         onSeek={seekToProgress}
-        positionLabel={
-          pageCount > 0
-            ? t("reader.pageLabel", {
-                current: isPagedReader
-                  ? pageNumber
-                  : getScrollPageIndex(progress, pageCount),
-                total: pageCount,
-              })
-            : `${Math.round(progress)}%`
-        }
+        positionLabel={positionLabel}
         progress={progress}
         showHorizontal={general.showSeekbar && !general.verticalSeekbar}
         showVertical={general.showSeekbar && general.verticalSeekbar}

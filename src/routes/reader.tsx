@@ -328,6 +328,9 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
         Boolean(chapterQuery.error) ||
         chapterQuery.data === null ||
         Boolean(chapter)));
+  const wideReader = useMediaQuery("(min-width: 1200px)", undefined, {
+    getInitialValueInEffect: false,
+  });
   const {
     readerChromeVisible,
     readerChromeDismissible,
@@ -348,6 +351,7 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
     chapterId,
     fullPageReader,
     readerStateVisible,
+    wideReader,
   });
   useBodyFlag("reader-bars", active && (!fullPageReader || readerChromeVisible));
   const openAdjacentChapter = useCallback(
@@ -356,14 +360,12 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
     },
     [openAdjacent],
   );
-  const wideReader = useMediaQuery("(min-width: 1200px)", undefined, {
-    getInitialValueInEffect: false,
-  });
   useReaderKeyboard({
     active,
     contentRef,
     closeTopReaderOverlay,
-    modalOverlayOpen: (readerSettingsOpen && !wideReader) || chapterListOpen,
+    modalOverlayOpen:
+      (readerSettingsOpen && !wideReader) || (chapterListOpen && !wideReader),
     readerChromeDismissible,
     hideReaderChrome,
     handleReaderActivity,
@@ -915,7 +917,7 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
         </Transition>
       </Box>
       <ReaderBottomBar
-        chapterListExpanded={showChapterPanel || chapterListOpen}
+        chapterListExpanded={showChapterPanel || (chapterListOpen && !wideReader)}
         focusHandlers={chromeFocusHandlers}
         hasNextChapter={!!nextChapter}
         hasPreviousChapter={!!previousChapter}

@@ -43,6 +43,10 @@ export type ReaderTapZoneMap = Record<ReaderTapZone, ReaderTapAction>;
 export const READER_PAGE_TRANSITION_DURATION_MIN_MS = 0;
 export const READER_PAGE_TRANSITION_DURATION_MAX_MS = 1000;
 export const READER_PAGE_TRANSITION_DURATION_DEFAULT_MS = 90;
+const READER_AUTO_SCROLL_INTERVAL_MIN_MS = 16;
+const READER_AUTO_SCROLL_INTERVAL_MAX_MS = 500;
+const READER_AUTO_SCROLL_OFFSET_MIN = 0.25;
+const READER_AUTO_SCROLL_OFFSET_MAX = 12;
 
 export interface ReaderTapPreset {
   id: ReaderTapPresetId;
@@ -281,7 +285,9 @@ interface ReaderState {
   startNovelReaderSettings: (novelId: number) => void;
   /**
    * Makes a scope's effective settings the settings for all novels and turns
-   * that scope's override off, so the scope now follows all novels.
+   * that scope's override off. When promoting a novel scope under an active
+   * source override, conflicting keys on that source override are cleared so
+   * the promoted settings take effect immediately.
    */
   copyReaderSettingsToGlobal: (scope: ReaderSettingsNarrowScope) => void;
   setNovelGeneral: (
@@ -314,6 +320,10 @@ interface ReaderState {
   ) => void;
   mergeNovelReaderState: (input: MergeNovelReaderStateInput) => void;
   removeNovelReaderState: (novelId: number) => void;
+  /** Clears resume pointers and scroll anchors for one novel without touching its reader settings. */
+  clearNovelReadingHistory: (novelId: number) => void;
+  /** Clears resume pointers and scroll anchors for all novels without touching scoped reader settings. */
+  clearAllReadingHistory: () => void;
   resetReadingProgress: () => void;
   resetSourceReaderSettings: (sourceId: string) => void;
   resetNovelReaderSettings: (novelId: number) => void;
@@ -681,7 +691,11 @@ function normalizeGeneral(
     ...(settings.autoScrollInterval !== undefined
       ? {
           autoScrollInterval: Math.round(
-            clamp(settings.autoScrollInterval, 16, 500),
+            clamp(
+              settings.autoScrollInterval,
+              READER_AUTO_SCROLL_INTERVAL_MIN_MS,
+              READER_AUTO_SCROLL_INTERVAL_MAX_MS,
+            ),
           ),
         }
       : {}),
@@ -697,7 +711,13 @@ function normalizeGeneral(
         }
       : {}),
     ...(settings.autoScrollOffset !== undefined
-      ? { autoScrollOffset: clamp(settings.autoScrollOffset, 0.25, 12) }
+      ? {
+          autoScrollOffset: clamp(
+            settings.autoScrollOffset,
+            READER_AUTO_SCROLL_OFFSET_MIN,
+            READER_AUTO_SCROLL_OFFSET_MAX,
+          ),
+        }
       : {}),
     ...(settings.tapZonePresetId !== undefined
       ? { tapZonePresetId: normalizeTapZonePresetId(settings.tapZonePresetId) }
@@ -719,11 +739,10 @@ function normalizeGeneral(
       : {}),
   };
 
-  if (settings.twoPageReader === true) {
-    normalized.pageReader = true;
-  }
   if (settings.pageReader === false) {
     normalized.twoPageReader = false;
+  } else if (settings.twoPageReader === true) {
+    normalized.pageReader = true;
   }
 
   return normalized;
@@ -1049,6 +1068,52 @@ function setSourceOverride(
   };
 }
 
+function enforcePagedInvariant(
+  general: ReaderGeneralSettings,
+): ReaderGeneralSettings {
+  return !general.pageReader && general.twoPageReader
+    ? { ...general, twoPageReader: false }
+    : general;
+}
+
+function pruneConflictingSourceOverride(
+  sourceOverride: ReaderSourceSettingsOverride,
+  general: ReaderGeneralSettings,
+  appearance: ReaderAppearanceSettings,
+): ReaderSourceSettingsOverride {
+  const nextOverride: ReaderSourceSettingsOverride = {
+    enabled: sourceOverride.enabled,
+  };
+  if (sourceOverride.general) {
+    const nextGeneral: ReaderGeneralSettingsOverride = {};
+    for (const key of READER_GENERAL_OVERRIDE_KEYS) {
+      const value = sourceOverride.general[key];
+      if (value !== undefined && areSettingValuesEqual(value, general[key])) {
+        assignGeneralOverrideValue(nextGeneral, key, value);
+      }
+    }
+    if (!isEmptyRecord(nextGeneral)) {
+      nextOverride.general = nextGeneral;
+    }
+  }
+  if (sourceOverride.appearance) {
+    const nextAppearance: ReaderAppearanceSettingsOverride = {};
+    for (const key of READER_APPEARANCE_OVERRIDE_KEYS) {
+      const value = sourceOverride.appearance[key];
+      if (
+        value !== undefined &&
+        areSettingValuesEqual(value, appearance[key])
+      ) {
+        assignAppearanceOverrideValue(nextAppearance, key, value);
+      }
+    }
+    if (!isEmptyRecord(nextAppearance)) {
+      nextOverride.appearance = nextAppearance;
+    }
+  }
+  return nextOverride;
+}
+
 export function getEffectiveReaderGeneralSettings(
   general: ReaderGeneralSettings,
   ...overrides: Array<ReaderSettingsOverride | undefined>
@@ -1056,12 +1121,12 @@ export function getEffectiveReaderGeneralSettings(
   return overrides.reduce(
     (current, override) =>
       override?.enabled
-        ? {
+        ? enforcePagedInvariant({
             ...current,
             ...(override.general ?? {}),
-          }
+          })
         : current,
-    general,
+    enforcePagedInvariant(general),
   );
 }
 
@@ -1231,25 +1296,39 @@ export const useReaderStore = create<ReaderState>()(
             novelOverride,
           );
           const disabled = { ...scopeOverride, enabled: false };
-          return scope.kind === "novel"
-            ? {
-                appearance,
-                general,
-                readerSettingsByNovel: setNovelOverride(
-                  state.readerSettingsByNovel,
-                  scope.novelId,
-                  disabled,
-                ),
-              }
-            : {
-                appearance,
-                general,
-                readerSettingsBySource: setSourceOverride(
-                  state.readerSettingsBySource,
-                  scope.sourceId,
-                  disabled,
-                ),
-              };
+          if (scope.kind === "novel") {
+            return {
+              appearance,
+              general,
+              readerSettingsByNovel: setNovelOverride(
+                state.readerSettingsByNovel,
+                scope.novelId,
+                disabled,
+              ),
+              ...(scope.sourceId && sourceOverride?.enabled
+                ? {
+                    readerSettingsBySource: setSourceOverride(
+                      state.readerSettingsBySource,
+                      scope.sourceId,
+                      pruneConflictingSourceOverride(
+                        sourceOverride,
+                        general,
+                        appearance,
+                      ),
+                    ),
+                  }
+                : {}),
+            };
+          }
+          return {
+            appearance,
+            general,
+            readerSettingsBySource: setSourceOverride(
+              state.readerSettingsBySource,
+              scope.sourceId,
+              disabled,
+            ),
+          };
         }),
       setNovelGeneral: (novelId, settings, baseGeneral) =>
         set((state) => {
@@ -1543,6 +1622,44 @@ export const useReaderStore = create<ReaderState>()(
             readerSettingsByNovel,
           };
         }),
+      clearNovelReadingHistory: (novelId) =>
+        set((state) => {
+          const hasLastRead = novelId in state.lastReadChapterByNovel;
+          const hasPageIndex = novelId in state.novelPageIndexByNovel;
+          const hasScrollAnchor = Object.values(state.chapterScrollAnchors).some(
+            (anchor) => anchor.novelId === novelId,
+          );
+          if (!hasLastRead && !hasPageIndex && !hasScrollAnchor) return state;
+          const { [novelId]: _chapter, ...lastReadChapterByNovel } =
+            state.lastReadChapterByNovel;
+          const { [novelId]: _page, ...novelPageIndexByNovel } =
+            state.novelPageIndexByNovel;
+          const chapterScrollAnchors = Object.fromEntries(
+            Object.entries(state.chapterScrollAnchors).filter(
+              ([, anchor]) => anchor.novelId !== novelId,
+            ),
+          );
+          return {
+            chapterScrollAnchors,
+            lastReadChapterByNovel,
+            novelPageIndexByNovel,
+          };
+        }),
+      clearAllReadingHistory: () =>
+        set((state) => {
+          if (
+            isEmptyRecord(state.lastReadChapterByNovel) &&
+            isEmptyRecord(state.novelPageIndexByNovel) &&
+            isEmptyRecord(state.chapterScrollAnchors)
+          ) {
+            return state;
+          }
+          return {
+            chapterScrollAnchors: {},
+            lastReadChapterByNovel: {},
+            novelPageIndexByNovel: {},
+          };
+        }),
       resetReadingProgress: () =>
         set({
           chapterScrollAnchors: {},
@@ -1577,14 +1694,14 @@ export const useReaderStore = create<ReaderState>()(
           return currentState;
         }
         const persisted = persistedState as Partial<ReaderState>;
+        const persistedGeneral = isRecord(persisted.general)
+          ? (persisted.general as Partial<ReaderGeneralSettings>)
+          : {};
         const tapZonePresetId = normalizeTapZonePresetId(
-          persisted.general?.tapZonePresetId,
+          persistedGeneral.tapZonePresetId,
         );
         const tapZonePreset = getTapZonePreset(tapZonePresetId);
-        const persistedGeneral = { ...(persisted.general ?? {}) } as Partial<
-          ReaderGeneralSettings
-        >;
-        const general = {
+        const general: ReaderGeneralSettings = {
           ...READER_GENERAL_DEFAULTS,
           ...persistedGeneral,
           tapZonePresetId,
@@ -1608,6 +1725,18 @@ export const useReaderStore = create<ReaderState>()(
             READER_PAGE_TRANSITION_DURATION_MIN_MS,
             READER_PAGE_TRANSITION_DURATION_MAX_MS,
           ),
+        );
+        general.autoScrollInterval = Math.round(
+          clamp(
+            general.autoScrollInterval,
+            READER_AUTO_SCROLL_INTERVAL_MIN_MS,
+            READER_AUTO_SCROLL_INTERVAL_MAX_MS,
+          ),
+        );
+        general.autoScrollOffset = clamp(
+          general.autoScrollOffset,
+          READER_AUTO_SCROLL_OFFSET_MIN,
+          READER_AUTO_SCROLL_OFFSET_MAX,
         );
         const persistedAppearance = isRecord(persisted.appearance)
           ? (persisted.appearance as Partial<ReaderAppearanceSettings>)

@@ -5,14 +5,19 @@ import {
   mountBackNavigationHarness,
   type BackNavigationHarness,
 } from "../lib/android-back-navigation.test-support";
+import { useReaderStore } from "../store/reader";
 
 const mocks = vi.hoisted(() => ({
   clearMutate: vi.fn(),
+  clearMutationOptions: undefined as
+    | { onSuccess?: () => void; onSettled?: () => void }
+    | undefined,
   confirm: vi.fn<(options: { danger?: boolean; title: string }) => Promise<boolean>>(),
   entries: [] as RecentlyReadEntry[],
   fetchNextPage: vi.fn(),
   getAdjacentChapter: vi.fn(),
   hasNextPage: false,
+  invalidateQueries: vi.fn(),
   isFetchingNextPage: false,
   listReadingHistoryPage: vi.fn(),
   queryOptions: [] as {
@@ -21,6 +26,9 @@ const mocks = vi.hoisted(() => ({
   }[],
   navigate: vi.fn(),
   removeMutate: vi.fn(),
+  removeMutationOptions: undefined as
+    | { onSuccess?: (data: unknown, novelId: number) => void }
+    | undefined,
 }));
 
 vi.mock("../db/queries/chapter", () => ({
@@ -36,15 +44,26 @@ vi.mock("../db/queries/history-search", () => ({
 vi.mock("@tanstack/react-query", async () => {
   const chapter = await import("../db/queries/chapter");
   return {
-    useMutation: (options: { mutationFn: unknown }) => ({
-      isPending: false,
-      mutate:
-        options.mutationFn === chapter.clearNovelHistory
-          ? mocks.removeMutate
-          : options.mutationFn === chapter.clearAllHistory
-            ? mocks.clearMutate
-            : vi.fn(),
-    }),
+    useMutation: (options: {
+      mutationFn: unknown;
+      onSuccess?: (...args: never[]) => void;
+      onSettled?: () => void;
+    }) => {
+      if (options.mutationFn === chapter.clearNovelHistory) {
+        mocks.removeMutationOptions = options as typeof mocks.removeMutationOptions;
+      } else if (options.mutationFn === chapter.clearAllHistory) {
+        mocks.clearMutationOptions = options as typeof mocks.clearMutationOptions;
+      }
+      return {
+        isPending: false,
+        mutate:
+          options.mutationFn === chapter.clearNovelHistory
+            ? mocks.removeMutate
+            : options.mutationFn === chapter.clearAllHistory
+              ? mocks.clearMutate
+              : vi.fn(),
+      };
+    },
     useInfiniteQuery: (options: (typeof mocks.queryOptions)[number]) => {
       mocks.queryOptions.push(options);
       return {
@@ -56,7 +75,7 @@ vi.mock("@tanstack/react-query", async () => {
         isLoading: false,
       };
     },
-    useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+    useQueryClient: () => ({ invalidateQueries: mocks.invalidateQueries }),
   };
 });
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => mocks.navigate }));
@@ -90,6 +109,10 @@ beforeEach(() => {
   mocks.hasNextPage = false;
   mocks.isFetchingNextPage = false;
   mocks.queryOptions = [];
+  mocks.removeMutationOptions = undefined;
+  mocks.clearMutationOptions = undefined;
+  useReaderStore.getState().resetReaderSettings();
+  useReaderStore.getState().resetReadingProgress();
 });
 
 afterEach(async () => {
@@ -214,4 +237,67 @@ it("does not request another page while one is loading or after the last one", a
   const { sentinel } = await mountPage();
   expect(sentinel!.props.enabled).toBe(false);
   expect(collectElements(tree).some((element) => element.props.children === "common.loadMore")).toBe(false);
+});
+
+it("clears per-novel reader resume state without dropping reader settings when removing or clearing history", async () => {
+  const anchor = {
+    progress: 40,
+    savedAt: 10,
+    segmentCount: 10,
+    segmentIndex: 3,
+    offset: 0.5,
+  };
+  useReaderStore.setState({
+    lastReadChapterByNovel: { 4: 52, 5: 9 },
+    novelPageIndexByNovel: { 4: 2, 5: 4 },
+    chapterScrollAnchors: {
+      52: { ...anchor, novelId: 4 },
+      9: { ...anchor, novelId: 5 },
+    },
+    readerSettingsByNovel: {
+      4: { enabled: true, appearance: { textSize: 22 } },
+      5: { enabled: true, appearance: { textSize: 24 } },
+    },
+  });
+
+  await mountPage();
+  await harness!.run(() => {
+    mocks.removeMutationOptions?.onSuccess?.(undefined, 4);
+  });
+
+  let readerState = useReaderStore.getState();
+  expect(readerState.lastReadChapterByNovel).toEqual({ 5: 9 });
+  expect(readerState.novelPageIndexByNovel).toEqual({ 5: 4 });
+  expect(Object.keys(readerState.chapterScrollAnchors)).toEqual(["9"]);
+  expect(readerState.readerSettingsByNovel[4]).toEqual({
+    enabled: true,
+    appearance: { textSize: 22 },
+  });
+  expect(mocks.invalidateQueries).toHaveBeenCalledWith({
+    queryKey: ["chapter", "history"],
+  });
+  expect(mocks.invalidateQueries).toHaveBeenCalledWith({
+    queryKey: ["novel"],
+  });
+
+  mocks.invalidateQueries.mockClear();
+  await harness!.run(() => {
+    mocks.clearMutationOptions?.onSuccess?.();
+    mocks.clearMutationOptions?.onSettled?.();
+  });
+
+  readerState = useReaderStore.getState();
+  expect(readerState.lastReadChapterByNovel).toEqual({});
+  expect(readerState.novelPageIndexByNovel).toEqual({});
+  expect(readerState.chapterScrollAnchors).toEqual({});
+  expect(readerState.readerSettingsByNovel[5]).toEqual({
+    enabled: true,
+    appearance: { textSize: 24 },
+  });
+  expect(mocks.invalidateQueries).toHaveBeenCalledWith({
+    queryKey: ["chapter", "history"],
+  });
+  expect(mocks.invalidateQueries).toHaveBeenCalledWith({
+    queryKey: ["novel"],
+  });
 });

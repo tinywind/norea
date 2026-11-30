@@ -179,6 +179,74 @@ describe("useReaderStore", () => {
     expect(useReaderStore.getState().general.autoScrollInterval).toBe(80);
   });
 
+  it("clamps persisted autoScroll settings on rehydration", async () => {
+    localStorageHarness.values.set(
+      "reader-settings",
+      JSON.stringify({
+        state: {
+          general: {
+            autoScrollInterval: 9999,
+            autoScrollOffset: 0,
+          },
+        },
+        version: 0,
+      }),
+    );
+
+    await useReaderStore.persist.rehydrate();
+
+    expect(useReaderStore.getState().general.autoScrollInterval).toBe(500);
+    expect(useReaderStore.getState().general.autoScrollOffset).toBe(0.25);
+
+    localStorageHarness.values.set(
+      "reader-settings",
+      JSON.stringify({
+        state: {
+          general: {
+            autoScrollInterval: 2.4,
+            autoScrollOffset: 42,
+          },
+        },
+        version: 0,
+      }),
+    );
+
+    await useReaderStore.persist.rehydrate();
+
+    expect(useReaderStore.getState().general.autoScrollInterval).toBe(16);
+    expect(useReaderStore.getState().general.autoScrollOffset).toBe(12);
+  });
+
+  it("keeps twoPageReader false whenever effective pageReader is false", () => {
+    const pagedSpreadGlobal = {
+      ...READER_GENERAL_DEFAULTS,
+      pageReader: true,
+      twoPageReader: true,
+    };
+
+    expect(
+      getEffectiveReaderGeneralSettings(pagedSpreadGlobal, {
+        enabled: true,
+        general: { pageReader: false },
+      }),
+    ).toMatchObject({ pageReader: false, twoPageReader: false });
+
+    expect(
+      getEffectiveReaderGeneralSettings(READER_GENERAL_DEFAULTS, {
+        enabled: true,
+        general: { twoPageReader: true },
+      }),
+    ).toMatchObject({ pageReader: false, twoPageReader: false });
+
+    expect(
+      getEffectiveReaderGeneralSettings(
+        pagedSpreadGlobal,
+        { enabled: true, general: { pageReader: false } },
+        { enabled: true, general: { pageReader: true } },
+      ),
+    ).toMatchObject({ pageReader: true, twoPageReader: false });
+  });
+
   it("applyTapZonePreset writes the preset map and keeps the center action as menu", () => {
     const preset = READER_TAP_PRESETS.find(
       (candidate) => candidate.id === "vertical-scroll",
@@ -452,6 +520,64 @@ describe("useReaderStore", () => {
     expect(next.readerSettingsBySource["source-a"]?.enabled).toBe(true);
   });
 
+  it("clears conflicting source override keys when copying a novel's settings to all novels", () => {
+    const state = useReaderStore.getState();
+    state.setSourceAppearance("source-a", { textSize: 20, lineHeight: 2 });
+    state.setSourceGeneral("source-a", {
+      pageReader: true,
+      twoPageReader: true,
+      keepScreenOn: true,
+    });
+    const sourceAppearance = getEffectiveReaderAppearanceSettings(
+      READER_APPEARANCE_DEFAULTS,
+      useReaderStore.getState().readerSettingsBySource["source-a"],
+    );
+    const sourceGeneral = getEffectiveReaderGeneralSettings(
+      READER_GENERAL_DEFAULTS,
+      useReaderStore.getState().readerSettingsBySource["source-a"],
+    );
+    state.startNovelReaderSettings(7);
+    state.setNovelAppearance(7, { textSize: 30 }, sourceAppearance);
+    state.setNovelGeneral(7, { pageReader: false }, sourceGeneral);
+
+    state.copyReaderSettingsToGlobal({
+      kind: "novel",
+      novelId: 7,
+      sourceId: "source-a",
+    });
+
+    const next = useReaderStore.getState();
+    expect(next.appearance.textSize).toBe(30);
+    expect(next.appearance.lineHeight).toBe(2);
+    expect(next.general.pageReader).toBe(false);
+    expect(next.general.twoPageReader).toBe(false);
+    expect(next.general.keepScreenOn).toBe(true);
+    expect(next.readerSettingsByNovel[7]?.enabled).toBe(false);
+    expect(next.readerSettingsBySource["source-a"]).toEqual({
+      enabled: true,
+      appearance: { lineHeight: 2 },
+      general: { keepScreenOn: true },
+    });
+    expect(
+      getEffectiveReaderAppearanceSettings(
+        next.appearance,
+        next.readerSettingsBySource["source-a"],
+        next.readerSettingsByNovel[7],
+      ),
+    ).toMatchObject({ textSize: 30, lineHeight: 2 });
+    expect(
+      getEffectiveReaderGeneralSettings(
+        next.general,
+        next.readerSettingsBySource["source-a"],
+        next.readerSettingsByNovel[7],
+      ),
+    ).toMatchObject({
+      pageReader: false,
+      twoPageReader: false,
+      keepScreenOn: true,
+    });
+  });
+
   it("copies a source's settings to all novels and turns the source override off", () => {
     const state = useReaderStore.getState();
     state.setSourceAppearance("source-a", { textSize: 20 });
@@ -498,6 +624,49 @@ describe("useReaderStore", () => {
     expect(state.novelPageIndexByNovel).toEqual({ 2: 8 });
     expect(state.readerSettingsByNovel).toEqual({ 2: retainedSettings });
     expect(state.readerSettingsBySource).toEqual({ demo: retainedSettings });
+  });
+
+  it("clears per-novel or all reading history without deleting scoped reader settings", () => {
+    const anchor = {
+      progress: 40,
+      savedAt: 5,
+      segmentCount: 10,
+      segmentIndex: 4,
+      offset: 0.5,
+    };
+    const novelOneSettings = { enabled: true, appearance: { textSize: 22 } };
+    const novelTwoSettings = { enabled: true, appearance: { textSize: 18 } };
+    useReaderStore.setState({
+      lastReadChapterByNovel: { 1: 11, 2: 22 },
+      novelPageIndexByNovel: { 1: 4, 2: 8 },
+      chapterScrollAnchors: {
+        11: { ...anchor, novelId: 1 },
+        22: { ...anchor, novelId: 2 },
+      },
+      readerSettingsByNovel: { 1: novelOneSettings, 2: novelTwoSettings },
+      readerSettingsBySource: { demo: novelTwoSettings },
+    });
+
+    useReaderStore.getState().clearNovelReadingHistory(1);
+    let state = useReaderStore.getState();
+    expect(state.lastReadChapterByNovel).toEqual({ 2: 22 });
+    expect(state.novelPageIndexByNovel).toEqual({ 2: 8 });
+    expect(Object.keys(state.chapterScrollAnchors)).toEqual(["22"]);
+    expect(state.readerSettingsByNovel).toEqual({
+      1: novelOneSettings,
+      2: novelTwoSettings,
+    });
+
+    useReaderStore.getState().clearAllReadingHistory();
+    state = useReaderStore.getState();
+    expect(state.lastReadChapterByNovel).toEqual({});
+    expect(state.novelPageIndexByNovel).toEqual({});
+    expect(state.chapterScrollAnchors).toEqual({});
+    expect(state.readerSettingsByNovel).toEqual({
+      1: novelOneSettings,
+      2: novelTwoSettings,
+    });
+    expect(state.readerSettingsBySource).toEqual({ demo: novelTwoSettings });
   });
 
   it("moves A reader state to B and remaps the last-read chapter", () => {

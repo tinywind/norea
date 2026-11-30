@@ -33,6 +33,7 @@ import {
 } from "../db/queries/history-search";
 import { useTranslation, type TranslationKey } from "../i18n";
 import { describeError } from "../lib/errors";
+import { useReaderStore } from "../store/reader";
 import "../styles/history.css";
 
 type DateBucket = "today" | "thisWeek" | "older";
@@ -120,16 +121,28 @@ export function HistoryPage() {
     initialPageParam: null as HistoryCursor | null,
     getNextPageParam: (lastPage) => lastPage.nextCursor,
   });
+  const clearNovelReadingHistory = useReaderStore(
+    (state) => state.clearNovelReadingHistory,
+  );
+  const clearAllReadingHistory = useReaderStore(
+    (state) => state.clearAllReadingHistory,
+  );
   const invalidateHistory = () => {
     void queryClient.invalidateQueries({ queryKey: ["chapter", "history"] });
     void queryClient.invalidateQueries({ queryKey: ["novel"] });
   };
   const removeHistory = useMutation({
     mutationFn: clearNovelHistory,
-    onSuccess: invalidateHistory,
+    onSuccess: (_data, novelId) => {
+      clearNovelReadingHistory(novelId);
+      invalidateHistory();
+    },
   });
   const clearHistory = useMutation({
     mutationFn: clearAllHistory,
+    onSuccess: () => {
+      clearAllReadingHistory();
+    },
     onSettled: invalidateHistory,
   });
 

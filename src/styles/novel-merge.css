@@ -565,7 +565,7 @@
   width: 1px;
 }
 
-@media (max-width: 39.99rem) {
+@media (max-width: 767px) {
   .norea-compose {
     overflow-y: auto;
   }
@@ -638,7 +638,7 @@
   }
 }
 
-@media (max-width: 35.99rem) {
+@media (max-width: 575px) {
   .norea-compose-intro,
   .norea-compose-link-bar,
   .norea-compose-footer {

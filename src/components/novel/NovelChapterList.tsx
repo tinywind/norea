@@ -15,6 +15,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { Skeleton, VisuallyHidden } from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
 import {
   type CSSProperties,
   useEffect,
@@ -68,6 +69,19 @@ import {
 
 /** Row height in px at 100% UI scale; `.norea-novel-chapter` sets the same height in rem. */
 export const CHAPTER_ROW_HEIGHT = 52;
+/** Coarse-pointer touch target floor in px, matching `--norea-control-md` in `src/theme/tokens.css`. */
+export const COARSE_CHAPTER_ROW_MIN_HEIGHT = 44;
+
+export function getChapterRowHeight(
+  fontScalePercent: number,
+  coarsePointer: boolean,
+): number {
+  const scaled =
+    CHAPTER_ROW_HEIGHT * (normalizeFontScalePercent(fontScalePercent) / 100);
+  return coarsePointer
+    ? Math.max(scaled, COARSE_CHAPTER_ROW_MIN_HEIGHT)
+    : scaled;
+}
 
 const CHAPTER_LIST_OVERSCAN = 8;
 
@@ -523,8 +537,10 @@ export function VirtualChapterList({
   const fontScalePercent = useAppearanceStore(
     (state) => state.fontScalePercent,
   );
-  const chapterRowHeight =
-    CHAPTER_ROW_HEIGHT * (normalizeFontScalePercent(fontScalePercent) / 100);
+  const coarsePointer = useMediaQuery("(any-pointer: coarse)", false, {
+    getInitialValueInEffect: false,
+  });
+  const chapterRowHeight = getChapterRowHeight(fontScalePercent, coarsePointer);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(
     chapterRowHeight * CHAPTER_LIST_FALLBACK_ROWS,

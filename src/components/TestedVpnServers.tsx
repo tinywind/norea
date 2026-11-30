@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { Group, Stack, Text } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listVpnDownloadProfileIssues, VPN_DOWNLOAD_PROFILE_ISSUES_QUERY_KEY } from "../db/queries/vpn-download-profile-issues";
@@ -42,7 +41,6 @@ export function isWorkingTestedServer(server: AutomaticVpnProfile): boolean {
 export function TestedVpnServers({ disabled = false }: { disabled?: boolean }) {
   const { locale, t } = useTranslation();
   const client = useQueryClient();
-  const [actionError, setActionError] = useState<string | null>(null);
   const servers = useQuery({
     queryKey: AUTOMATIC_PLUGIN_VPN_PROFILES_QUERY_KEY,
     queryFn: listAutomaticPluginVpnProfiles,
@@ -74,11 +72,9 @@ export function TestedVpnServers({ disabled = false }: { disabled?: boolean }) {
       await notifyVpnDownloadProfilesChanged();
       return approved;
     },
-    onMutate: () => setActionError(null),
     onSuccess: (approved) => {
       showSettingsToast("ok", t("settings.data.pluginVpn.tested.approved", { count: approved.length }));
     },
-    onError: (error) => setActionError(describeError(error)),
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: AUTOMATIC_PLUGIN_VPN_PROFILES_QUERY_KEY }),
@@ -92,8 +88,6 @@ export function TestedVpnServers({ disabled = false }: { disabled?: boolean }) {
       await reallowVpnDownloadBatchProfile(issue.batchId, issue.ip, issue.revision);
       await notifyVpnDownloadProfilesChanged();
     },
-    onMutate: () => setActionError(null),
-    onError: (error) => setActionError(describeError(error)),
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: VPN_DOWNLOAD_PROFILE_ISSUES_QUERY_KEY }),
@@ -117,8 +111,6 @@ export function TestedVpnServers({ disabled = false }: { disabled?: boolean }) {
         );
       }
     },
-    onMutate: () => setActionError(null),
-    onError: (error) => setActionError(describeError(error)),
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: VPN_DOWNLOAD_PROFILE_ISSUES_QUERY_KEY }),
@@ -147,6 +139,13 @@ export function TestedVpnServers({ disabled = false }: { disabled?: boolean }) {
 
   const actionDisabled = disabled || approve.isPending || reallow.isPending || reallowAll.isPending;
   const reallowLocked = actionDisabled || issues.isPending || issues.isError;
+  const actionError = approve.isError
+    ? approve.error
+    : reallow.isError
+      ? reallow.error
+      : reallowAll.isError
+        ? reallowAll.error
+        : null;
 
   return (
     <Stack gap="sm">
@@ -164,7 +163,11 @@ export function TestedVpnServers({ disabled = false }: { disabled?: boolean }) {
               size="lg"
               disabled={reallowLocked}
               loading={reallowAll.isPending}
-              onClick={() => reallowAll.mutate(excludedIssues)}
+              onClick={() => {
+                approve.reset();
+                reallow.reset();
+                reallowAll.mutate(excludedIssues);
+              }}
             >
               <RestartIcon />
             </IconButton>
@@ -174,7 +177,11 @@ export function TestedVpnServers({ disabled = false }: { disabled?: boolean }) {
             size="lg"
             disabled={actionDisabled || working.length === 0}
             loading={approve.isPending}
-            onClick={() => approve.mutate()}
+            onClick={() => {
+              reallow.reset();
+              reallowAll.reset();
+              approve.mutate();
+            }}
           >
             <PreferIcon />
           </IconButton>
@@ -193,7 +200,9 @@ export function TestedVpnServers({ disabled = false }: { disabled?: boolean }) {
           {describeError(issues.error)}
         </StatusAlert>
       ) : null}
-      {actionError ? <StatusAlert color="danger" role="alert">{actionError}</StatusAlert> : null}
+      {actionError !== null ? (
+        <StatusAlert color="danger" role="alert">{describeError(actionError)}</StatusAlert>
+      ) : null}
       {servers.data.length === 0 ? (
         <Text c="dimmed" size="sm">{t("settings.data.pluginVpn.tested.empty")}</Text>
       ) : (
@@ -237,7 +246,11 @@ export function TestedVpnServers({ disabled = false }: { disabled?: boolean }) {
                         reallow.variables?.batchId === issue.batchId &&
                         reallow.variables?.ip === issue.ip
                       }
-                      onClick={() => reallow.mutate(issue)}
+                      onClick={() => {
+                        approve.reset();
+                        reallowAll.reset();
+                        reallow.mutate(issue);
+                      }}
                     >
                       <RestartIcon />
                     </IconButton>

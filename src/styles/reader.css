@@ -158,7 +158,7 @@
   margin-inline: auto;
 }
 
-@media (max-width: 420px) {
+@media (max-width: 575px) {
   .norea-reader-seek-slot {
     gap: var(--norea-space-1);
     padding-inline: var(--norea-space-1);
@@ -738,10 +738,12 @@
 
 .norea-pdf-reader-zoom {
   align-items: center;
-  background: var(--norea-color-surface-raised);
+  background: var(--norea-reader-chrome-raised, var(--norea-color-surface-raised));
+  border: 1px solid var(--norea-reader-rule, var(--norea-color-rule));
   border-radius: var(--norea-radius-full);
   bottom: var(--norea-space-3);
   box-shadow: var(--norea-shadow-floating);
+  color: var(--norea-reader-ink, var(--norea-color-ink));
   display: flex;
   flex-wrap: wrap;
   gap: var(--norea-space-1);
@@ -758,7 +760,7 @@
 }
 
 .norea-pdf-reader-zoom-value {
-  color: var(--norea-color-ink-muted);
+  color: var(--norea-reader-ink-muted, var(--norea-color-ink-muted));
   font-size: var(--norea-text-sm);
   font-variant-numeric: tabular-nums;
   padding-inline: var(--norea-space-1);
@@ -768,7 +770,7 @@
   background: none;
   border: 0;
   border-radius: var(--norea-radius-full);
-  color: var(--norea-color-ink);
+  color: var(--norea-reader-ink, var(--norea-color-ink));
   cursor: pointer;
   font: inherit;
   font-size: var(--norea-text-sm);
@@ -780,7 +782,7 @@
 }
 
 .norea-pdf-reader-zoom-level:disabled {
-  color: var(--norea-color-ink-muted);
+  color: var(--norea-reader-ink-muted, var(--norea-color-ink-muted));
   cursor: default;
 }
 

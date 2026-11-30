@@ -564,8 +564,11 @@ export function RootLayout() {
     <AppShell
       navbar={{
         width: showLabelsInNav
-          ? { sm: "calc(3.75rem + var(--norea-safe-area-left))", "1200px": "11.5rem" }
-          : "3.5rem",
+          ? {
+              sm: "calc(3.75rem + var(--norea-safe-area-left))",
+              "1200px": "calc(11.5rem + var(--norea-safe-area-left))",
+            }
+          : "calc(3.5rem + var(--norea-safe-area-left))",
         breakpoint: "sm",
         collapsed: { mobile: true, desktop: readerActive || setupActive },
       }}

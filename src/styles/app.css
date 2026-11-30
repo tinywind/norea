@@ -349,8 +349,9 @@ a {
   padding-block-end: calc(
     var(--app-shell-footer-offset, 0rem) + var(--norea-app-bottom-inset)
   );
-  padding-inline-start: calc(
-    var(--app-shell-navbar-offset, 0rem) + var(--norea-safe-area-left)
+  padding-inline-start: max(
+    var(--app-shell-navbar-offset, 0rem),
+    var(--norea-safe-area-left)
   );
   padding-inline-end: calc(
     var(--app-shell-aside-offset, 0rem) + var(--norea-safe-area-right)
@@ -1013,57 +1014,6 @@ html[data-norea-keyboard="open"] .norea-mobile-nav {
   flex: 0 0 auto;
 }
 
-.norea-list-row {
-  transition:
-    background-color var(--norea-duration-fast) var(--norea-ease-standard),
-    border-color var(--norea-duration-fast) var(--norea-ease-standard),
-    transform var(--norea-duration-fast) var(--norea-ease-standard);
-}
-
-.norea-list-row--interactive {
-  cursor: pointer;
-}
-
-@media (hover: hover) {
-  .norea-list-row--interactive:hover {
-    background: var(--norea-color-surface-raised);
-    border-color: var(--norea-color-accent);
-  }
-}
-
-.norea-list-row-leading {
-  flex: 0 0 auto;
-}
-
-.norea-list-row-main {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.norea-list-row-heading {
-  color: var(--norea-color-ink);
-  font-weight: var(--norea-weight-bold);
-  line-height: 1.25;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.norea-list-row-subtitle {
-  color: var(--norea-color-ink-muted);
-  line-height: 1.35;
-  margin-top: var(--norea-space-1);
-  overflow-wrap: anywhere;
-}
-
-.norea-list-row-meta {
-  color: var(--norea-color-ink-muted);
-  font-size: var(--norea-text-sm);
-}
-
-.norea-list-row-actions {
-  flex: 0 0 auto;
-}
-
 .norea-console-kicker,
 .norea-console-panel-title,
 .norea-console-section-count,
@@ -1326,14 +1276,6 @@ button.norea-console-chip:disabled {
   /* Pages that draw their own bar inside the frame (library, settings) set the block padding to 0 and keep it. */
   .norea-page-frame:not(.norea-library-page):not(.norea-settings-page) {
     padding-top: var(--norea-space-4);
-  }
-
-  .norea-list-row > .mantine-Group-root {
-    align-items: flex-start;
-  }
-
-  .norea-list-row-actions {
-    width: 100%;
   }
 }
 

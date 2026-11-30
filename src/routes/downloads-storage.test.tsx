@@ -16,7 +16,7 @@ vi.mock("../db/queries/download-cache", () => ({
 vi.mock("../lib/use-novel-cover-source", () => ({ useNovelCoverSource: () => null }));
 vi.mock("../lib/plugins/manager", () => ({ pluginManager: { getPlugin: () => undefined } }));
 
-import { DownloadsStorageView, downloadedChapterToRead } from "./downloads-storage";
+import { DownloadCacheNovelCard, DownloadsStorageView, downloadedChapterToRead } from "./downloads-storage";
 
 function novel(patch: Partial<DownloadCacheNovel> = {}): DownloadCacheNovel {
   return {
@@ -67,6 +67,47 @@ describe("Downloads storage", () => {
     expect($('.norea-app-bar-actions button[aria-label="Review downloads"]')).toHaveLength(1);
     expect($('.norea-app-bar-actions button[aria-label="More"]')).toHaveLength(1);
     expect($("h1.norea-app-bar-title").text()).toBe("Downloads");
+  });
+
+  it("renders a single semantic toggle button with a decorative check indicator in selection mode", () => {
+    const renderCard = (selected: boolean) => {
+      const client = new QueryClient();
+      return load(renderToStaticMarkup(
+        <QueryClientProvider client={client}>
+          <MantineProvider>
+            <DownloadCacheNovelCard
+              allDeleting={false}
+              novel={novel()}
+              onOpenNovel={vi.fn()}
+              onReadChapter={vi.fn()}
+              onToggleSelected={vi.fn()}
+              selected={selected}
+              selectionMode
+            />
+          </MantineProvider>
+        </QueryClientProvider>,
+      ));
+    };
+
+    const $unselected = renderCard(false);
+    const unselectedRow = $unselected("button.norea-downloads-novel-row[data-selecting='true']");
+    expect(unselectedRow).toHaveLength(1);
+    expect(unselectedRow.attr("type")).toBe("button");
+    expect(unselectedRow.attr("aria-pressed")).toBe("false");
+    expect(unselectedRow.attr("aria-label")).toBe("Select Novel");
+    expect(unselectedRow.find("button, input")).toHaveLength(0);
+    const unselectedCheck = unselectedRow.find(".norea-downloads-select");
+    expect(unselectedCheck.attr("aria-hidden")).toBe("true");
+    expect(unselectedCheck.attr("data-checked")).toBeUndefined();
+    expect(unselectedCheck.find("svg")).toHaveLength(0);
+
+    const $selected = renderCard(true);
+    const selectedRow = $selected("button.norea-downloads-novel-row[data-selecting='true']");
+    expect(selectedRow.attr("aria-pressed")).toBe("true");
+    const selectedCheck = selectedRow.find(".norea-downloads-select");
+    expect(selectedCheck.attr("aria-hidden")).toBe("true");
+    expect(selectedCheck.attr("data-checked")).toBe("true");
+    expect(selectedCheck.find("svg")).toHaveLength(1);
   });
 });
 

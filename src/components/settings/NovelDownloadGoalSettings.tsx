@@ -1,4 +1,4 @@
-import { Button, Stack, Text } from "@mantine/core";
+import { Button, Group, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listLibraryNovels } from "../../db/queries/novel";
@@ -9,7 +9,6 @@ import { describeError } from "../../lib/errors";
 import { showErrorToast } from "../../lib/runtime/error-toast";
 import { DOWNLOAD_GOALS_QUERY_KEY } from "../DownloadGoalWorkLine";
 import { SettingsFieldRow, SettingsSection } from "../SettingsPrimitives";
-import { ListRow } from "../ui/ListRow";
 
 /** Keeps explicit work pauses visible without offering a second automatic download policy. */
 export function NovelDownloadGoalSettings({ isBusy }: { isBusy: boolean }) {
@@ -41,11 +40,32 @@ export function NovelDownloadGoalSettings({ isBusy }: { isBusy: boolean }) {
               <Button disabled={disabled} onClick={() => resume.mutate(paused.map(novel => novel.id))} variant="default">
                 {t("settings.downloads.pausedWorks.resumeAll", { count: paused.length })}
               </Button>
-              {paused.map(novel => <ListRow key={novel.id} title={novel.name}
-                subtitle={t("settings.downloads.pausedWorks.paused")}
-                trailing={<Button disabled={disabled} onClick={() => resume.mutate([novel.id])} size="compact-sm" variant="subtle">
-                  {t("downloadGoals.paused.resume")}
-                </Button>} />)}
+              {paused.map((novel) => (
+                <Group
+                  align="center"
+                  aria-label={novel.name}
+                  gap="sm"
+                  justify="space-between"
+                  key={novel.id}
+                  mih="3.5rem"
+                  px="md"
+                  py="xs"
+                  role="group"
+                  wrap="nowrap"
+                >
+                  <span className="norea-list-item-text">
+                    <span className="norea-list-item-title">{novel.name}</span>
+                    <span className="norea-list-item-subtitle">
+                      {t("settings.downloads.pausedWorks.paused")}
+                    </span>
+                  </span>
+                  <span className="norea-list-item-trailing">
+                    <Button disabled={disabled} onClick={() => resume.mutate([novel.id])} size="compact-sm" variant="subtle">
+                      {t("downloadGoals.paused.resume")}
+                    </Button>
+                  </span>
+                </Group>
+              ))}
             </>
           )}
         </Stack>

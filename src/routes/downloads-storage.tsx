@@ -9,7 +9,6 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   Badge,
   Box,
-  Checkbox,
   Collapse,
   Group,
   Loader,
@@ -23,6 +22,7 @@ import { ConsoleCover } from "../components/ConsolePrimitives";
 import { IconButton } from "../components/IconButton";
 import { ListRow } from "../components/ui/ListRow";
 import {
+  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
@@ -336,7 +336,7 @@ function DownloadCacheChapters({
   );
 }
 
-function DownloadCacheNovelCard({
+export function DownloadCacheNovelCard({
   allDeleting,
   novel,
   onOpenNovel,
@@ -435,96 +435,115 @@ function DownloadCacheNovelCard({
     },
   ];
 
-  return (
-    <article
-      className="norea-downloads-novel"
-      data-selected={selected ? "true" : undefined}
-    >
-      <div
-        className="norea-downloads-novel-row"
-        data-selecting={selectionMode ? "true" : undefined}
-        onClick={selectionMode ? onToggleSelected : undefined}
-      >
+  const rowContent = (
+    <>
+      <ConsoleCover
+        alt={novel.novelName}
+        height={84}
+        src={coverSource}
+        width={56}
+      />
+      <span className="norea-downloads-novel-main">
         {selectionMode ? (
-          <Checkbox
-            aria-label={t("downloads.selectNovel", { name: novel.novelName })}
-            checked={selected}
-            className="norea-downloads-select"
-            radius="xl"
-            size="md"
-            onChange={onToggleSelected}
-            onClick={(event) => event.stopPropagation()}
-          />
-        ) : null}
-        <ConsoleCover
-          alt={novel.novelName}
-          height={84}
-          src={coverSource}
-          width={56}
-        />
-        <Box className="norea-downloads-novel-main">
+          <Text
+            className="norea-downloads-novel-title"
+            component="span"
+            title={novel.novelName}
+          >
+            {novel.novelName}
+          </Text>
+        ) : (
           <Text
             className="norea-downloads-novel-title"
             component="h2"
             title={novel.novelName}
           >
-            {selectionMode ? novel.novelName : (
-              <button
-                aria-label={`${t("downloads.openNovel")}: ${novel.novelName}`}
-                className="norea-downloads-novel-open norea-state-layer"
-                disabled={novelDeleting}
-                onClick={onOpenNovel}
-                title={t("downloads.openNovel")}
-                type="button"
+            <button
+              aria-label={`${t("downloads.openNovel")}: ${novel.novelName}`}
+              className="norea-downloads-novel-open norea-state-layer"
+              disabled={novelDeleting}
+              onClick={onOpenNovel}
+              title={t("downloads.openNovel")}
+              type="button"
+            >
+              {novel.novelName}
+            </button>
+          </Text>
+        )}
+        <Text className="norea-downloads-novel-count" component="span" title={countText}>
+          {countText}
+        </Text>
+        <Text
+          className="norea-downloads-novel-status"
+          component="span"
+          title={detailText}
+        >
+          <span className="norea-downloads-inline-read-count">{readCount} / </span>
+          {sourceAndTime}
+        </Text>
+        {/* Being in the library is the norm, so only the exceptions get a badge. */}
+        {!novel.inLibrary || novel.mediaRepairNeededChapters > 0 ? (
+          <span className="norea-downloads-novel-badge-line">
+            {novel.inLibrary ? null : (
+              <Badge
+                className="norea-downloads-library-badge"
+                component="span"
+                title={t("downloads.outsideLibrary")}
+                variant="default"
               >
-                {novel.novelName}
-              </button>
+                {t("downloads.outsideLibrary")}
+              </Badge>
             )}
-          </Text>
-          <Text className="norea-downloads-novel-count" component="div" title={countText}>
-            {countText}
-          </Text>
-          <Text
-            className="norea-downloads-novel-status"
-            component="div"
-            title={detailText}
+            {novel.mediaRepairNeededChapters > 0 ? (
+              <Badge
+                className="norea-downloads-library-badge"
+                color="warn"
+                component="span"
+                title={t("downloads.mediaFallbackCount", { count: novel.mediaRepairNeededChapters })}
+                variant="light"
+              >
+                {t("downloads.mediaFallbackCount", { count: novel.mediaRepairNeededChapters })}
+              </Badge>
+            ) : null}
+          </span>
+        ) : null}
+        {readError ? <Text c="danger" component="span" size="sm">{readError}</Text> : null}
+      </span>
+      <span className="norea-downloads-count-column">
+        <VisuallyHidden>{chapterCount}</VisuallyHidden>
+        <span aria-hidden="true" title={chapterCount}>{cached} / {total}</span>
+        <small>{readCount}</small>
+      </span>
+      <span className="norea-downloads-size-column">{size}</span>
+    </>
+  );
+
+  return (
+    <article
+      className="norea-downloads-novel"
+      data-selected={selected ? "true" : undefined}
+    >
+      {selectionMode ? (
+        <button
+          aria-label={t("downloads.selectNovel", { name: novel.novelName })}
+          aria-pressed={selected}
+          className="norea-downloads-novel-row norea-state-layer"
+          data-selecting="true"
+          onClick={onToggleSelected}
+          type="button"
+        >
+          <span
+            aria-hidden="true"
+            className="norea-downloads-select"
+            data-checked={selected ? "true" : undefined}
           >
-            <span className="norea-downloads-inline-read-count">{readCount} / </span>
-            {sourceAndTime}
-          </Text>
-          {/* Being in the library is the norm, so only the exceptions get a badge. */}
-          {!novel.inLibrary || novel.mediaRepairNeededChapters > 0 ? (
-            <div className="norea-downloads-novel-badge-line">
-              {novel.inLibrary ? null : (
-                <Badge
-                  className="norea-downloads-library-badge"
-                  title={t("downloads.outsideLibrary")}
-                  variant="default"
-                >
-                  {t("downloads.outsideLibrary")}
-                </Badge>
-              )}
-              {novel.mediaRepairNeededChapters > 0 ? (
-                <Badge
-                  className="norea-downloads-library-badge"
-                  color="warn"
-                  title={t("downloads.mediaFallbackCount", { count: novel.mediaRepairNeededChapters })}
-                  variant="light"
-                >
-                  {t("downloads.mediaFallbackCount", { count: novel.mediaRepairNeededChapters })}
-                </Badge>
-              ) : null}
-            </div>
-          ) : null}
-          {readError ? <Text c="danger" size="sm">{readError}</Text> : null}
-        </Box>
-        <div className="norea-downloads-count-column">
-          <VisuallyHidden>{chapterCount}</VisuallyHidden>
-          <span aria-hidden="true" title={chapterCount}>{cached} / {total}</span>
-          <small>{readCount}</small>
-        </div>
-        <span className="norea-downloads-size-column">{size}</span>
-        {selectionMode ? null : (
+            {selected ? <CheckIcon size="1rem" /> : null}
+          </span>
+          {rowContent}
+        </button>
+      ) : (
+        <div className="norea-downloads-novel-row">
+          {rowContent}
           <Group
             className="norea-downloads-row-actions"
             gap={6}
@@ -555,8 +574,8 @@ function DownloadCacheNovelCard({
               <OverflowMenu items={menuItems} label={t("vpnDownload.workOptions", { title: novel.novelName })} />
             )}
           </Group>
-        )}
-      </div>
+        </div>
+      )}
       <Collapse expanded={expanded && !selectionMode} keepMounted={false}>
         <DownloadCacheChapters
           novel={novel}

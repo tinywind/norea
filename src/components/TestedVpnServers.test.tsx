@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   issuesError: null as Error | null,
   issuesPending: false,
   mutations: [] as MutationOptions[],
+  mutationErrors: [null, null, null] as (Error | null)[],
   approve: vi.fn(),
   reallow: vi.fn(),
   invalidate: vi.fn(),
@@ -28,8 +29,16 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@tanstack/react-query", () => ({
   useMutation: (options: MutationOptions) => {
-    mocks.mutations.push(options);
-    return { isPending: false, mutate: vi.fn(), variables: undefined };
+    const index = mocks.mutations.push(options) - 1;
+    const error = mocks.mutationErrors[index] ?? null;
+    return {
+      error,
+      isError: error !== null,
+      isPending: false,
+      mutate: vi.fn(),
+      reset: vi.fn(),
+      variables: undefined,
+    };
   },
   useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) => {
     if (queryKey[0] === "vpn-download-profile-issues") {
@@ -108,6 +117,7 @@ describe("TestedVpnServers", () => {
     mocks.issuesError = null;
     mocks.issuesPending = false;
     mocks.mutations = [];
+    mocks.mutationErrors = [null, null, null];
   });
 
   it("lists tested servers with their result apart from any O/X verdict", () => {
@@ -226,5 +236,16 @@ describe("TestedVpnServers", () => {
     const $disabled = render(true);
     expect($disabled("button[aria-label='Clear exclusion']").attr("disabled")).toBeDefined();
     expect($disabled("button[aria-label='Clear exclusions for all tested servers (1)']").attr("disabled")).toBeDefined();
+  });
+
+  it("derives inline action errors directly from mutation status", () => {
+    mocks.mutationErrors = [new Error("Approval failed"), null, null];
+    expect(render()("[role='alert']").text()).toContain("Approval failed");
+
+    mocks.mutationErrors = [null, new Error("Single reallow failed"), null];
+    expect(render()("[role='alert']").text()).toContain("Single reallow failed");
+
+    mocks.mutationErrors = [null, null, new Error("Bulk reallow failed")];
+    expect(render()("[role='alert']").text()).toContain("Bulk reallow failed");
   });
 });

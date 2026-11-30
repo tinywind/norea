@@ -131,7 +131,6 @@ function taskErrorOriginKey(task: TaskRecord): TranslationKey | null {
 /** A failure as one plain sentence; the raw error stays one tap away for reports. */
 function TaskErrorLine({ error, kind, task }: { error: string; kind: TaskRecord["kind"]; task?: TaskRecord }) {
   const { t } = useTranslation();
-  const keepInside = (event: { stopPropagation: () => void }) => event.stopPropagation();
   const message = t(taskErrorSummaryKey(error, kind));
   const originKey = task ? taskErrorOriginKey(task) : null;
   return (
@@ -142,14 +141,12 @@ function TaskErrorLine({ error, kind, task }: { error: string; kind: TaskRecord[
         <Popover.Target>
           <button
             className="norea-task-row-error-details"
-            onClick={keepInside}
-            onKeyDown={keepInside}
             type="button"
           >
             {t("common.details")}
           </button>
         </Popover.Target>
-        <Popover.Dropdown onClick={keepInside} onKeyDown={keepInside}>
+        <Popover.Dropdown>
           <Text className="norea-task-row-error-raw" size="sm">{error}</Text>
         </Popover.Dropdown>
       </Popover>
@@ -206,7 +203,7 @@ function RetryCountdown({ retryAt }: { retryAt: number }) {
     ? t("time.secondsShort", { count: seconds })
     : t("time.minutesShort", { count: Math.ceil(seconds / 60) });
   return (
-    <Text className="norea-task-row-detail" lineClamp={1} role="status">
+    <Text className="norea-task-row-detail" component="span" lineClamp={1} role="status">
       {t("tasks.retryingIn", { time })}
     </Text>
   );
@@ -501,75 +498,72 @@ const TaskRow = memo(function TaskRow({
 
   return (
     <div
-      aria-selected={selected}
       className="norea-task-row"
       data-selected={selected ? "true" : undefined}
       data-status={currentTask.status}
-      onClick={onSelect}
-      onKeyDown={(event) => {
-        if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
-          event.preventDefault();
-          onSelect();
-        }
-      }}
-      role="button"
-      tabIndex={0}
     >
       <ConsoleStatusDot
         status={statusTone(currentTask.status)}
         label={t(taskStatusKey(currentTask.status))}
       />
       <div className="norea-task-row-main">
-        <div className="norea-task-row-heading">
-          {workChapterTitle ? (
-            <Text className="norea-task-row-title" lineClamp={1}>
-              {workChapterTitle}
-            </Text>
-          ) : chapterHeading ? (
-            <div
-              className="norea-task-row-title norea-task-row-download-title"
-              title={chapterHeading.title}
-            >
-              <span className="norea-task-row-download-novel">
-                {chapterHeading.novelName}
+        <button
+          aria-pressed={selected}
+          className="norea-task-row-select"
+          onClick={onSelect}
+          type="button"
+        >
+          <span className="norea-task-row-heading">
+            {workChapterTitle ? (
+              <Text className="norea-task-row-title" component="span" lineClamp={1}>
+                {workChapterTitle}
+              </Text>
+            ) : chapterHeading ? (
+              <span
+                className="norea-task-row-title norea-task-row-download-title"
+                title={chapterHeading.title}
+              >
+                <span className="norea-task-row-download-novel">
+                  {chapterHeading.novelName}
+                </span>
+                <span className="norea-task-row-download-chapter">
+                  {chapterHeading.chapterLabel}
+                </span>
               </span>
-              <span className="norea-task-row-download-chapter">
-                {chapterHeading.chapterLabel}
-              </span>
-            </div>
-          ) : (
-            <Text className="norea-task-row-title" lineClamp={1}>
-              {currentTask.title}
+            ) : (
+              <Text className="norea-task-row-title" component="span" lineClamp={1}>
+                {currentTask.title}
+              </Text>
+            )}
+            {label ? <span className="norea-task-progress-text">{label}</span> : null}
+          </span>
+          {currentTask.source?.name && !withinWork ? (
+            <Text className="norea-task-row-meta" component="span" lineClamp={1}>
+              {currentTask.source.name}
             </Text>
-          )}
-          {label ? <span className="norea-task-progress-text">{label}</span> : null}
-        </div>
-        {currentTask.source?.name && !withinWork ? (
-          <Text className="norea-task-row-meta" lineClamp={1}>
-            {currentTask.source.name}
-          </Text>
-        ) : null}
-        {isRetryWaiting(currentTask) ? (
-          <RetryCountdown retryAt={currentTask.retryAt!} />
-        ) : sourcePaused ? (
-          <Text className="norea-task-row-detail" lineClamp={1}>
-            {sourceQueuesPaused
-              ? t("tasks.allSourcesPaused")
-              : t("tasks.sourcePaused")}
-          </Text>
-        ) : currentTask.waitingForNetwork ? (
-          <Text className="norea-task-row-detail" lineClamp={1}>
-            {t("network.waiting")}
-          </Text>
-        ) : blockingSourceTask && !withinWork ? (
-          <Text className="norea-task-row-detail" lineClamp={1}>
-            {t("tasks.downloadWaiting")}
-          </Text>
-        ) : currentTask.detail ? (
-          <Text className="norea-task-row-detail" lineClamp={1}>
-            {currentTask.detail}
-          </Text>
-        ) : null}
+          ) : null}
+          {isRetryWaiting(currentTask) ? (
+            <RetryCountdown retryAt={currentTask.retryAt!} />
+          ) : sourcePaused ? (
+            <Text className="norea-task-row-detail" component="span" lineClamp={1}>
+              {sourceQueuesPaused
+                ? t("tasks.allSourcesPaused")
+                : t("tasks.sourcePaused")}
+            </Text>
+          ) : currentTask.waitingForNetwork ? (
+            <Text className="norea-task-row-detail" component="span" lineClamp={1}>
+              {t("network.waiting")}
+            </Text>
+          ) : blockingSourceTask && !withinWork ? (
+            <Text className="norea-task-row-detail" component="span" lineClamp={1}>
+              {t("tasks.downloadWaiting")}
+            </Text>
+          ) : currentTask.detail ? (
+            <Text className="norea-task-row-detail" component="span" lineClamp={1}>
+              {currentTask.detail}
+            </Text>
+          ) : null}
+        </button>
         {currentTask.error ? (
           <TaskErrorLine error={currentTask.error} kind={currentTask.kind} task={currentTask} />
         ) : null}

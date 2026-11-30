@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Button, Checkbox, Stack } from "@mantine/core";
 import {
   SettingsFieldRow,
@@ -14,6 +15,10 @@ import {
 } from "../../db/queries/maintenance";
 import { listLibraryNovels } from "../../db/queries/novel";
 import { describeError } from "../../lib/errors";
+import {
+  chapterQueryKey,
+  downloadCacheQueryKey,
+} from "../../lib/reader-query-invalidation";
 import { enqueueMainTask } from "../../lib/tasks/main-tasks";
 import type { MainTaskKind } from "../../lib/tasks/scheduler";
 import { markUpdatesIndexDirty } from "../../lib/updates/update-index-events";
@@ -32,6 +37,7 @@ import {
 export function ResetSection({ busyAction, isBusy, onBusyChange }: SettingsBusyProps) {
   const { t } = useTranslation();
   const confirm = useConfirm();
+  const queryClient = useQueryClient();
   const resetAppearance = useAppearanceStore((state) => state.resetAppearance);
   const resetReaderSettings = useReaderStore(
     (state) => state.resetReaderSettings,
@@ -68,11 +74,13 @@ export function ResetSection({ busyAction, isBusy, onBusyChange }: SettingsBusyP
       if (kind === "maintenance.clearUpdates" && result.rowsAffected > 0) {
         markUpdatesIndexDirty("updates-cleared");
       }
-      if (
-        kind === "maintenance.clearReadingProgress" &&
-        result.rowsAffected > 0
-      ) {
-        markUpdatesIndexDirty("read-progress");
+      if (kind === "maintenance.clearReadingProgress") {
+        if (result.rowsAffected > 0) {
+          markUpdatesIndexDirty("read-progress");
+        }
+        void queryClient.invalidateQueries({ queryKey: ["novel"] });
+        void queryClient.invalidateQueries({ queryKey: chapterQueryKey });
+        void queryClient.invalidateQueries({ queryKey: downloadCacheQueryKey });
       }
       updateSettingsToast(
         kind,

@@ -528,7 +528,7 @@
   border-bottom: 1px solid var(--norea-color-rule-strong);
   box-sizing: border-box;
   display: flex;
-  height: 3.25rem;
+  height: max(3.25rem, var(--norea-control-md));
   min-width: 0;
 }
 
@@ -758,7 +758,9 @@
 }
 
 .norea-chapter-download-ring svg {
+  height: 1.375rem;
   overflow: visible;
+  width: 1.375rem;
 }
 
 .norea-chapter-download-ring circle {
@@ -829,7 +831,7 @@
 .norea-difference-sheet {
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - 6rem);
+  height: calc(var(--norea-viewport-height) - var(--norea-keyboard-inset) - 6rem);
   overflow: hidden;
 }
 
@@ -893,11 +895,7 @@
   background: var(--mantine-color-body);
 }
 
-@media (max-width: 47.999em) {
-  .norea-difference-sheet {
-    height: 100dvh;
-  }
-
+@media (max-width: 767px) {
   .norea-difference-row {
     grid-template-columns: 1.25rem minmax(0, 1fr);
   }

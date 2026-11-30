@@ -429,15 +429,6 @@
   border-top: 1px solid var(--norea-color-rule);
 }
 
-.norea-task-row[role="button"] {
-  cursor: default;
-}
-
-.norea-task-row:focus-visible {
-  outline: var(--norea-focus-width) solid var(--norea-color-focus);
-  outline-offset: -2px;
-}
-
 .norea-task-row[data-selected="true"] {
   background: var(--norea-color-selected);
 }
@@ -454,6 +445,31 @@
   display: grid;
   gap: var(--norea-space-1);
   min-width: 0;
+}
+
+.norea-task-row-select {
+  background: transparent;
+  border: 0;
+  border-radius: var(--norea-radius-sm);
+  color: inherit;
+  cursor: pointer;
+  display: grid;
+  font: inherit;
+  gap: var(--norea-space-1);
+  min-width: 0;
+  padding: 0;
+  text-align: start;
+  width: 100%;
+}
+
+.norea-task-row-select:only-child {
+  align-content: center;
+  min-height: calc(var(--norea-control-md) - var(--norea-space-2));
+}
+
+.norea-task-row-select:focus-visible {
+  outline: var(--norea-focus-width) solid var(--norea-color-focus);
+  outline-offset: 0.125rem;
 }
 
 .norea-task-row-heading {

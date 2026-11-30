@@ -217,15 +217,25 @@ describe("task work group order", () => {
   });
 
   it("states a failed chapter in plain words and keeps the raw error behind Details", () => {
-    const failed = { ...chapter(4, 3, "failed"), error: "scraper: browser fetch failed: Failed to fetch" };
+    const failed = { ...chapter(4, 3, "failed"), error: "scraper: browser fetch failed: Failed to fetch", canRetry: true };
     state.snapshot = {
       ...new TaskScheduler().getSnapshot(), sourceQueueOrder: ["source"], sourceQueuesTotal: 1,
       records: [failed],
     };
     const $ = load(renderToStaticMarkup(<MantineProvider><DownloadsQueueView /></MantineProvider>));
-    const error = $(".norea-task-row[data-status='failed'] .norea-task-row-error");
+    const row = $(".norea-task-row[data-status='failed']");
+    expect(row.attr("role")).toBeUndefined();
+    expect(row.attr("aria-selected")).toBeUndefined();
+    expect(row.attr("tabindex")).toBeUndefined();
+    const select = row.find("button.norea-task-row-select");
+    expect(select).toHaveLength(1);
+    expect(select.attr("type")).toBe("button");
+    expect(select.attr("aria-pressed")).toBe("false");
+    expect(select.find("button")).toHaveLength(0);
+    const error = row.find(".norea-task-row-error");
     expect(error.find(".norea-task-row-error-text").text()).toBe("Couldn't reach the site. Check your network or the site's status.");
     expect(error.find("button.norea-task-row-error-details").text()).toBe("Details");
+    expect(row.find(".norea-task-row-actions button[aria-label='Retry']")).toHaveLength(1);
     expect($.text()).not.toContain("browser fetch failed");
   });
 

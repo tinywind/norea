@@ -39,7 +39,7 @@ export function ChapterDownloadProgress({ chapterId, label }: ChapterDownloadPro
       data-indeterminate={fraction === null ? "true" : undefined}
       role="progressbar"
     >
-      <svg aria-hidden="true" height="22" viewBox="0 0 24 24" width="22">
+      <svg aria-hidden="true" viewBox="0 0 24 24">
         <circle className="norea-chapter-download-ring-track" cx="12" cy="12" r={RADIUS} />
         <circle
           className="norea-chapter-download-ring-value"
