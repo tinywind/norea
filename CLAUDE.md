@@ -25,14 +25,20 @@ Pinned upstream reference:
 https://github.com/lnreader/lnreader/tree/639a2538
 ```
 
+`assets/` and `strings/` started from upstream-compatible MIT material. They
+are acceptable to keep, but they are not binding.
+
 ## Living Documentation
 
-- `README.md` - public overview, current status, and common commands.
+- `README.md` - public overview, current status, and documentation links.
 - `CLAUDE.md` - repo rules for agents and contributors.
-- `docs/development.md` - local setup, development, test, and build commands.
-  Read this before development, test, or build work.
+- `docs/development.md` - local setup, supported tooling, development, test,
+  and build commands, and the project map. Read this before development, test,
+  or build work.
 - `.claude/local/CLAUDE.md` - optional machine-local private instructions.
   Read it when present, and keep `.claude/local/` untracked.
+- `.claude/skills/` and `.claude/agents/` - project-local verification skills
+  and agent definitions.
 - `docs/release-compatibility.md` - app data and backup compatibility policy.
 - `docs/plugins/contract.md` - plugin runtime compatibility reference.
 
@@ -57,8 +63,6 @@ Out of scope unless the user changes direction:
 
 Release notes:
 
-- Android APKs are built by GitHub Actions and kept as short-lived workflow
-  artifacts for tester download.
 - Do not track keystores, signing properties, passwords, or generated APKs.
 - Repository secrets, not files in the worktree, provide release signing inputs.
 
@@ -76,25 +80,6 @@ Compatibility notes:
   introduce implementation work.
 - Data, backup, migration, import/export, or local-file changes must follow
   `docs/release-compatibility.md`.
-
-## Repo Layout
-
-```text
-norea/
-  README.md
-  CLAUDE.md
-  docs/
-    development.md
-    release-compatibility.md
-    plugins/contract.md
-  src/
-  src-tauri/
-  assets/
-  strings/
-```
-
-`assets/` and `strings/` started from upstream-compatible MIT material. They
-are acceptable to keep, but they are not binding.
 
 ## Tech Stack
 
@@ -115,7 +100,7 @@ are acceptable to keep, but they are not binding.
 All SQLite access and local or Android file I/O are owned by the Rust host behind
 typed, domain-scoped Tauri commands.
 
-- Rust owns `AppDatabase` (`src-tauri/src/db/mod.rs`) with a serialized
+- Rust owns `AppDatabase` (`src-tauri/src/database.rs`) with a serialized
   single-connection `writer` pool and a read-only `reader` pool, and runs
   `sqlx::migrate::Migrator` over `database::schema_migrations()` at startup.
 - Frontend code accesses persistence exclusively through `src/db/ipc.ts` and
@@ -239,6 +224,6 @@ Do without extra ceremony:
 
 - Upstream repo: <https://github.com/lnreader/lnreader/tree/639a2538>
 - Trigger issue for the rewrite: <https://github.com/lnreader/lnreader/issues/1835>
-- Plugin catalog: <https://github.com/lnreader/lnreader-plugins>
+- Sample plugin catalog: <https://github.com/tinywind/norea-plugins>
 - Tauri 2 docs: <https://v2.tauri.app/>
 - This repo: <https://github.com/tinywind/norea>

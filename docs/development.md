@@ -83,7 +83,7 @@ Test fresh initialization, upgrades from supported installed versions, reopening
 and rollback after a failed upgrade. Version/checksum errors preserve the database
 and require diagnosis before retrying.
 
-`AppDatabase` (`src-tauri/src/db/mod.rs`) owns both SQLite pools on `norea.db`
+`AppDatabase` (`src-tauri/src/database.rs`) owns both SQLite pools on `norea.db`
 and executes all SQL in Rust (`src-tauri/src/db/*`). Work home and other
 non-blocking views request `committed` reads through the read-only `reader`
 pool (`DatabaseReadMode`), allowing WAL queries to read committed rows while a
@@ -156,8 +156,8 @@ artifact names and release-upload behavior used by maintainers.
 
 | Workflow | Artifact names |
 | --- | --- |
-| Windows Release Bundles | `norea-windows-x64-nsis`, `norea-windows-x64-msi`, `norea-windows-arm64-nsis`, `norea-windows-arm64-msi`, plus matching checksum artifacts |
-| Android Release APKs | `norea-arm64.apk`, `norea-x86_64.apk` (built with `NOREA_TRACING_BUILD=true`), and `norea-android-checksums` |
+| Windows Release Bundles | `norea-x64.msi`, `norea-x64.exe`, `norea-arm64.msi`, `norea-arm64.exe`, `norea-windows-<arch>-checksums`, and `norea-updates-windows-<arch>` (`arch` = `x64`, `arm64`) |
+| Android Release APKs | `norea-arm64.apk`, `norea-x86_64.apk` (built with `NOREA_TRACING_BUILD=true`), `norea-android-checksums`, `norea-updates-android-arm64.json`, and `norea-updates-android-x86_64.json` |
 
 Pushes to `0.2` create workflow artifacts retained for 30 days and refresh the
 `dev-0.2` prerelease. Version tags matching `v*` upload collected bundles to the
@@ -199,7 +199,7 @@ Use this path when checking that the app still works end to end:
 
 1. Start the Windows desktop app with `pnpm tauri dev`.
 2. Open Browse -> Extensions.
-3. Set the repository URL to the sample catalog from the README.
+3. Add the sample catalog repository URL from the README.
 4. Refresh the repository from its row menu and install one source plugin.
 5. Browse or search that source and open a novel detail page.
 6. Add the novel to the library.
@@ -221,7 +221,8 @@ same browser session for later source actions.
 
 The public sample source catalog is maintained in
 [tinywind/norea-plugins](https://github.com/tinywind/norea-plugins). The app
-stores a single active repository URL, and the published sample manifest is:
+supports multiple prioritized plugin repositories (merged by list order when
+enabled), and the published sample manifest is:
 
 ```text
 https://raw.githubusercontent.com/tinywind/norea-plugins/dist/0.2/.dist/plugins.json
@@ -240,7 +241,7 @@ npm run build:manifest:dev
 npm run dev
 ```
 
-Then set the app's repository URL to:
+Then add this repository URL in the app:
 
 ```text
 http://localhost:3000/.dist/plugins.min.json
@@ -257,12 +258,12 @@ machine's LAN IP or `10.0.2.2` for the Android emulator.
 | React app | `src/` |
 | Tauri/Rust host | `src-tauri/` |
 | Android project shell | `src-tauri/gen/android/` |
-| Database commands, queries, and schema | `src-tauri/src/db/`, `src/db/`, `src-tauri/src/schema.sql`, `drizzle.config.ts` |
+| Database commands, queries, and schema | `src-tauri/src/database.rs`, `src-tauri/src/db/`, `src/db/`, `src-tauri/src/schema.sql`, `drizzle.config.ts` |
 | Plugin runtime | `src/lib/plugins/`, `src/lib/http/`, `src-tauri/src/scraper/` |
 | Chapter media and storage | `src/lib/chapter-media/`, `src/lib/chapter-content/`, `src-tauri/src/chapter_media/` |
 | Task scheduling | `src/lib/tasks/` |
 | Runtime viewport and startup gates | `src/lib/runtime/`, `src/components/runtime/` |
-| Local import and local novel data | `src-tauri/src/local_import.rs`, `src/lib/local-import.ts`, `src/db/queries/novel.ts` |
+| Local import and local novel data | `src-tauri/src/desktop_file_open.rs`, `src-tauri/src/android_file_open.rs`, `src/lib/local-import*.ts`, `src/db/queries/novel.ts` |
 | i18n strings | `strings/languages/` |
 
 The Android project stays under `src-tauri/gen/android/` because Tauri owns

@@ -12,7 +12,7 @@ Use after editing `AGENTS.md`, `CLAUDE.md`, nested instruction files, or `.claud
 - Inspect only project-local instruction files.
 - Keep `CLAUDE.md` (and its root symlink `AGENTS.md`) as a shared agent entry point, not a replacement for `README.md` or implementation docs.
 - Do not duplicate long product plans, route inventories, old milestone acceptance tables, package script catalogs, or stale status snapshots.
-- Use `README.md` for public status, supported tooling, and project map.
+- Use `README.md` for public overview/status and doc links, and `docs/development.md` for supported tooling, dev/build commands, and project map.
 - Use `docs/plugins/contract.md` for plugin runtime compatibility.
 - Do not reference removed planning snapshots unless the user explicitly asks to restore or archive them.
 - Keep skill catalogs out of `AGENTS.md` and `CLAUDE.md`; point to `.claude/skills/` instead.

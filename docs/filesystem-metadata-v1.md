@@ -7,8 +7,10 @@ of a work, including its saved chapter catalog. Recovery caches the catalog in
 SQLite and matches completed chapter files by their source chapter numbers.
 The app database retains queryable metadata as a rebuildable cache. Files win
 when cache and disk differ. Ordinary content synchronization does not embed
-reading progress, bookmarks, or library membership in work metadata. Those fields
-remain local unless the separate Shared user changes feature is explicitly enabled.
+reading progress, bookmarks, or library membership in work metadata. Library
+membership and locally imported works stay device-local; categories, reading
+progress, bookmarks, resumes, and remote chapter compositions remain local
+unless the separate Shared user changes feature is explicitly enabled.
 Database changes use ordered migrations and preserve existing rows.
 A version/checksum error preserves the database and stops opening it.
 Both applications use metadata schema v1 and API/package version 1 without

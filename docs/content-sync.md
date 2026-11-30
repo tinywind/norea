@@ -3,9 +3,10 @@
 The optional [Norea Content Server](https://github.com/tinywind/norea-content-server)
 stores complete chapter files for your devices. Configure it under Settings >
 Data > Content server. Ordinary content sync handles work metadata and files.
-The separate Shared user changes section merges manual library edits, categories,
-reading state, bookmarks, resumes, and chapter compositions with stable source
-identities. It is off by default for each server. See [Sharing user changes](user-state.md)
+The separate Shared user changes section merges categories, category memberships,
+reading state, bookmarks, resumes, and remote chapter compositions with stable
+source identities, while library membership and locally imported works stay
+device-local. It is off by default for each server. See [Sharing user changes](user-state.md)
 for the journal, conflict, privacy, and restore contracts. Reading remains available offline.
 
 ## Using the server
@@ -47,7 +48,7 @@ that prevent completion. Sync does not refresh plugin repositories.
 Server-only works are available in Browse > Server. Opening a selected work can install its metadata and cover.
 Browse > Server cards and the home of a server work show the user's categories for that work. They are
 resolved on the device: a library work answers from its local categories, and any other work from the
-shared library state received from that server, matched by the work's portable identity. The server
+shared user state received from that server, matched by the work's portable identity. The server
 catalog itself carries no user data.
 Sync preserves existing library membership; add server works to the library
 from Browse > Server or a work's detail page. Sync now uploads stored local
@@ -56,8 +57,9 @@ chapter downloads. Scheduled and manual content sync read catalog changes and
 upload local files. A received work migration reads its mapping and moves the
 chapters already stored on this device. Missing chapters stay missing. Different
 local copies at the source and destination block the move and remain available
-for review. Shared user-state sync exchanges library and reading records without
-sending or fetching chapter files.
+for review. Shared user-state sync exchanges category, reading, bookmark, resume,
+and remote composition records without sending or fetching chapter files (library
+membership and locally imported works remain device-local).
 
 Settings > Data > Content server includes **Upload conflicts**:
 
@@ -435,7 +437,7 @@ completed chapter files are marked downloaded and eligible for upload.
 
 Download goals can keep selected works ahead, download all remaining chapters,
 or keep an entire work available. Transfers that are interrupted restart the
-chapter transfer; partial chapter-file and legacy ZIP resume are not supported.
+chapter transfer; partial chapter-file resume is not supported.
 Local imports and completed downloads enter the local change record and follow
 the selected sync mode.
 
@@ -444,8 +446,7 @@ Use Rescan local files and sync after those edits. This explicit scan checks all
 local chapter folders and can take time for large libraries. Android uses a
 cache snapshot to read SAF files, so staging also needs free device storage.
 Transfers stream the saved body and media without conversion.
-The legacy ZIP decoder still reads HTML into memory when converting old package
-references. Source-plugin traffic continues through the existing
+Source-plugin traffic continues through the existing
 scraper path, independently of content-server traffic.
 
 ## Local Android testing
@@ -496,7 +497,7 @@ folder access again or select a folder available on the current device.
 ### Restore behavior
 
 Restore replaces the local database and saved settings with the chosen
-snapshot, including its library membership, read/unread flags, removed
+snapshot, including its library membership, reading progress, removed
 bookmarks, and history. It does not require matching books to exist locally,
 and it does not merge progress or preserve the current device's credentials
 over the saved values. Original content files stay in place even when they are
@@ -514,7 +515,8 @@ database and settings together. Pending download and metadata publication jobs
 from the snapshot are cancelled or removed so startup cannot use them to
 rewrite original files.
 
-Settings -> Backup uses portable format 6 with an optional stable category ID.
+Settings -> Backup uses portable format 7 (single `progress` reading model,
+optional stable category IDs, and optional per-novel overrides).
 It excludes device authentication keys and inspects existing content files when
 rebuilding download state. Portable restoration atomically pauses user-state
 sharing and never converts restored values into new sharing seeds. Full device backup instead restores the entire

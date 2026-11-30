@@ -140,6 +140,10 @@ delta protocol.
 - Server receipts are idempotent.
 - Cursors advance only after durable local application/acknowledgement.
 - Missing content does not erase shared user-state records.
+- Library membership (`kind: "library"`), locally imported works (`pluginId: "local"`),
+  and chapter compositions referencing local sources stay strictly device-local;
+  they are excluded from outbound sharing and historical remote `library` records
+  are ignored during local projection.
 - Opaque identities are retained only when the server advertises support.
 - Acknowledged `user_state_operation` receipts record `acknowledged_at` and are
   pruned after synchronization once past the client retention window;

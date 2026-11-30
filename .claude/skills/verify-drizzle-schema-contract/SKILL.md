@@ -13,7 +13,7 @@ app-owned SQLite structure matches the canonical schema in `src/db/schema.ts`.
 ## Current Repo Facts
 
 - `drizzle.config.ts` points at `src/db/schema.ts`; Drizzle stays in the project for canonical schema definitions and deliberate migration SQL generation.
-- The runtime DB is owned exclusively by Rust `AppDatabase` (`src-tauri/src/db/mod.rs`) using `sqlx` `writer` (single-connection) and `reader` (read-only) pools on `norea.db`.
+- The runtime DB is owned exclusively by Rust `AppDatabase` (`src-tauri/src/database.rs`) using `sqlx` `writer` (single-connection) and `reader` (read-only) pools on `norea.db`.
 - Runtime SQL executes inside domain-scoped Rust modules (`src-tauri/src/db/*`, `src-tauri/src/backup.rs`, `src-tauri/src/download_*.rs`) via `sqlx`; production TypeScript has zero SQL strings outside `src/db/schema.ts` and calls typed Tauri commands through `src/db/ipc.ts` and `src/db/queries/*`.
 - The version 1 `src-tauri/src/schema.sql` baseline is immutable. Every later schema change requires a higher version and appended upgrade SQL, including development builds.
 - Rust runs `sqlx::migrate::Migrator` over the ordered list from `schema_migrations()` in `src-tauri/src/database.rs` during `AppDatabase` startup. Generated `drizzle/` output alone does not register a runtime migration.
@@ -36,7 +36,7 @@ app-owned SQLite structure matches the canonical schema in `src/db/schema.ts`.
 
 1. Read `src/db/schema.ts` and write down the relevant canonical tables, columns, indexes, and exported row/insert types.
 2. Review changed raw SQL and classify every table/column reference as canonical, alias/view-model-only, or invalid.
-3. Review changed runtime schema bootstrap SQL, release schema version files, and `src-tauri/src/lib.rs` registration against the canonical schema map.
+3. Review changed runtime schema bootstrap SQL, release schema version files, and `schema_migrations()` registration in `src-tauri/src/database.rs` against the canonical schema map.
 4. Review backup, cache, plugin import, and update-check code only where it persists app-owned SQLite rows.
 5. Report whether the schema contract holds. Use this exact wording in the summary: `Schema contract holds`, `Schema contract violated`, or `Schema contract not applicable`.
 6. Recommend migration SQL generation, `pnpm tsc`, or focused tests only when the command gate allows those commands.

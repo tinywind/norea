@@ -30,7 +30,7 @@ contract, storage layout, and backup formats.
 - Use source-specific VPN routing on Windows and Android when configured.
 - Recover downloaded content from filesystem metadata without contacting source sites.
 - Share work metadata and chapter files through the optional Norea Content Server.
-- Share library edits, categories, reading state, bookmarks, resumes, and
+- Share categories, reading state, bookmarks, resumes, and remote chapter
   compositions between admitted devices through explicit user-state sync.
 - Export and restore portable local backups without bundling downloaded chapter bodies.
 
@@ -86,8 +86,9 @@ usable when that server is unavailable.
 Content sync and user-state sync are separate:
 
 - **Content sync** shares work metadata, covers, and downloaded chapter files.
-- **Shared user changes** merges library membership, categories, reading state,
-  bookmarks, resume positions, and chapter compositions.
+- **Shared user changes** merges categories, reading state, bookmarks, resume
+  positions, and remote chapter compositions (library membership and locally
+  imported works stay device-local).
 
 Devices register with per-server device keys. No account password is required in
 the app. Content sync can run manually, periodically, or when changes occur.

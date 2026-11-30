@@ -48,6 +48,29 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      - name: Verify Android release signing secrets
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for var in \
+            ANDROID_RELEASE_KEYSTORE_BASE64 \
+            ANDROID_RELEASE_KEY_ALIAS \
+            ANDROID_RELEASE_STORE_PASSWORD \
+            ANDROID_RELEASE_KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              missing+=("$var")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required Android release signing secrets (${missing[*]}). Refusing to sign published Android APKs with an ephemeral keystore."
+            exit 1
+          fi
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -177,31 +200,20 @@ jobs:
 
           signing_dir=".tmp/android-release-signing"
           mkdir -p "$signing_dir"
-          if [ -n "${ANDROID_RELEASE_KEYSTORE_BASE64:-}" ] &&
-             [ -n "${ANDROID_RELEASE_KEY_ALIAS:-}" ] &&
-             [ -n "${ANDROID_RELEASE_STORE_PASSWORD:-}" ] &&
-             [ -n "${ANDROID_RELEASE_KEY_PASSWORD:-}" ]; then
-            keystore="$(pwd)/$signing_dir/release.jks"
-            printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
-            export ANDROID_RELEASE_KEYSTORE_FILE="$keystore"
-          else
-            keystore="$(pwd)/$signing_dir/test-release.jks"
-            rm -f "$keystore"
-            keytool -genkeypair \
-              -keystore "$keystore" \
-              -storepass android \
-              -keypass android \
-              -alias androiddebugkey \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Norea Test Release,O=Norea,C=US"
-            export ANDROID_RELEASE_KEYSTORE_FILE="$keystore"
-            export ANDROID_RELEASE_KEY_ALIAS="androiddebugkey"
-            export ANDROID_RELEASE_STORE_PASSWORD="android"
-            export ANDROID_RELEASE_KEY_PASSWORD="android"
-            echo "::warning::Android release signing secrets are not configured; generated a public test release key."
+          if [ -z "${ANDROID_RELEASE_KEYSTORE_BASE64:-}" ] ||
+             [ -z "${ANDROID_RELEASE_KEY_ALIAS:-}" ] ||
+             [ -z "${ANDROID_RELEASE_STORE_PASSWORD:-}" ] ||
+             [ -z "${ANDROID_RELEASE_KEY_PASSWORD:-}" ]; then
+            echo "::error::Android release signing secrets are incomplete; refusing to sign published release APKs with an ephemeral keystore."
+            exit 1
           fi
+          keystore="$(pwd)/$signing_dir/release.jks"
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          if [ ! -s "$keystore" ]; then
+            echo "::error::Decoded Android release keystore is empty."
+            exit 1
+          fi
+          export ANDROID_RELEASE_KEYSTORE_FILE="$keystore"
 
           pnpm android:apk:release
 

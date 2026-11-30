@@ -429,17 +429,19 @@ task reuses the completed files recorded in the manifest.
 
 Source browsing, search, novel parsing, update checks, and explicit resource
 acquisition must use the sanctioned plugin fetch shims. Browser session state
-belongs to the source-owned scraper WebView profile. A source id shares that
-profile across foreground and worker executors, while different source ids do
-not share cookies, DOM storage, or browser cache. Plugins must not copy cookies
-into a separate client or replace protected source traffic with bare
-application HTTP.
+belongs to the scraper WebView profile: on Windows, each source id owns an
+isolated WebView2 profile shared across its foreground and worker executors so
+different source ids do not share cookies, DOM storage, or browser cache; on
+Android, all site WebViews share one persistent browser profile separated from
+the app UI origin (see [Shared site browser](../shared-site-browser.md)).
+Plugins must not copy cookies into a separate client or replace protected source
+traffic with bare application HTTP.
 
 Closing the foreground site browser hides its WebView instead of resetting its
-source profile. Reopening the same source and worker requests for that source
-reuse the same browser-owned user data. Android WebViews that must be destroyed
-flush their profile cookies first. A later WebView for the same source reopens
-the same persistent profile.
+browser profile. Reopening the same source and worker requests for that source
+reuse the same persistent browser-owned user data. Android WebViews that must be
+destroyed flush the shared site profile's cookies first, and a later site WebView
+reopens that same persistent profile.
 
 Before a plugin fetch runs, the host makes sure the executor WebView holds a
 document on the request origin, normally by navigating to the plugin base URL
@@ -450,10 +452,10 @@ its last origin rather than `about:blank`, so consecutive requests to one site
 skip the context navigation. Plugins must not depend on the context page's
 late-loading scripts having run before a fetch.
 
-Browser sessions created by versions that used one shared scraper profile are
-not copied into source-owned profiles because the host cannot infer which
-source owns shared cookies or DOM storage. Users may need to sign in once per
-source after upgrading.
+On Windows, browser sessions created by versions that used one shared scraper
+profile are not copied into per-source profiles because the host cannot infer
+which source owns shared cookies or DOM storage. Users may need to sign in once
+per source after upgrading.
 
 Ordinary page chapters must use a page plan even if a static HTTP parser would
 appear simpler. This keeps challenge handling, logged-in sessions, rendered
@@ -494,14 +496,15 @@ shared by all source plugins. It is not configured per source. Norea does not
 install a system VPN adapter or change operating-system routes, so ordinary
 traffic from other applications is not automatically routed through it.
 
-On Windows, the proxy is applied to both the main and scraper WebViews. On
-Android, the process-scoped WebView proxy applies to every WebView owned by
-Norea. Chapter media acquisition remains in the page-owning source-profile
-WebView, so it follows the same proxy. Source-owned browser profiles and their
-cookie, DOM storage, and browser cache isolation remain unchanged. Android
-requires an installed System WebView that reports the `PROXY_OVERRIDE` feature;
-source-owned profile isolation also requires `MULTI_PROFILE`. Startup remains
-blocked when the proxy override is unavailable.
+On Windows, the proxy is applied to both the main and scraper WebViews, and
+per-source WebView2 profiles and their cookie, DOM storage, and browser cache
+isolation remain unchanged. On Android, the process-scoped WebView proxy applies
+to every WebView owned by Norea, and all site WebViews continue to share one
+persistent browser profile while the app UI origin stays separate (see
+[Shared site browser](../shared-site-browser.md)). Chapter media acquisition
+remains in the page-owning scraper WebView, so it follows the same proxy.
+Android requires an installed System WebView that reports the `PROXY_OVERRIDE`
+feature; startup remains blocked when the proxy override is unavailable.
 
 When the VPN is disabled, sanctioned plugin traffic connects directly. While a
 connection is starting, reconnecting, or stopping, or after an unexpected VPN

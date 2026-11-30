@@ -1,7 +1,9 @@
 # Sharing user changes across devices
 
-Settings > Data > Shared user changes exchanges library and reading edits with the
-configured content server. It has its own manual action and per-server automatic
+Settings > Data > Shared user changes exchanges categories, category
+memberships, reading state, bookmarks, resumes, and remote chapter compositions
+with the configured content server. Library membership and locally imported
+works stay device-local. It has its own manual action and per-server automatic
 toggle. Automatic sharing is off by default. Opening settings reads local status
 only. Content metadata/chapter files and portable backups remain separate flows.
 
@@ -9,7 +11,6 @@ only. Content metadata/chapter files and portable backups remain separate flows.
 
 | Shared field | Unit stored and merged |
 | --- | --- |
-| Library registration or removal | One work |
 | Category name, order, or deletion | One stable category |
 | Inclusion or removal from a category | One work/category pair |
 | Progress percentage (`0` unread, `1-99` reading, `100` read) and history time | One atomic chapter reading tuple (`{ progress, readAt }`) |
@@ -24,7 +25,11 @@ workspace UUID, epoch, per-entity records, and increasing revisions.
 Works use plugin IDs and provider-owned work IDs. Local integers, titles, display
 numbers, and storage directories are not portable identities. Chapters use an
 exact source path scoped to their work; synthetic composed chapters also carry
-the composition entry ID. Local imports use content-hash identities.
+the composition entry ID. Library membership (`kind: "library"`), locally
+imported works (`pluginId: "local"`), and compositions referencing local sources
+stay strictly device-local so shelf changes and download goals on one device
+never mutate another device; incoming historical `library` records from older
+clients are ignored during projection.
 
 Recovered source chapters may use an opaque
 `norea-stored:<content-sha256>:<encoded-folder-path>` reference. The receiver
@@ -101,9 +106,9 @@ in arrival order, assigns a monotonically increasing revision, and the later
 revision for that entity wins. Independent entities remain independent.
 Wall-clock timestamps never choose between manual commands.
 
-Zero progress, unread, bookmark removal, library removal, membership removal,
-category deletion, and resume clearing are real values. They are not inferred from
-absence and cannot be silently replaced by maximum-progress or boolean-union rules.
+Zero progress (unread), bookmark removal, membership removal, category deletion,
+and resume clearing are real values. They are not inferred from absence and cannot
+be silently replaced by maximum-progress or add-only merge rules.
 Repeated commands that leave the visible SQL row unchanged still record intent.
 
 On first delta connection, meaningful existing positive local state can fill
@@ -155,7 +160,7 @@ Automatic sharing is intentionally split by change type:
 | Trigger | Schedule |
 | --- | --- |
 | Enable sharing, return to foreground, or regain network | Immediately |
-| Library, bookmark, category, membership, composition, or other command | 1.5 seconds after the latest command |
+| Bookmark, category, membership, composition, or other shared command | 1.5 seconds after the latest command |
 | Reading progress or resume-position writes | 20 seconds after the latest reading write |
 | Open or move to another chapter | Immediately after the queued local reader writes finish |
 | App moves to the background or is being hidden | Persist the latest progress/anchor and immediately make a best-effort delta pass |
