@@ -1,3 +1,4 @@
+import { Radio } from "@mantine/core";
 import type { ReactElement, ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { NovelDownloadGoal } from "../db/queries/novel-download-goal";
@@ -47,7 +48,7 @@ beforeEach(() => { hooks.slots = []; onChoose.mockClear(); });
 it("offers one global policy with no inherited or per-work default choice", () => {
   const tree = render({ kind: "entire" });
   const rows = tree.filter(element => element.type === SettingsFieldRow);
-  const radios = tree.filter(element => element.type === "input" && element.props.type === "radio");
+  const radios = tree.filter(element => element.type === Radio);
   expect(rows.map(row => row.props.label)).toEqual([
     "downloadGoals.kind.none", "downloadGoals.kind.keepAhead", "downloadGoals.kind.allRemaining", "downloadGoals.kind.entire",
   ]);
@@ -66,7 +67,7 @@ it("keeps supported saved counts visible and changes the shared policy when a co
 });
 
 it("disables policy controls only for the settings operation's busy state", () => {
-  const controls = render({ kind: "none" }, true).filter(element => (element.type === "input" && element.props.type === "radio") || element.type === SegmentedToggle);
+  const controls = render({ kind: "none" }, true).filter(element => element.type === Radio || element.type === SegmentedToggle);
   expect(controls).toHaveLength(4);
   expect(render({ kind: "entire" }).some(element => element.type === SegmentedToggle)).toBe(false);
   expect(controls.every(element => element.props.disabled)).toBe(true);

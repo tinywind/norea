@@ -393,13 +393,18 @@
   position: absolute;
   right: var(--norea-space-3);
   top: var(--norea-space-3);
-  transition: top var(--norea-duration-base) var(--norea-ease-standard);
+  transform: translateY(0);
+  transition: transform var(--norea-duration-base) var(--norea-ease-standard);
   z-index: 6;
 }
 
 .norea-reader-shell[data-full-page="true"][data-chrome-visible="true"]
   .norea-reader-media-notice {
-  top: calc(var(--norea-reader-bar-height) + var(--norea-space-2));
+  transform: translateY(
+    calc(
+      var(--norea-reader-bar-height) + var(--norea-space-2) - var(--norea-space-3)
+    )
+  );
 }
 
 .norea-reader-media-notice-text {
@@ -985,9 +990,7 @@
   display: block;
   height: 1rem;
   position: absolute;
-  transition:
-    height var(--norea-duration-fast) var(--norea-ease-standard),
-    width var(--norea-duration-fast) var(--norea-ease-standard);
+  transition: transform var(--norea-duration-fast) var(--norea-ease-standard);
   width: 1rem;
 }
 
@@ -1009,8 +1012,7 @@
   .norea-reader-floating-seekbar-thumb,
 .norea-reader-floating-seekbar:focus-visible
   .norea-reader-floating-seekbar-thumb {
-  height: 1.25rem;
-  width: 1.25rem;
+  transform: translate(-50%, -50%) scale(1.25);
 }
 
 .norea-reader-quick-sheet {

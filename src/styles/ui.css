@@ -134,7 +134,6 @@
 .norea-responsive-sheet-header {
   border-bottom: 1px solid transparent;
   min-height: 3.5rem;
-  transition: border-color var(--norea-duration-fast) var(--norea-ease-standard);
 }
 
 /* The divider appears once the body scrolls under the header. */

@@ -37,20 +37,13 @@
   cursor: pointer;
   display: grid;
   gap: var(--norea-space-3);
-  grid-template-columns: 1.125rem minmax(2.5rem, auto) minmax(0, 1fr);
+  grid-template-columns: auto minmax(2.5rem, auto) minmax(0, 1fr);
   min-height: 3.25rem;
   padding: var(--norea-space-3);
 }
 
 .norea-server-chapter-row:has(input:checked) {
   background: var(--mantine-primary-color-light);
-}
-
-.norea-server-chapter-row input {
-  accent-color: var(--mantine-primary-color-filled);
-  height: 1.125rem;
-  margin: 0;
-  width: 1.125rem;
 }
 
 .norea-server-chapter-number {
@@ -645,7 +638,6 @@
 
 .norea-novel-chapter[data-highlighted="true"] {
   background: var(--norea-color-accent-soft);
-  transition: background-color var(--norea-duration-slow) var(--norea-ease-standard);
 }
 
 /* Wider lists put the date and state on the title's line, at the right, instead of leaving the middle empty. */
@@ -778,7 +770,6 @@
   stroke-linecap: round;
   transform: rotate(-90deg);
   transform-origin: 50% 50%;
-  transition: stroke-dashoffset var(--norea-duration-base) var(--norea-ease-standard);
 }
 
 .norea-chapter-download-ring[data-indeterminate="true"] svg {

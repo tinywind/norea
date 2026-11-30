@@ -121,6 +121,18 @@ describe("browse store global search sort", () => {
     useBrowseStore.getState().setGlobalSearchSort("count" as never);
     expect(useBrowseStore.getState().globalSearchSort).toBe("pinned");
   });
+
+  it("tracks lastGlobalSearchQuery in memory without persisting it to localStorage", () => {
+    resetMemoryStorage();
+    useBrowseStore.getState().setLastGlobalSearchQuery("dragon");
+    expect(useBrowseStore.getState().lastGlobalSearchQuery).toBe("dragon");
+
+    const saved = localStorage.getItem("browse-plugin-settings");
+    if (saved) {
+      expect(JSON.parse(saved).state).not.toHaveProperty("lastGlobalSearchQuery");
+    }
+    useBrowseStore.getState().setLastGlobalSearchQuery("");
+  });
 });
 
 describe("browse store automatic extension updates", () => {

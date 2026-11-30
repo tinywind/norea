@@ -1,4 +1,4 @@
-import { Popover, Progress, Stack, Text, VisuallyHidden } from "@mantine/core";
+import { Button, Popover, Progress, Stack, Text, VisuallyHidden } from "@mantine/core";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   memo,
@@ -741,7 +741,7 @@ function VirtualTaskRows({
   );
 }
 
-function TaskSortSheet({ onClose, opened }: { onClose: () => void; opened: boolean }) {
+export function TaskSortSheet({ onClose, opened }: { onClose: () => void; opened: boolean }) {
   const { t } = useTranslation();
   const sortTasks = (mode: TaskQueueSortMode) => {
     taskScheduler.sortQueuedTasks(mode);
@@ -751,23 +751,34 @@ function TaskSortSheet({ onClose, opened }: { onClose: () => void; opened: boole
     taskScheduler.sortSourceQueues(mode);
     onClose();
   };
+  const option = (label: string, onClick: () => void) => (
+    <Button
+      className="norea-task-sort-option"
+      fullWidth
+      justify="flex-start"
+      onClick={onClick}
+      variant="subtle"
+    >
+      {label}
+    </Button>
+  );
 
   return (
     <ResponsiveSheet onClose={onClose} opened={opened} title={t("tasks.sort")}>
       <div className="norea-task-sort-menu">
         <div className="norea-task-sort-section" role="group" aria-label={t("tasks.sortTasks")}>
           <span className="norea-task-sort-heading">{t("tasks.sortTasks")}</span>
-          <button type="button" onClick={() => sortTasks("oldest")}>{t("tasks.sortTasksOldest")}</button>
-          <button type="button" onClick={() => sortTasks("newest")}>{t("tasks.sortTasksNewest")}</button>
-          <button type="button" onClick={() => sortTasks("priority")}>{t("tasks.sortTasksPriority")}</button>
-          <button type="button" onClick={() => sortTasks("title")}>{t("tasks.sortTasksTitle")}</button>
+          {option(t("tasks.sortTasksOldest"), () => sortTasks("oldest"))}
+          {option(t("tasks.sortTasksNewest"), () => sortTasks("newest"))}
+          {option(t("tasks.sortTasksPriority"), () => sortTasks("priority"))}
+          {option(t("tasks.sortTasksTitle"), () => sortTasks("title"))}
         </div>
         <div className="norea-task-sort-section" role="group" aria-label={t("tasks.sortSources")}>
           <span className="norea-task-sort-heading">{t("tasks.sortSources")}</span>
-          <button type="button" onClick={() => sortSources("sourceName")}>{t("tasks.sortSourcesName")}</button>
-          <button type="button" onClick={() => sortSources("oldestTask")}>{t("tasks.sortSourcesOldest")}</button>
-          <button type="button" onClick={() => sortSources("newestTask")}>{t("tasks.sortSourcesNewest")}</button>
-          <button type="button" onClick={() => sortSources("queuedCount")}>{t("tasks.sortSourcesCount")}</button>
+          {option(t("tasks.sortSourcesName"), () => sortSources("sourceName"))}
+          {option(t("tasks.sortSourcesOldest"), () => sortSources("oldestTask"))}
+          {option(t("tasks.sortSourcesNewest"), () => sortSources("newestTask"))}
+          {option(t("tasks.sortSourcesCount"), () => sortSources("queuedCount"))}
         </div>
       </div>
     </ResponsiveSheet>

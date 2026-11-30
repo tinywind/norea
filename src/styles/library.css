@@ -351,9 +351,6 @@
   display: flex;
   min-width: 0;
   padding: var(--norea-space-2);
-  transition:
-    background-color var(--norea-duration-fast) var(--norea-ease-standard),
-    border-color var(--norea-duration-fast) var(--norea-ease-standard);
 }
 
 .norea-library-filter-grid :where(.mantine-Checkbox-root, .mantine-Radio-root):has(input:checked) {

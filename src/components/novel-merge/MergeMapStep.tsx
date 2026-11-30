@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { Button, Text, TextInput } from "@mantine/core";
+import { Button, NumberInput, Text, TextInput } from "@mantine/core";
 import type { ChapterListRow } from "../../db/queries/chapter";
 import { useTranslation } from "../../i18n";
 import type { NovelMergeCompositionEntry } from "../../lib/novel-merge-composition";
@@ -107,35 +107,80 @@ function SelectionPane<K extends string | number>({
           size="xs" type="search" value={query}
         />
         <div className="norea-compose-selection-tools">
-          <button disabled={filtered.length === 0} onClick={() => onSelectionChange(new Set(filteredKeys))} type="button">
+          <Button
+            disabled={filtered.length === 0}
+            onClick={() => onSelectionChange(new Set(filteredKeys))}
+            size="compact-xs"
+            variant="subtle"
+          >
             {normalizedQuery || excludedOnly ? t("novelMerge.compose.selectResults") : t("novelMerge.compose.selectAll")}
-          </button>
-          <button aria-controls={`${id}-range`} aria-expanded={rangeOpen} disabled={rows.length === 0} onClick={() => {
-            if (!rangeOpen) { setFrom("1"); setTo(String(rows.length)); }
-            setRangeOpen(current => !current);
-          }} type="button">
+          </Button>
+          <Button
+            aria-controls={`${id}-range`}
+            aria-expanded={rangeOpen}
+            disabled={rows.length === 0}
+            onClick={() => {
+              if (!rangeOpen) { setFrom("1"); setTo(String(rows.length)); }
+              setRangeOpen(current => !current);
+            }}
+            size="compact-xs"
+            variant="subtle"
+          >
             {t("novelMerge.compose.range")}
-          </button>
-          <button disabled={selected.size === 0} onClick={() => onSelectionChange(new Set())} type="button">
+          </Button>
+          <Button
+            disabled={selected.size === 0}
+            onClick={() => onSelectionChange(new Set())}
+            size="compact-xs"
+            variant="subtle"
+          >
             {t("novelMerge.compose.clearSelection")}
-          </button>
+          </Button>
           {side !== "final" ? (
-            <button aria-pressed={excludedOnly} className="norea-compose-excluded-filter" onClick={() => setExcludedOnly(current => !current)} type="button">
+            <Button
+              aria-pressed={excludedOnly}
+              className="norea-compose-excluded-filter"
+              onClick={() => setExcludedOnly(current => !current)}
+              size="compact-xs"
+              variant={excludedOnly ? "light" : "subtle"}
+            >
               {t("novelMerge.compose.excludedOnly")}
-            </button>
+            </Button>
           ) : null}
         </div>
         {rangeOpen ? (
           <div className="norea-compose-range" id={`${id}-range`}>
-            <label>
-              <span>{t("novelMerge.compose.rangeFrom")}</span>
-              <input aria-label={t("novelMerge.compose.rangeFromIn", { source: label })} inputMode="numeric" max={rows.length} min={1} onChange={event => setFrom(event.currentTarget.value)} step={1} type="number" value={from} />
-            </label>
+            <NumberInput
+              allowDecimal={false}
+              allowNegative={false}
+              aria-label={t("novelMerge.compose.rangeFromIn", { source: label })}
+              clampBehavior="none"
+              className="norea-compose-number-input"
+              hideControls
+              label={t("novelMerge.compose.rangeFrom")}
+              max={rows.length}
+              min={1}
+              onChange={value => setFrom(String(value))}
+              size="xs"
+              step={1}
+              value={from}
+            />
             <span aria-hidden="true">–</span>
-            <label>
-              <span>{t("novelMerge.compose.rangeTo")}</span>
-              <input aria-label={t("novelMerge.compose.rangeToIn", { source: label })} inputMode="numeric" max={rows.length} min={1} onChange={event => setTo(event.currentTarget.value)} step={1} type="number" value={to} />
-            </label>
+            <NumberInput
+              allowDecimal={false}
+              allowNegative={false}
+              aria-label={t("novelMerge.compose.rangeToIn", { source: label })}
+              clampBehavior="none"
+              className="norea-compose-number-input"
+              hideControls
+              label={t("novelMerge.compose.rangeTo")}
+              max={rows.length}
+              min={1}
+              onChange={value => setTo(String(value))}
+              size="xs"
+              step={1}
+              value={to}
+            />
             <Button disabled={!validRange} onClick={() => {
               onSelectionChange(selectCompositionRange(orderedKeys, fromNumber, toNumber));
               setAnchor(orderedKeys[toNumber - 1] ?? null);
@@ -399,10 +444,22 @@ export function MergeMapStep({
           {selectedFinalEntries.length > 0 ? (
             <div className="norea-compose-final-actions">
               <div className="norea-compose-move-controls">
-                <label className="norea-compose-position">
-                  <span>{t("novelMerge.compose.movePosition")}</span>
-                  <input aria-label={t("novelMerge.compose.movePosition")} inputMode="numeric" max={maxPosition} min={1} onChange={event => setPosition(event.currentTarget.value)} onKeyDown={event => { if (event.key === "Enter" && validPosition) move(positionNumber); }} step={1} type="number" value={position} />
-                </label>
+                <NumberInput
+                  allowDecimal={false}
+                  allowNegative={false}
+                  aria-label={t("novelMerge.compose.movePosition")}
+                  clampBehavior="none"
+                  className="norea-compose-position norea-compose-number-input"
+                  hideControls
+                  label={t("novelMerge.compose.movePosition")}
+                  max={maxPosition}
+                  min={1}
+                  onChange={value => setPosition(String(value))}
+                  onKeyDown={event => { if (event.key === "Enter" && validPosition) move(positionNumber); }}
+                  size="xs"
+                  step={1}
+                  value={position}
+                />
                 <Button disabled={!validPosition} onClick={() => move(positionNumber)} size="xs" variant="default">{t("novelMerge.compose.move")}</Button>
                 <IconButton disabled={firstSelectedIndex <= 0} label={t("novelMerge.compose.moveUp")} onClick={() => move(firstSelectedIndex)} size="sm"><ChevronUpIcon /></IconButton>
                 <IconButton disabled={firstSelectedIndex >= composition.length - selectedFinalEntries.length} label={t("novelMerge.compose.moveDown")} onClick={() => move(firstSelectedIndex + 2)} size="sm"><ChevronDownIcon /></IconButton>

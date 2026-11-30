@@ -81,6 +81,13 @@ async function withTimeout<T>(
   }
 }
 
+export function globalSearchTaskDedupeKey(
+  pluginId: string,
+  term: string,
+): string {
+  return `source.globalSearch:${pluginId}:${term}`;
+}
+
 /**
  * Fan a single search query across every installed plugin with three search
  * executors, separate from the download queue. Returns the per-plugin results
@@ -120,7 +127,7 @@ export async function globalSearch(
         priority: "user",
         title: options.taskTitle?.(plugin) ?? plugin.name,
         subject: { path: term },
-        dedupeKey: `source.globalSearch:${plugin.id}:${term}`,
+        dedupeKey: globalSearchTaskDedupeKey(plugin.id, term),
         run: async (context) => {
           const executor = context.executor ?? "immediate";
           const attemptController = new AbortController();

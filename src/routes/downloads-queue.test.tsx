@@ -1,4 +1,4 @@
-import { MantineProvider } from "@mantine/core";
+import { Button, MantineProvider } from "@mantine/core";
 import { load } from "cheerio";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -67,8 +67,9 @@ vi.mock("../lib/tasks/source-access-coordinator", () => ({
   openSourceAccessBrowser: vi.fn(), sourceAccessBlockSourceNames: () => [],
 }));
 
+import { collectElements, mountBackNavigationHarness } from "../lib/android-back-navigation.test-support";
 import { TaskScheduler } from "../lib/tasks/scheduler";
-import { DownloadsQueueView } from "./downloads-queue";
+import { DownloadsQueueView, TaskSortSheet } from "./downloads-queue";
 
 function chapter(id: number, novelId: number, status: TaskRecord["status"], queueIndex?: number): TaskRecord {
   return {
@@ -591,5 +592,22 @@ it("enables Clear errors for persisted attention failures and clears both failed
   } finally {
     state.failures = [];
     clearFailedSpy.mockRestore();
+  }
+});
+
+it("renders task and source sort menu items as Mantine Button controls", async () => {
+  let tree: ReturnType<typeof TaskSortSheet> | undefined;
+  function Probe() {
+    tree = TaskSortSheet({ onClose: vi.fn(), opened: true });
+    return null;
+  }
+  const harness = mountBackNavigationHarness();
+  try {
+    await harness.render(<Probe />);
+    const buttons = collectElements(tree).filter((element) => element.type === Button);
+    expect(buttons).toHaveLength(8);
+    expect(buttons.every((button) => button.props.className === "norea-task-sort-option")).toBe(true);
+  } finally {
+    await harness.unmount();
   }
 });

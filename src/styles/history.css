@@ -76,10 +76,11 @@
 
 .norea-history-progress-bar {
   background: var(--norea-color-accent);
+  clip-path: inset(0 calc(100% - var(--norea-history-progress)) 0 0);
   display: block;
   height: 100%;
-  transition: width var(--norea-duration-base) var(--norea-ease-standard);
-  width: var(--norea-history-progress);
+  transition: clip-path var(--norea-duration-base) var(--norea-ease-standard);
+  width: 100%;
 }
 
 .norea-history-progress-bar[data-status="finished"] {

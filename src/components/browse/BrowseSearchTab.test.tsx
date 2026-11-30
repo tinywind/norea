@@ -1,11 +1,16 @@
 import { MantineProvider } from "@mantine/core";
+import { QueryClient } from "@tanstack/react-query";
 import { load } from "cheerio";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { GlobalSearchResult } from "../../lib/plugins/global-search";
+import {
+  globalSearchTaskDedupeKey,
+  type GlobalSearchResult,
+} from "../../lib/plugins/global-search";
 import type { Plugin } from "../../lib/plugins/types";
 import type { SourceAccessConfirmation } from "../../lib/tasks/scheduler";
 import type { SourceAccessBlock } from "../../lib/tasks/source-access-gate";
+import type { TaskRecord } from "../../lib/tasks/task-types";
 
 const mocks = vi.hoisted(() => ({ blocks: [] as SourceAccessBlock[] }));
 
@@ -16,13 +21,14 @@ vi.mock("../../lib/tasks/hooks", () => ({
 }));
 
 import {
+  cancelStaleGlobalSearchQueries,
+  globalSearchQueryKey,
   isAccessFailure,
   isCloudflareError,
   retryOnSourceAccessConfirmed,
   SearchFailures,
   SearchResultSection,
   sortSourceResults,
-  withRetryPluginId,
 } from "./BrowseSearchTab";
 
 function plugin(id: string): Plugin {
@@ -56,18 +62,62 @@ function renderFailures(failures: { error: string; plugin: Plugin }[]) {
 const buttonLabels = ($: ReturnType<typeof load>) =>
   $("button").map((_, button) => $(button).attr("aria-label") ?? $(button).text()).get();
 
-describe("withRetryPluginId", () => {
-  it("queues only the requested source for retry", () => {
-    expect(withRetryPluginId([], "source-b")).toEqual(["source-b"]);
-  });
+describe("cancelStaleGlobalSearchQueries", () => {
+  it("cancels stale in-flight queries and matching scheduler tasks while preserving active and settled queries", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    let resolveA!: (value: GlobalSearchResult) => void;
+    let resolveB!: (value: GlobalSearchResult) => void;
+    const fetchA = queryClient
+      .fetchQuery({
+        queryKey: globalSearchQueryKey("dragon", "source-a"),
+        queryFn: () => new Promise<GlobalSearchResult>((resolve) => { resolveA = resolve; }),
+      })
+      .catch(() => undefined);
+    const fetchB = queryClient
+      .fetchQuery({
+        queryKey: globalSearchQueryKey("dragon", "source-b"),
+        queryFn: () => new Promise<GlobalSearchResult>((resolve) => { resolveB = resolve; }),
+      })
+      .catch(() => undefined);
+    queryClient.setQueryData(globalSearchQueryKey("dragon", "source-c"), result("source-c", 2));
 
-  it("keeps other pending retries when another source is retried", () => {
-    expect(withRetryPluginId(["source-a"], "source-b")).toEqual(["source-a", "source-b"]);
-  });
+    const tasks = new Map<string, TaskRecord>([
+      [
+        globalSearchTaskDedupeKey("source-a", "dragon"),
+        { id: "task-a", status: "running" } as TaskRecord,
+      ],
+      [
+        globalSearchTaskDedupeKey("source-b", "dragon"),
+        { id: "task-b", status: "queued" } as TaskRecord,
+      ],
+    ]);
+    const scheduler = {
+      cancel: vi.fn(() => true),
+      getTaskByDedupeKey: (dedupeKey: string) => tasks.get(dedupeKey),
+    };
 
-  it("keeps the same list when the source is already queued", () => {
-    const current = ["source-a"];
-    expect(withRetryPluginId(current, "source-a")).toBe(current);
+    // Narrowing scope to source-a cancels only source-b, keeping source-a running and source-c cached.
+    cancelStaleGlobalSearchQueries(queryClient, scheduler, "dragon", ["source-a"]);
+    expect(scheduler.cancel).toHaveBeenCalledExactlyOnceWith("task-b");
+    expect(queryClient.getQueryState(globalSearchQueryKey("dragon", "source-a"))?.fetchStatus).toBe("fetching");
+    expect(queryClient.getQueryState(globalSearchQueryKey("dragon", "source-b"))?.fetchStatus).toBe("idle");
+    expect(queryClient.getQueryData(globalSearchQueryKey("dragon", "source-c"))).toEqual(result("source-c", 2));
+
+    // Changing the search query cancels the remaining in-flight search for "dragon".
+    scheduler.cancel.mockClear();
+    cancelStaleGlobalSearchQueries(queryClient, scheduler, "sword", ["source-a"]);
+    expect(scheduler.cancel).toHaveBeenCalledExactlyOnceWith("task-a");
+    expect(queryClient.getQueryState(globalSearchQueryKey("dragon", "source-a"))?.fetchStatus).toBe("idle");
+
+    // Resolving cancelled promises afterward must not write stale errors or data into the cache.
+    resolveA(result("source-a", 1));
+    resolveB({ ...result("source-b", 0), error: "Task was cancelled." });
+    await Promise.all([fetchA, fetchB]);
+    expect(queryClient.getQueryData(globalSearchQueryKey("dragon", "source-a"))).toBeUndefined();
+    expect(queryClient.getQueryData(globalSearchQueryKey("dragon", "source-b"))).toBeUndefined();
+    queryClient.clear();
   });
 });
 

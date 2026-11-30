@@ -9,7 +9,7 @@ import {
   Stack,
   Text,
 } from "@mantine/core";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { BlockingLoadingOverlay, StateView } from "../AppFrame";
 import { ChipButton } from "../ChipButton";
@@ -44,6 +44,7 @@ import { useTranslation } from "../../i18n";
 import { registerPageBackNavigationHandler } from "../../lib/android-back-navigation";
 import {
   globalSearch,
+  globalSearchTaskDedupeKey,
   type GlobalSearchResult,
 } from "../../lib/plugins/global-search";
 import { enqueueOpenNovelFromSourceTask } from "../../lib/plugins/open-novel-task";
@@ -63,9 +64,68 @@ import { useBrowseStore, type GlobalSearchSort } from "../../store/browse";
 import "../../styles/browse.css";
 
 const PREVIEW_RESULT_COUNT = 20;
-const activeSearchControllers = new Map<string, Set<AbortController>>();
-const activeSearchControllerPluginIds = new Map<AbortController, Set<string>>();
-const activeSearchPluginIds = new Map<string, Set<string>>();
+export const GLOBAL_SEARCH_QUERY_PREFIX = ["browse", "global-search"] as const;
+
+export function globalSearchQueryKey(query: string, pluginId: string) {
+  return [...GLOBAL_SEARCH_QUERY_PREFIX, query, pluginId] as const;
+}
+
+/**
+ * Cancels in-flight global search queries and their queued/running scheduler
+ * tasks when the query or source scope changes. Unmounting does not call this,
+ * so switching Browse tabs preserves in-flight searches in the query cache.
+ */
+export function cancelStaleGlobalSearchQueries(
+  queryClient: QueryClient,
+  scheduler: Pick<TaskScheduler, "cancel" | "getTaskByDedupeKey">,
+  activeQuery: string,
+  activePluginIds: readonly string[],
+): void {
+  const activePlugins = new Set(activePluginIds);
+  const cachedQueries = queryClient.getQueryCache().findAll({
+    queryKey: GLOBAL_SEARCH_QUERY_PREFIX,
+  });
+
+  for (const query of cachedQueries) {
+    if (query.state.fetchStatus !== "fetching") continue;
+    const [, , staleQuery, stalePluginId] = query.queryKey;
+    if (typeof staleQuery !== "string" || typeof stalePluginId !== "string") {
+      continue;
+    }
+    if (
+      activeQuery !== "" &&
+      staleQuery === activeQuery &&
+      activePlugins.has(stalePluginId)
+    ) {
+      continue;
+    }
+    void queryClient.cancelQueries({ queryKey: query.queryKey, exact: true });
+    const task = scheduler.getTaskByDedupeKey(
+      globalSearchTaskDedupeKey(stalePluginId, staleQuery),
+    );
+    if (task && (task.status === "queued" || task.status === "running")) {
+      scheduler.cancel(task.id);
+    }
+  }
+}
+
+async function searchSinglePlugin(
+  plugin: Plugin,
+  query: string,
+  taskTitle: string,
+): Promise<GlobalSearchResult> {
+  const results = await globalSearch(pluginManager, query, {
+    plugins: [plugin],
+    taskTitle: () => taskTitle,
+  });
+  return (
+    results[0] ?? {
+      pluginId: plugin.id,
+      pluginName: plugin.name,
+      novels: [],
+    }
+  );
+}
 
 interface SourceResult {
   plugin: Plugin;
@@ -134,97 +194,6 @@ export function sortSourceResults(
       a.plugin.id.localeCompare(b.plugin.id)
     );
   });
-}
-
-function hasSameStringItems(
-  current: readonly string[],
-  next: readonly string[],
-): boolean {
-  if (current.length !== next.length) return false;
-  const nextItems = new Set(next);
-  return current.every((item) => nextItems.has(item));
-}
-
-export function withRetryPluginId(
-  current: string[],
-  pluginId: string,
-): string[] {
-  return current.includes(pluginId) ? current : [...current, pluginId];
-}
-
-function getActivePluginIds(searchKey: string): string[] {
-  return [...(activeSearchPluginIds.get(searchKey) ?? new Set<string>())];
-}
-
-function registerActiveSearch(
-  searchKey: string,
-  controller: AbortController,
-  pluginIds: readonly string[],
-): void {
-  const controllers =
-    activeSearchControllers.get(searchKey) ?? new Set<AbortController>();
-  controllers.add(controller);
-  activeSearchControllers.set(searchKey, controllers);
-  activeSearchControllerPluginIds.set(controller, new Set(pluginIds));
-
-  const activeIds =
-    activeSearchPluginIds.get(searchKey) ?? new Set<string>();
-  for (const pluginId of pluginIds) {
-    activeIds.add(pluginId);
-  }
-  activeSearchPluginIds.set(searchKey, activeIds);
-}
-
-function completeActiveSearchPlugin(
-  searchKey: string,
-  controller: AbortController,
-  pluginId: string,
-): string[] {
-  activeSearchControllerPluginIds.get(controller)?.delete(pluginId);
-  const activeIds = activeSearchPluginIds.get(searchKey);
-  if (!activeIds) return [];
-  activeIds.delete(pluginId);
-  if (activeIds.size === 0) {
-    activeSearchPluginIds.delete(searchKey);
-    return [];
-  }
-  return [...activeIds];
-}
-
-function completeActiveSearch(
-  searchKey: string,
-  controller: AbortController,
-): string[] {
-  const controllers = activeSearchControllers.get(searchKey);
-  controllers?.delete(controller);
-  if (controllers?.size === 0) {
-    activeSearchControllers.delete(searchKey);
-  }
-
-  const activeIds = activeSearchPluginIds.get(searchKey);
-  const pluginIds = activeSearchControllerPluginIds.get(controller) ?? new Set();
-  activeSearchControllerPluginIds.delete(controller);
-  if (!activeIds) return [];
-  for (const pluginId of pluginIds) {
-    activeIds.delete(pluginId);
-  }
-  if (activeIds.size === 0) {
-    activeSearchPluginIds.delete(searchKey);
-    return [];
-  }
-  return [...activeIds];
-}
-
-function abortSearchesExcept(searchKey: string): void {
-  for (const [activeKey, controllers] of activeSearchControllers) {
-    if (activeKey === searchKey) continue;
-    for (const controller of controllers) {
-      controller.abort();
-      activeSearchControllerPluginIds.delete(controller);
-    }
-    activeSearchControllers.delete(activeKey);
-    activeSearchPluginIds.delete(activeKey);
-  }
 }
 
 type ScopeMode = "all" | "pinned" | "selected";
@@ -647,14 +616,10 @@ export function BrowseSearchTab({
   const setLastUsedPluginId = useBrowseStore((s) => s.setLastUsedPluginId);
   const pinnedPluginIds = useBrowseStore((s) => s.pinnedPluginIds);
   const togglePinnedPlugin = useBrowseStore((s) => s.togglePinnedPlugin);
-  const currentSearchKey = useBrowseStore((s) => s.globalSearch.searchKey);
-  const globalSearchState = useBrowseStore((s) => s.globalSearch);
-  const beginGlobalSearch = useBrowseStore((s) => s.beginGlobalSearch);
-  const appendGlobalSearchResult = useBrowseStore(
-    (s) => s.appendGlobalSearchResult,
+  const lastGlobalSearchQuery = useBrowseStore((s) => s.lastGlobalSearchQuery);
+  const setLastGlobalSearchQuery = useBrowseStore(
+    (s) => s.setLastGlobalSearchQuery,
   );
-  const finishGlobalSearch = useBrowseStore((s) => s.finishGlobalSearch);
-  const clearGlobalSearch = useBrowseStore((s) => s.clearGlobalSearch);
   const [suppressedRouteQuery, setSuppressedRouteQuery] = useState<
     string | null
   >(null);
@@ -665,7 +630,7 @@ export function BrowseSearchTab({
   const restoredQuery = restoreSuppressed
     ? ""
     : routeQuery === ""
-      ? globalSearchState.query
+      ? lastGlobalSearchQuery
       : query;
   const [search, setSearch] = useState(restoredQuery);
   const [openingKey, setOpeningKey] = useState<string | null>(null);
@@ -676,8 +641,6 @@ export function BrowseSearchTab({
   const [selectedPluginIds, setSelectedPluginIds] = useState<string[]>([]);
   const sort = useBrowseStore((s) => s.globalSearchSort);
   const setSort = useBrowseStore((s) => s.setGlobalSearchSort);
-  const [retryPluginIds, setRetryPluginIds] = useState<string[]>([]);
-  const [activePluginIds, setActivePluginIds] = useState<string[]>([]);
   const trimmedQuery = restoredQuery.trim();
   const installedPlugins = useMemo(
     () => sortPluginsByName(installedPluginSnapshot ?? pluginManager.list()),
@@ -696,55 +659,67 @@ export function BrowseSearchTab({
     }
     return installedPlugins;
   }, [installedPlugins, pinnedPluginIds, scopeMode, selectedPluginIds]);
-  const searchKey = JSON.stringify([
-    trimmedQuery,
-    scopedPlugins.map((plugin) => plugin.id).sort(),
-  ]);
-  const isCurrentSearch =
-    trimmedQuery !== "" && globalSearchState.searchKey === searchKey;
-  const results = isCurrentSearch ? globalSearchState.results : [];
-  const activePluginIdSet = useMemo(
-    () => new Set(isCurrentSearch ? activePluginIds : []),
-    [activePluginIds, isCurrentSearch],
-  );
-  const retryPluginIdSet = useMemo(
-    () => new Set(isCurrentSearch ? retryPluginIds : []),
-    [isCurrentSearch, retryPluginIds],
-  );
-  const resultMap = useMemo(
-    () => new Map(results.map((row) => [row.pluginId, row])),
-    [results],
-  );
-  const resultPluginIds = useMemo(
-    () =>
-      new Set(
-        results
-          .filter((row) => !retryPluginIdSet.has(row.pluginId))
-          .map((row) => row.pluginId),
-      ),
-    [results, retryPluginIdSet],
+  const scopedPluginIds = useMemo(
+    () => scopedPlugins.map((plugin) => plugin.id),
+    [scopedPlugins],
   );
   const hasSearchTerm = trimmedQuery !== "";
-  const pendingPlugins = hasSearchTerm
-    ? scopedPlugins.filter(
-        (plugin) => activePluginIdSet.has(plugin.id) || retryPluginIdSet.has(plugin.id),
-      )
-    : [];
+  const searchQueries = useQueries({
+    queries: hasSearchTerm
+      ? scopedPlugins.map((plugin) => ({
+          meta: { errorPresentation: "inline" },
+          queryKey: globalSearchQueryKey(trimmedQuery, plugin.id),
+          queryFn: () =>
+            searchSinglePlugin(
+              plugin,
+              trimmedQuery,
+              t("tasks.task.globalSearch", {
+                query: trimmedQuery,
+                source: plugin.name,
+              }),
+            ),
+          staleTime: Infinity,
+          retry: false,
+          refetchOnMount: false,
+          refetchOnReconnect: false,
+          refetchOnWindowFocus: false,
+        }))
+      : [],
+  });
+  const pendingPlugins = useMemo(() => {
+    if (!hasSearchTerm) return [];
+    const pending: Plugin[] = [];
+    for (let index = 0; index < scopedPlugins.length; index += 1) {
+      if (searchQueries[index]?.isFetching) {
+        pending.push(scopedPlugins[index]!);
+      }
+    }
+    return pending;
+  }, [hasSearchTerm, scopedPlugins, searchQueries]);
   const pendingCount = pendingPlugins.length;
-  const settledResults = useMemo<SourceResult[]>(
-    () =>
-      hasSearchTerm
-        ? scopedPlugins.flatMap((plugin) => {
-            const result = resultMap.get(plugin.id);
-            return result &&
-              !activePluginIdSet.has(plugin.id) &&
-              !retryPluginIdSet.has(plugin.id)
-              ? [{ plugin, result }]
-              : [];
-          })
-        : [],
-    [activePluginIdSet, hasSearchTerm, resultMap, retryPluginIdSet, scopedPlugins],
-  );
+  const settledResults = useMemo<SourceResult[]>(() => {
+    if (!hasSearchTerm) return [];
+    const settled: SourceResult[] = [];
+    for (let index = 0; index < scopedPlugins.length; index += 1) {
+      const plugin = scopedPlugins[index]!;
+      const queryResult = searchQueries[index];
+      if (!queryResult || queryResult.isFetching) continue;
+      if (queryResult.data) {
+        settled.push({ plugin, result: queryResult.data });
+      } else if (queryResult.error) {
+        settled.push({
+          plugin,
+          result: {
+            pluginId: plugin.id,
+            pluginName: plugin.name,
+            novels: [],
+            error: describeError(queryResult.error),
+          },
+        });
+      }
+    }
+    return settled;
+  }, [hasSearchTerm, scopedPlugins, searchQueries]);
   const sourcesWithResults = useMemo(
     () =>
       sortSourceResults(
@@ -790,17 +765,6 @@ export function BrowseSearchTab({
     settledResults.length === scopedPlugins.length &&
     sourcesWithResults.length === 0 &&
     failures.length === 0;
-  const pluginsToSearch = useMemo(
-    () =>
-      hasSearchTerm
-        ? scopedPlugins.filter(
-            (plugin) =>
-              !resultPluginIds.has(plugin.id) &&
-              !activePluginIdSet.has(plugin.id),
-          )
-        : [],
-    [activePluginIdSet, hasSearchTerm, resultPluginIds, scopedPlugins],
-  );
 
   useEffect(() => {
     setSearch(restoredQuery);
@@ -825,119 +789,22 @@ export function BrowseSearchTab({
 
   useEffect(() => {
     setOpenError(null);
-
-    if (trimmedQuery === "") {
-      abortSearchesExcept("");
-      setActivePluginIds((current) => (current.length === 0 ? current : []));
-      setRetryPluginIds((current) => (current.length === 0 ? current : []));
-      clearGlobalSearch();
-      return;
+    if (trimmedQuery !== "") {
+      setLastGlobalSearchQuery(trimmedQuery);
     }
-
-    abortSearchesExcept(searchKey);
-    setActivePluginIds((current) => {
-      const next = getActivePluginIds(searchKey);
-      return hasSameStringItems(current, next) ? current : next;
-    });
-
-    if (currentSearchKey !== searchKey) {
-      beginGlobalSearch({
-        query: trimmedQuery,
-        searchKey,
-        results: [],
-        searching: pluginsToSearch.length > 0,
-        totalPluginCount: scopedPlugins.length,
-      });
-    } else if (pluginsToSearch.length > 0 && !globalSearchState.searching) {
-      beginGlobalSearch({
-        ...globalSearchState,
-        searching: true,
-        totalPluginCount: Math.max(
-          globalSearchState.totalPluginCount,
-          scopedPlugins.length,
-        ),
-      });
+    if (trimmedQuery === "" || installedPlugins.length > 0) {
+      cancelStaleGlobalSearchQueries(
+        queryClient,
+        taskScheduler,
+        trimmedQuery,
+        scopedPluginIds,
+      );
     }
-
-    const activeIdsNow = new Set(getActivePluginIds(searchKey));
-    const resultIdsNow = new Set(
-      (currentSearchKey === searchKey ? globalSearchState.results : [])
-        .filter((row) => !retryPluginIdSet.has(row.pluginId))
-        .map((row) => row.pluginId),
-    );
-    const pluginsToStart = pluginsToSearch.filter(
-      (plugin) =>
-        !activeIdsNow.has(plugin.id) && !resultIdsNow.has(plugin.id),
-    );
-    if (pluginsToStart.length === 0) return;
-
-    const controller = new AbortController();
-    const pluginIds = pluginsToStart.map((plugin) => plugin.id);
-    registerActiveSearch(searchKey, controller, pluginIds);
-    setActivePluginIds((current) => {
-      const next = getActivePluginIds(searchKey);
-      return hasSameStringItems(current, next) ? current : next;
-    });
-    setRetryPluginIds((current) => {
-      const next = current.filter((pluginId) => !pluginIds.includes(pluginId));
-      return hasSameStringItems(current, next) ? current : next;
-    });
-
-    globalSearch(pluginManager, trimmedQuery, {
-      plugins: pluginsToStart,
-      signal: controller.signal,
-      taskTitle: (plugin) =>
-        t("tasks.task.globalSearch", {
-          query: trimmedQuery,
-          source: plugin.name,
-        }),
-      onResult: (result) => {
-        if (controller.signal.aborted) return;
-        appendGlobalSearchResult(searchKey, result);
-        const remainingPluginIds = completeActiveSearchPlugin(
-          searchKey,
-          controller,
-          result.pluginId,
-        );
-        setActivePluginIds((current) =>
-          hasSameStringItems(current, remainingPluginIds)
-            ? current
-            : remainingPluginIds,
-        );
-        if (remainingPluginIds.length === 0) {
-          finishGlobalSearch(searchKey);
-        }
-      },
-    })
-      .catch(() => {
-        // Per-plugin errors fold into GlobalSearchResult rows.
-      })
-      .finally(() => {
-        const remainingPluginIds = completeActiveSearch(
-          searchKey,
-          controller,
-        );
-        if (controller.signal.aborted) return;
-        setActivePluginIds((current) =>
-          hasSameStringItems(current, remainingPluginIds)
-            ? current
-            : remainingPluginIds,
-        );
-        if (remainingPluginIds.length === 0) {
-          finishGlobalSearch(searchKey);
-        }
-      });
   }, [
-    appendGlobalSearchResult,
-    beginGlobalSearch,
-    clearGlobalSearch,
-    currentSearchKey,
-    finishGlobalSearch,
-    globalSearchState,
-    pluginsToSearch,
-    retryPluginIdSet,
-    scopedPlugins.length,
-    searchKey,
+    installedPlugins.length,
+    queryClient,
+    scopedPluginIds,
+    setLastGlobalSearchQuery,
     trimmedQuery,
   ]);
 
@@ -1013,8 +880,10 @@ export function BrowseSearchTab({
   const submitSearch = () => {
     const nextQuery = search.trim();
     if (nextQuery === "") {
-      setSuppressedRouteQuery(routeQuery || globalSearchState.query || null);
-      clearGlobalSearch();
+      setSuppressedRouteQuery(routeQuery || lastGlobalSearchQuery || null);
+      setLastGlobalSearchQuery("");
+      cancelStaleGlobalSearchQueries(queryClient, taskScheduler, "", []);
+      queryClient.removeQueries({ queryKey: GLOBAL_SEARCH_QUERY_PREFIX });
     } else {
       setSuppressedRouteQuery(null);
     }
@@ -1036,14 +905,31 @@ export function BrowseSearchTab({
   );
 
   const retryFailed = useCallback(() => {
-    setRetryPluginIds((current) =>
-      hasSameStringItems(current, failedPluginIds) ? current : failedPluginIds,
-    );
-  }, [failedPluginIds]);
+    if (!trimmedQuery) return;
+    for (const pluginId of failedPluginIds) {
+      void queryClient.refetchQueries(
+        {
+          queryKey: globalSearchQueryKey(trimmedQuery, pluginId),
+          exact: true,
+        },
+        { cancelRefetch: false },
+      );
+    }
+  }, [failedPluginIds, queryClient, trimmedQuery]);
 
-  const retrySource = useCallback((pluginId: string) => {
-    setRetryPluginIds((current) => withRetryPluginId(current, pluginId));
-  }, []);
+  const retrySource = useCallback(
+    (pluginId: string) => {
+      if (!trimmedQuery) return;
+      void queryClient.refetchQueries(
+        {
+          queryKey: globalSearchQueryKey(trimmedQuery, pluginId),
+          exact: true,
+        },
+        { cancelRefetch: false },
+      );
+    },
+    [queryClient, trimmedQuery],
+  );
 
   useEffect(() => {
     if (accessFailedPluginIds.length === 0) return;

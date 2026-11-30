@@ -5,7 +5,6 @@ import {
   normalizeSourceRequestTimeoutSeconds,
   setConfiguredSourceRequestTimeoutSeconds,
 } from "../lib/http/request-timeout";
-import type { GlobalSearchResult } from "../lib/plugins/global-search";
 import { taskScheduler } from "../lib/tasks/scheduler";
 import type { LibraryDisplayMode } from "./library";
 
@@ -70,22 +69,6 @@ function normalizeGlobalSearchSort(value: unknown): GlobalSearchSort {
   return value === "name" ? "name" : "pinned";
 }
 
-interface BrowseGlobalSearchState {
-  query: string;
-  searchKey: string;
-  results: GlobalSearchResult[];
-  searching: boolean;
-  totalPluginCount: number;
-}
-
-const EMPTY_GLOBAL_SEARCH: BrowseGlobalSearchState = {
-  query: "",
-  searchKey: "",
-  results: [],
-  searching: false,
-  totalPluginCount: 0,
-};
-
 interface BrowseState {
   /**
    * URL pending insertion via the Add Repository modal, set by
@@ -107,7 +90,8 @@ interface BrowseState {
   sourceNovelsPerRow: number;
   /** Install newer versions from each plugin's publisher without asking. */
   autoUpdateExtensions: boolean;
-  globalSearch: BrowseGlobalSearchState;
+  /** Unpersisted last submitted global search text restored across Browse tab switches. */
+  lastGlobalSearchQuery: string;
   setPendingRepoUrl: (url: string | null) => void;
   clearPendingRepoUrl: () => void;
   setPluginLanguageFilter: (languages: string[]) => void;
@@ -120,13 +104,7 @@ interface BrowseState {
   setSourceDisplayMode: (mode: LibraryDisplayMode) => void;
   setSourceNovelsPerRow: (novelsPerRow: number) => void;
   setAutoUpdateExtensions: (enabled: boolean) => void;
-  beginGlobalSearch: (search: BrowseGlobalSearchState) => void;
-  appendGlobalSearchResult: (
-    searchKey: string,
-    result: GlobalSearchResult,
-  ) => void;
-  finishGlobalSearch: (searchKey: string) => void;
-  clearGlobalSearch: () => void;
+  setLastGlobalSearchQuery: (query: string) => void;
 }
 
 export const useBrowseStore = create<BrowseState>()(
@@ -144,7 +122,7 @@ export const useBrowseStore = create<BrowseState>()(
       sourceDisplayMode: DEFAULT_SOURCE_DISPLAY_MODE,
       sourceNovelsPerRow: DEFAULT_SOURCE_NOVELS_PER_ROW,
       autoUpdateExtensions: false,
-      globalSearch: EMPTY_GLOBAL_SEARCH,
+      lastGlobalSearchQuery: "",
       setPendingRepoUrl: (pendingRepoUrl) => set({ pendingRepoUrl }),
       clearPendingRepoUrl: () => set({ pendingRepoUrl: null }),
       setPluginLanguageFilter: (pluginLanguageFilter) =>
@@ -192,32 +170,8 @@ export const useBrowseStore = create<BrowseState>()(
           sourceNovelsPerRow: normalizeSourceNovelsPerRow(sourceNovelsPerRow),
         }),
       setAutoUpdateExtensions: (autoUpdateExtensions) => set({ autoUpdateExtensions }),
-      beginGlobalSearch: (globalSearch) => set({ globalSearch }),
-      appendGlobalSearchResult: (searchKey, result) =>
-        set((state) => {
-          if (state.globalSearch.searchKey !== searchKey) return state;
-          const results = state.globalSearch.results.filter(
-            (row) => row.pluginId !== result.pluginId,
-          );
-          return {
-            globalSearch: {
-              ...state.globalSearch,
-              results: [...results, result],
-            },
-          };
-        }),
-      finishGlobalSearch: (searchKey) =>
-        set((state) =>
-          state.globalSearch.searchKey === searchKey
-            ? {
-                globalSearch: {
-                  ...state.globalSearch,
-                  searching: false,
-                },
-              }
-            : state,
-        ),
-      clearGlobalSearch: () => set({ globalSearch: EMPTY_GLOBAL_SEARCH }),
+      setLastGlobalSearchQuery: (lastGlobalSearchQuery) =>
+        set({ lastGlobalSearchQuery }),
     }),
     {
       name: "browse-plugin-settings",

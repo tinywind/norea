@@ -511,7 +511,6 @@ html[data-norea-keyboard="open"] .norea-mobile-nav {
 .norea-mobile-nav-link .norea-rail-icon {
   border-radius: var(--norea-radius-full);
   height: 1.75rem;
-  transition: background-color var(--norea-duration-fast) var(--norea-ease-standard);
   width: 3.5rem;
 }
 

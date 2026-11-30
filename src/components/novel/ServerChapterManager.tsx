@@ -1,4 +1,4 @@
-import { Badge, Group, Indicator, Loader, Pagination, Stack, Text } from "@mantine/core";
+import { Badge, Checkbox, Group, Indicator, Loader, Pagination, Stack, Text } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { NovelDetailRecord } from "../../db/queries/novel";
@@ -120,7 +120,7 @@ export function ServerChapterManager({ source, name, onClose }: { source: Server
         {!chapters.isPending && !error && !rows.length ? <StateView title={t("contentSync.noServerChapters")} /> : null}
         <div className="norea-server-chapter-list" aria-label={t("contentSync.serverChapters")}>
           {rows.map(chapter => <label className="norea-server-chapter-row" key={chapter.id}>
-            <input type="checkbox" checked={selected.has(chapter.id)} disabled={unavailable} onChange={() => setSelected(current => {
+            <Checkbox aria-label={chapter.name} checked={selected.has(chapter.id)} disabled={unavailable} onChange={() => setSelected(current => {
               const next = new Set(current); if (next.has(chapter.id)) next.delete(chapter.id); else next.add(chapter.id); return next;
             })} />
             <span className="norea-server-chapter-number">{chapter.chapterNumber ?? chapter.position}</span>

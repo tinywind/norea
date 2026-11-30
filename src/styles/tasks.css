@@ -46,22 +46,10 @@
   padding: var(--norea-space-1) var(--norea-space-2);
 }
 
-.norea-task-sort-section button {
-  background: transparent;
-  border: 0;
-  border-radius: var(--norea-radius-md);
+.norea-task-sort-option {
   color: var(--norea-color-ink);
-  cursor: pointer;
-  font: inherit;
-  min-height: 2rem;
-  padding: var(--norea-space-2);
-  text-align: left;
-}
-
-@media (hover: hover) {
-  .norea-task-sort-section button:hover {
-    background: var(--norea-color-surface-raised);
-  }
+  font-weight: var(--norea-weight-regular);
+  padding-inline: var(--norea-space-2);
 }
 
 .norea-task-shell {

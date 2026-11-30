@@ -1,4 +1,4 @@
-import { Stack } from "@mantine/core";
+import { Radio, Stack } from "@mantine/core";
 import { useId, useState } from "react";
 import type { NovelDownloadGoal } from "../db/queries/novel-download-goal";
 import { useTranslation } from "../i18n";
@@ -24,8 +24,14 @@ export function DownloadGoalChoices({ current, disabled, onChoose }: DownloadGoa
     return (
       <SettingsFieldRow description={subtitle} key={choice.kind} label={title}>
         <label className="norea-download-goal-radio-target">
-          <input aria-label={title} checked={selected} className="norea-download-goal-radio"
-            disabled={disabled} name={groupId} onChange={() => onChoose(choice)} type="radio" value={choice.kind} />
+          <Radio
+            aria-label={title}
+            checked={selected}
+            disabled={disabled}
+            name={groupId}
+            onChange={() => onChoose(choice)}
+            value={choice.kind}
+          />
         </label>
       </SettingsFieldRow>
     );

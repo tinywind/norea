@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Button, Loader, Progress, Stack } from "@mantine/core";
 import { PageFrame, PageHeader, StateView } from "../components/AppFrame";
@@ -23,6 +29,8 @@ import {
   listLibraryUpdatesPage,
   type LibraryUpdateEntry,
   type LibraryUpdatesCursor,
+  type LibraryUpdatesPage,
+  type LibraryUpdatesScope,
 } from "../db/queries/chapter";
 import {
   enqueueChapterDownload,
@@ -34,10 +42,7 @@ import {
   cancelLibraryUpdateCheck,
   checkForNewChapters,
 } from "../lib/updates/check-library-updates";
-import {
-  getUpdatesIndexRevision,
-  subscribeUpdatesIndexChanges,
-} from "../lib/updates/update-index-events";
+import { subscribeUpdatesIndexChanges } from "../lib/updates/update-index-events";
 import { isAbortError } from "../lib/abort";
 import { describeError } from "../lib/errors";
 import { formatRelativeTimeForLocale, useTranslation, type AppLocale } from "../i18n";
@@ -49,9 +54,56 @@ import "../styles/updates.css";
 
 const UPDATES_PAGE_SIZE = 100;
 const UPDATES_INDEX_REFRESH_DEBOUNCE_MS = 500;
-const UPDATES_INDEX_REFRESH_LIMIT = UPDATES_PAGE_SIZE;
 const LOAD_MORE_THRESHOLD_PX = 480;
 const APP_SCROLL_SELECTOR = ".norea-app-scroll";
+export const UPDATES_LIST_KEY = ["updates", "list"] as const;
+const LAST_CHECKED_KEY = ["updates", "last-checked"] as const;
+
+export function updatesListQueryKey(view: LibraryUpdatesScope) {
+  return [...UPDATES_LIST_KEY, view] as const;
+}
+
+export type UpdatesInfiniteData = InfiniteData<
+  LibraryUpdatesPage,
+  LibraryUpdatesCursor | null
+>;
+
+function uniqueByChapter(
+  pages: readonly LibraryUpdatesPage[] | undefined,
+): LibraryUpdateEntry[] {
+  if (!pages || pages.length === 0) return [];
+  const seen = new Set<number>();
+  const rows: LibraryUpdateEntry[] = [];
+  for (const page of pages) {
+    for (const entry of page.updates) {
+      if (seen.has(entry.chapterId)) continue;
+      seen.add(entry.chapterId);
+      rows.push(entry);
+    }
+  }
+  return rows;
+}
+
+export function markUpdatesPagesDownloaded(
+  data: UpdatesInfiniteData | undefined,
+  chapterIds: ReadonlySet<number>,
+): UpdatesInfiniteData | undefined {
+  if (!data || chapterIds.size === 0) return data;
+  let changed = false;
+  const pages = data.pages.map((page) => {
+    let updated: LibraryUpdateEntry[] | null = null;
+    for (let index = 0; index < page.updates.length; index += 1) {
+      const row = page.updates[index]!;
+      if (!chapterIds.has(row.chapterId) || row.isDownloaded) continue;
+      updated ??= [...page.updates];
+      updated[index] = { ...row, isDownloaded: true };
+    }
+    if (!updated) return page;
+    changed = true;
+    return { ...page, updates: updated };
+  });
+  return changed ? { ...data, pages } : data;
+}
 
 function getUpdatesScrollElement(): HTMLElement | null {
   return document.querySelector<HTMLElement>(APP_SCROLL_SELECTOR);
@@ -97,8 +149,6 @@ function formatUpdateDay(
   }).format(date);
 }
 
-const LAST_CHECKED_KEY = ["updates", "last-checked"] as const;
-
 interface UpdatesPageProps {
   active?: boolean;
 }
@@ -107,27 +157,11 @@ export function UpdatesPage({ active = true }: UpdatesPageProps) {
   const { locale, t } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const hasLoaded = useUpdatesStore((state) => state.hasLoaded);
-  const hasMoreUpdates = useUpdatesStore((state) => state.hasMoreUpdates);
   const lastCheckResult = useUpdatesStore((state) => state.lastCheckResult);
-  const nextUpdateCursor = useUpdatesStore(
-    (state) => state.nextUpdateCursor,
-  );
-  const updates = useUpdatesStore((state) => state.updates);
-  const appendPage = useUpdatesStore((state) => state.appendPage);
-  const applyCheckResult = useUpdatesStore(
-    (state) => state.applyCheckResult,
-  );
-  const markChaptersDownloaded = useUpdatesStore(
-    (state) => state.markChaptersDownloaded,
-  );
-  const mergeFirstPage = useUpdatesStore((state) => state.mergeFirstPage);
-  const replaceWindow = useUpdatesStore((state) => state.replaceWindow);
+  const applyCheckResult = useUpdatesStore((state) => state.applyCheckResult);
   const view = useUpdatesStore((state) => state.view);
   const setView = useUpdatesStore((state) => state.setView);
   const markUpdatesSeen = useUpdatesSeenStore((state) => state.markUpdatesSeen);
-  const initialLoadView = useRef<typeof view | null>(null);
-  const observedUpdatesIndexRevision = useRef(getUpdatesIndexRevision());
   const [checkProgress, setCheckProgress] = useState<{
     current: number;
     total: number;
@@ -141,26 +175,46 @@ export function UpdatesPage({ active = true }: UpdatesPageProps) {
     queryFn: () => getLatestLibraryCheckAt("committed"),
     enabled: active,
   });
-  useEffect(() => subscribeUpdatesIndexChanges(() => {
-    void queryClient.invalidateQueries({ queryKey: LAST_CHECKED_KEY });
-  }), [queryClient]);
 
-  const refresh = useMutation({
-    meta: { errorPresentation: hasLoaded ? "toast" : "inline" },
-    mutationFn: async () => {
-      const requested = useUpdatesStore.getState().view;
-      return { page: await listLibraryUpdatesPage(UPDATES_PAGE_SIZE, null, requested, "committed"), requested };
-    },
-    onSuccess: ({ page, requested }) => {
-      if (requested === useUpdatesStore.getState().view) mergeFirstPage(page);
-    },
+  const updatesQuery = useInfiniteQuery({
+    meta: { errorPresentation: "inline" },
+    queryKey: updatesListQueryKey(view),
+    queryFn: ({ pageParam }) =>
+      listLibraryUpdatesPage(UPDATES_PAGE_SIZE, pageParam, view, "committed"),
+    initialPageParam: null as LibraryUpdatesCursor | null,
+    getNextPageParam: (lastPage) =>
+      lastPage.hasMore ? (lastPage.nextCursor ?? undefined) : undefined,
+    enabled: active,
   });
+  const updates = useMemo(
+    () => uniqueByChapter(updatesQuery.data?.pages),
+    [updatesQuery.data],
+  );
+  const hasLoaded = updatesQuery.data !== undefined;
+  const hasMoreUpdates = updatesQuery.hasNextPage;
+  const isInitialLoading = active && updatesQuery.isPending && !hasLoaded;
+  const isLoadingMore = updatesQuery.isFetchingNextPage;
+
+  const markChaptersDownloaded = useCallback(
+    (chapterIds: Iterable<number>) => {
+      const ids = new Set(chapterIds);
+      if (ids.size === 0) return;
+      queryClient.setQueriesData<UpdatesInfiniteData>(
+        { queryKey: UPDATES_LIST_KEY },
+        (current) => markUpdatesPagesDownloaded(current, ids),
+      );
+    },
+    [queryClient],
+  );
 
   const check = useMutation({
     meta: { errorPresentation: "inline" },
     /** Without novels, checks the whole library; with them, retries only those novels. */
     mutationFn: (novelIds?: readonly number[]) => {
-      const loadedWindowSize = useUpdatesStore.getState().updates.length;
+      const cachedNewPages = queryClient.getQueryData<UpdatesInfiniteData>(
+        updatesListQueryKey("new"),
+      );
+      const loadedWindowSize = uniqueByChapter(cachedNewPages?.pages).length;
       return checkForNewChapters({
         aggregateTaskTitle: t("tasks.task.checkLibraryUpdates"),
         limit: Math.max(UPDATES_PAGE_SIZE, loadedWindowSize),
@@ -176,6 +230,20 @@ export function UpdatesPage({ active = true }: UpdatesPageProps) {
     },
     onSuccess: (result, novelIds) => {
       applyCheckResult(result, novelIds);
+      queryClient.setQueryData<UpdatesInfiniteData>(updatesListQueryKey("new"), {
+        pageParams: [null],
+        pages: [
+          {
+            hasMore: result.hasMoreUpdates,
+            nextCursor: result.nextUpdateCursor,
+            updates: result.updates,
+          },
+        ],
+      });
+      // A check returns the new-chapter list; the backlog reloads through invalidation instead.
+      void queryClient.invalidateQueries({
+        queryKey: updatesListQueryKey("backlog"),
+      });
       void queryClient.invalidateQueries({
         queryKey: ["novel"],
         refetchType: "active",
@@ -183,29 +251,13 @@ export function UpdatesPage({ active = true }: UpdatesPageProps) {
     },
   });
 
-  const loadMore = useMutation({
-    mutationFn: async (cursor: LibraryUpdatesCursor) => {
-      const requested = useUpdatesStore.getState().view;
-      return { page: await listLibraryUpdatesPage(UPDATES_PAGE_SIZE, cursor, requested, "committed"), requested };
-    },
-    onSuccess: ({ page, requested }) => {
-      if (requested === useUpdatesStore.getState().view) appendPage(page);
-    },
-  });
-  const isInitialLoading = refresh.isPending && !hasLoaded;
-  const isLoadingMore = loadMore.isPending;
-  const refreshFirstPage = refresh.mutate;
-  const loadMorePage = loadMore.mutate;
-
   const loadMoreIfNeeded = useCallback(() => {
     if (
       !hasLoaded ||
       !active ||
-      refresh.isPending ||
+      updatesQuery.isFetching ||
       check.isPending ||
-      isLoadingMore ||
-      !hasMoreUpdates ||
-      !nextUpdateCursor
+      !hasMoreUpdates
     ) {
       return;
     }
@@ -217,24 +269,16 @@ export function UpdatesPage({ active = true }: UpdatesPageProps) {
       scrollMetrics.scrollTop;
 
     if (distanceToBottom <= LOAD_MORE_THRESHOLD_PX) {
-      loadMorePage(nextUpdateCursor);
+      void updatesQuery.fetchNextPage();
     }
   }, [
     active,
     check.isPending,
     hasLoaded,
     hasMoreUpdates,
-    isLoadingMore,
-    loadMorePage,
-    nextUpdateCursor,
-    refresh.isPending,
+    updatesQuery.fetchNextPage,
+    updatesQuery.isFetching,
   ]);
-
-  useEffect(() => {
-    if (!active || hasLoaded || initialLoadView.current === view) return;
-    initialLoadView.current = view;
-    refreshFirstPage();
-  }, [active, hasLoaded, refreshFirstPage, view]);
 
   // Chapters on screen while Updates is open count as seen, so they do not raise the badge.
   useEffect(() => {
@@ -245,73 +289,42 @@ export function UpdatesPage({ active = true }: UpdatesPageProps) {
   useOverlayBackNavigation(active && view === "backlog", () => setView("new"));
 
   useEffect(() => {
-    if (!active) return;
-
-    let disposed = false;
-    let refreshRunning = false;
-    let dirtyWhileRefreshing = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-
-    function clearRefreshTimer() {
+    const clearTimer = () => {
       if (!timer) return;
       clearTimeout(timer);
       timer = null;
-    }
+    };
 
-    function scheduleRefresh() {
-      if (disposed || !useUpdatesStore.getState().hasLoaded) return;
-      clearRefreshTimer();
+    const unsubscribe = subscribeUpdatesIndexChanges(() => {
+      void queryClient.invalidateQueries({ queryKey: LAST_CHECKED_KEY });
+      if (!active) {
+        clearTimer();
+        void queryClient.invalidateQueries({
+          queryKey: UPDATES_LIST_KEY,
+          refetchType: "none",
+        });
+        return;
+      }
+      // Debounce rapid index mutations during library checks before refetching the active list.
+      clearTimer();
       timer = setTimeout(() => {
         timer = null;
-        void refreshLoadedWindow();
+        void queryClient.invalidateQueries({ queryKey: UPDATES_LIST_KEY });
       }, UPDATES_INDEX_REFRESH_DEBOUNCE_MS);
-    }
+    });
 
-    async function refreshLoadedWindow() {
-      if (disposed || !useUpdatesStore.getState().hasLoaded) return;
-      if (refreshRunning) {
-        dirtyWhileRefreshing = true;
-        return;
-      }
-
-      refreshRunning = true;
-      const startedAtRevision = getUpdatesIndexRevision();
-      const requested = useUpdatesStore.getState().view;
-      try {
-        const page = await listLibraryUpdatesPage(UPDATES_INDEX_REFRESH_LIMIT, null, requested, "committed");
-        if (disposed) return;
-        // A page read after a change is never older than the rows on screen, so it is shown even when
-        // more changes arrived meanwhile; a running check changes the index for every novel it finds.
-        if (requested === useUpdatesStore.getState().view) {
-          replaceWindow(page);
-          observedUpdatesIndexRevision.current = startedAtRevision;
-        }
-        if (getUpdatesIndexRevision() !== startedAtRevision) dirtyWhileRefreshing = true;
-      } catch {
-        return;
-      } finally {
-        refreshRunning = false;
-        if (!disposed && dirtyWhileRefreshing) {
-          dirtyWhileRefreshing = false;
-          scheduleRefresh();
-        }
-      }
-    }
-
-    if (
-      hasLoaded &&
-      observedUpdatesIndexRevision.current !== getUpdatesIndexRevision()
-    ) {
-      scheduleRefresh();
-    }
-
-    const unsubscribe = subscribeUpdatesIndexChanges(scheduleRefresh);
     return () => {
-      disposed = true;
-      clearRefreshTimer();
+      if (timer !== null) {
+        clearTimer();
+        void queryClient.invalidateQueries({
+          queryKey: UPDATES_LIST_KEY,
+          refetchType: "none",
+        });
+      }
       unsubscribe();
     };
-  }, [active, hasLoaded, replaceWindow]);
+  }, [active, queryClient]);
 
   useEffect(() => {
     let animationFrame: number | null = null;
@@ -580,15 +593,17 @@ export function UpdatesPage({ active = true }: UpdatesPageProps) {
       <PageFrame className="norea-updates-frame" size="wide">
         {isInitialLoading ? (
           <UpdateRowsSkeleton label={t("updates.loadingRecent")} />
-        ) : refresh.error && !hasLoaded ? (
+        ) : updatesQuery.error && !hasLoaded ? (
           <StateView
             action={{
               label: t("common.retry"),
-              onClick: () => refreshFirstPage(),
+              onClick: () => {
+                void updatesQuery.refetch();
+              },
             }}
             color="danger"
             details={{
-              content: describeError(refresh.error),
+              content: describeError(updatesQuery.error),
               label: t("common.details"),
             }}
             title={t("updates.loadFailed")}
@@ -631,10 +646,10 @@ export function UpdatesPage({ active = true }: UpdatesPageProps) {
                 {hasMoreUpdates ? (
                   <div className="norea-updates-load-more">
                     <Button
-                      disabled={!nextUpdateCursor}
+                      disabled={isLoadingMore}
                       loading={isLoadingMore}
                       onClick={() => {
-                        if (nextUpdateCursor) loadMorePage(nextUpdateCursor);
+                        void updatesQuery.fetchNextPage();
                       }}
                       variant="default"
                     >

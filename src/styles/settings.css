@@ -849,11 +849,6 @@ html:root .norea-settings-inline-controls > :is(.mantine-Button-root, .norea-tex
   padding: var(--norea-space-3) var(--norea-space-3) 0;
 }
 
-.norea-settings-form-row,
-.norea-settings-advanced {
-  transition: background-color var(--norea-duration-slow) var(--norea-ease-standard);
-}
-
 .norea-settings-form-row[data-search-hit="true"],
 .norea-settings-advanced[data-search-hit="true"] {
   background: var(--norea-color-accent-soft);

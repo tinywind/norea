@@ -1,11 +1,12 @@
 .norea-library-card-progress {
   background: var(--norea-color-accent);
   bottom: 0;
+  clip-path: inset(0 calc(100% - var(--norea-library-progress)) 0 0);
   height: 0.1875rem;
   left: 0;
   position: absolute;
-  transition: width var(--norea-duration-base) var(--norea-ease-standard);
-  width: var(--norea-library-progress);
+  transition: clip-path var(--norea-duration-base) var(--norea-ease-standard);
+  width: 100%;
   z-index: 2;
 }
 

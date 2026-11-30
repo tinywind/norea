@@ -114,7 +114,7 @@ describe("transitions", () => {
     expect(css).toMatch(/@keyframes norea-selection-actions-enter \{\s*from \{\s*transform: translateY\(100%\);/);
   });
 
-  it("animates progress bar widths with the base motion token", () => {
+  it("animates progress bars on the compositor with the base motion token", () => {
     expect(ruleFor(css, ".mantine-Progress-root").body).toMatch(
       /--progress-transition-duration: var\(--norea-duration-base\);/,
     );
@@ -125,7 +125,7 @@ describe("transitions", () => {
       [history, ".norea-history-progress-bar"],
     ] as const) {
       expect(ruleFor(source, selector).body, selector).toMatch(
-        /transition: width var\(--norea-duration-base\) var\(--norea-ease-standard\);/,
+        /transition: clip-path var\(--norea-duration-base\) var\(--norea-ease-standard\);/,
       );
     }
   });
