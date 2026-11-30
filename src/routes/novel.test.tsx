@@ -82,7 +82,7 @@ import { NovelDetailPage } from "./novel";
 import { NovelCategoryEditor } from "../components/novel/NovelCategoryEditor";
 import { PageActivityContext } from "../lib/page-activity";
 import { buildMissingChapterDownloadTargets, buildPreviousChapterDownloadTargets } from "../components/novel/novel-detail-model";
-import { collectElements, mountBackNavigationHarness } from "../lib/android-back-navigation.test-support";
+import { collectElements, mountBackNavigationHarness } from "../test/android-back-navigation.test-support";
 
 const chapter: ChapterListRow = {
   id: 1, novelId: 3, name: "Saved chapter", path: "/chapter", chapterNumber: "1", position: 1, page: "1",

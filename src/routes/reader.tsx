@@ -3,7 +3,7 @@ import { useMediaQuery } from "@mantine/hooks";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { StateView } from "../components/AppFrame";
-import { PdfReaderContent } from "../components/PdfReaderContent";
+import { PdfReaderContent } from "../components/reader/PdfReaderContent";
 import { SourceAccessNotice } from "../components/SourceAccessVerifyButton";
 import {
   ReaderBottomBar,
@@ -31,7 +31,7 @@ import { useReaderSettings } from "../components/reader/use-reader-settings";
 import {
   ReaderContent,
   type ReaderContentHandle,
-} from "../components/ReaderContent";
+} from "../components/reader/ReaderContent";
 import { hasStoredChapterContent, listChaptersByNovel, setChapterBookmark } from "../db/queries/chapter";
 import { getNovelById } from "../db/queries/novel";
 import { useTranslation } from "../i18n";

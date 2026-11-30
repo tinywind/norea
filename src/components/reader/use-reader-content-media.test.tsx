@@ -9,7 +9,7 @@ import {
   READER_PENDING_MEDIA_ATTRIBUTE,
   READER_PENDING_PLACEHOLDER_HEIGHT,
   READER_PENDING_PLACEHOLDER_SRC,
-} from "../reader-document";
+} from "./reader-document";
 
 const resolveLocalChapterMediaPatches = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/chapter-media", async (original) => ({

@@ -4,7 +4,7 @@ import { ContentServerTransportError } from "../content-sync/client";
 import { ChapterStorageError } from "../chapter-storage-error";
 import { ChapterMediaIncompleteError } from "../chapter-media/errors";
 import { HttpStatusError } from "../http/status-error";
-import { PluginVpnUnavailableError } from "../plugin-vpn-traffic";
+import { PluginVpnUnavailableError } from "../plugin-vpn/traffic";
 import { SourceAccessRequiredError } from "../plugins/source-access";
 import type { TaskRunContext } from "./task-types";
 import {

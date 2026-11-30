@@ -1,14 +1,14 @@
 import { useImperativeHandle, type ReactNode, type Ref } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { StateView } from "../components/AppFrame";
-import { ReaderContent } from "../components/ReaderContent";
+import { ReaderContent } from "../components/reader/ReaderContent";
 import { ReaderBottomBar, ReaderChapterSheet } from "../components/reader/ReaderChrome";
 import { ReaderEndOfNovel } from "../components/reader/ReaderEndOfNovel";
 import {
   collectElements,
   mountBackNavigationHarness,
   type BackNavigationHarness,
-} from "../lib/android-back-navigation.test-support";
+} from "../test/android-back-navigation.test-support";
 import {
   chapterDetailQueryKey,
   chapterListQueryKey,
@@ -133,7 +133,7 @@ vi.mock("../components/reader/use-reader-chapter-navigation", () => ({
     };
   },
 }));
-vi.mock("../components/ReaderContent", () => ({
+vi.mock("../components/reader/ReaderContent", () => ({
   ReaderContent: (props: Record<string, unknown>) => {
     useImperativeHandle(props.ref as Ref<unknown>, () => ({
       completeIfAtEnd: mocks.completeIfAtEnd,

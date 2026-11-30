@@ -157,7 +157,7 @@ import {
   type UserStateValueMap,
   type UserStateWorkReference,
 } from "./types";
-import { ReadingStateSettings, userStateValueSummary } from "../../components/ReadingStateSettings";
+import { ReadingStateSettings, userStateValueSummary } from "../../components/settings/ReadingStateSettings";
 import { useTranslation } from "../../i18n";
 import enMessages from "../../../strings/languages/en/app.json";
 import koMessages from "../../../strings/languages/ko/app.json";
@@ -1105,7 +1105,7 @@ describe("Client E2E — Tier 1: Feature Coverage", () => {
     expect(autoSwitch?.props.checked).toBe(false);
     expect(useUserStateStore.getState().enabledByServer).toEqual({});
 
-    const settingsSource = readFileSync("src/components/ReadingStateSettings.tsx", "utf8");
+    const settingsSource = readFileSync("src/components/settings/ReadingStateSettings.tsx", "utf8");
     const keys = [
       ...new Set(
         [

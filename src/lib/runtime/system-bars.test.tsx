@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { mountBackNavigationHarness, type BackNavigationHarness } from "../android-back-navigation.test-support";
+import { mountBackNavigationHarness, type BackNavigationHarness } from "../../test/android-back-navigation.test-support";
 import { setAppSystemBarBackground, useReaderSystemBarBackground } from "./system-bars";
 
 let harness: BackNavigationHarness | undefined;

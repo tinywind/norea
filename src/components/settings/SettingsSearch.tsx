@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, type RefObject } from "react";
 import { useTranslation } from "../../i18n";
 import { prefersReducedMotion } from "../../theme/motion";
-import type { SettingsSectionId } from "../../lib/use-settings-section";
+import type { SettingsSectionId } from "./use-settings-section";
 import { StateView } from "../AppFrame";
 import { SearchBar } from "../SearchBar";
 import { ListRow } from "../ui/ListRow";

@@ -5,7 +5,7 @@ import {
   storedChapterDigest,
   storedChapterNumber,
   storedChapterPath,
-} from "../../lib/user-state/stored-chapter";
+} from "../user-state/stored-chapter";
 import type {
   UserStateChapterReference,
   UserStateValueMap,

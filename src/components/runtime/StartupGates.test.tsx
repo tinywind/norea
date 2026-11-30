@@ -67,7 +67,7 @@ vi.mock("../../lib/plugin-vpn", () => ({
   shouldShowPluginVpnReconnectedToast: () => false,
   startPluginVpnStatusListener: mocks.startStatusListener,
 }));
-vi.mock("../../lib/plugin-vpn-lifecycle", () => ({
+vi.mock("../../lib/plugin-vpn/lifecycle", () => ({
   startPluginVpnLifecycle: mocks.startLifecycle,
 }));
 vi.mock("../../lib/runtime/error-toast", () => ({ showErrorToast: vi.fn() }));
@@ -77,7 +77,7 @@ vi.mock("../../store/download-recovery", () => ({
     rotateFingerprintOnVpnChange: boolean; setPolicy: typeof mocks.setPolicy;
   }) => T) => select({ rotateFingerprintOnVpnChange: mocks.rotateFingerprint, setPolicy: mocks.setPolicy }),
 }));
-vi.mock("../../lib/chapter-media-storage", () => ({
+vi.mock("../../lib/chapter-media/storage-root", () => ({
   getChapterMediaStorageRoot: mocks.storageRoot,
   selectChapterMediaStorageRoot: vi.fn(),
 }));

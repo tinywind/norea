@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useImperativeHandle, useRef, type ReactNode, type Ref } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ReaderContent } from "../components/ReaderContent";
-import { prepareReaderDocument } from "../components/reader-document";
-import { collectElements, mountBackNavigationHarness, type BackNavigationHarness } from "../lib/android-back-navigation.test-support";
+import { ReaderContent } from "../components/reader/ReaderContent";
+import { prepareReaderDocument } from "../components/reader/reader-document";
+import { collectElements, mountBackNavigationHarness, type BackNavigationHarness } from "../test/android-back-navigation.test-support";
 import { chapterDetailQueryKey, chapterListQueryKey, novelDetailQueryKey } from "../lib/reader-query-invalidation";
 import { useReaderStore } from "../store/reader";
 
@@ -82,7 +82,7 @@ vi.mock("../components/reader/use-reader-chapter-navigation", () => ({ useReader
   initialProgressOverride: { chapterId: mocks.chapterId, progress: 0 }, setInitialProgressOverride: noop,
   handleReaderBack: noop, handleBackToNovel: noop, openAdjacent: noop, openChapter: noop,
 }) }));
-vi.mock("../components/ReaderContent", () => ({ ReaderContent: (props: Record<string, unknown>) => {
+vi.mock("../components/reader/ReaderContent", () => ({ ReaderContent: (props: Record<string, unknown>) => {
   const key = String(props.contentKey);
   const instance = useRef({});
   mocks.mounted.set(key, { instance: instance.current, props });

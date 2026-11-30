@@ -1,7 +1,7 @@
 import { useCallback, useRef } from "react";
 import { useTranslation } from "../../i18n";
 import type { Plugin } from "../../lib/plugins/types";
-import { PluginSettingsEditor } from "../PluginSettingsEditor";
+import { PluginSettingsEditor } from "./PluginSettingsEditor";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { ResponsiveSheet } from "../ui/ResponsiveSheet";
 

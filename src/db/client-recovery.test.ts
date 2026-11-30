@@ -461,7 +461,7 @@ it("returns from folder selection before its file inspection finishes", async ()
   addWork("selected", first, "Selected");
   block("selected:list:");
   const { setChapterMediaStorageRoot } = await import(
-    "../lib/chapter-media-storage"
+    "../lib/chapter-media/storage-root"
   );
   expect(await promptly(setChapterMediaStorageRoot("selected"))).toBe(
     "selected",
@@ -480,7 +480,7 @@ it("discards a previous folder snapshot after selecting another root", async () 
   );
   addWork("new", second, "New");
   const { setChapterMediaStorageRoot } = await import(
-    "../lib/chapter-media-storage"
+    "../lib/chapter-media/storage-root"
   );
   await setChapterMediaStorageRoot("new");
   await vi.waitFor(() => expect(state.getState().status).toBe("complete"));

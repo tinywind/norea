@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { ChapterMediaFinalizationError, ChapterMediaHttpRetryError, ChapterMediaIncompleteError } from "../chapter-media/errors";
 import { ChapterStorageError } from "../chapter-storage-error";
 import { cloudflareAccessError } from "../http/response";
-import { PluginVpnUnavailableError } from "../plugin-vpn-traffic";
-import { PluginVpnTransportError } from "../plugin-vpn-transport";
+import { PluginVpnUnavailableError } from "../plugin-vpn/traffic";
+import { PluginVpnTransportError } from "../plugin-vpn/transport";
 import { SourceAccessRequiredError } from "../plugins/source-access";
 import { ContentServerError, ContentServerTransportError } from "../content-sync/client";
 import {

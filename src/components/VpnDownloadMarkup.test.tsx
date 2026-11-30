@@ -22,7 +22,7 @@ vi.mock("@tanstack/react-query", () => ({
   }),
   useQueryClient: () => ({ invalidateQueries: vi.fn(), setQueryData: vi.fn() }),
 }));
-vi.mock("../lib/plugin-vpn-profiles", () => ({
+vi.mock("../lib/plugin-vpn/profiles", () => ({
   SAVED_PLUGIN_VPN_PROFILES_QUERY_KEY: ["plugin-vpn", "saved-profiles"], listSavedPluginVpnProfiles: vi.fn(), setSavedPluginVpnProfileLimit: vi.fn(),
   MANUAL_PLUGIN_VPN_PROFILES_QUERY_KEY: ["plugin-vpn", "saved-profiles", "manual"], listManualPluginVpnProfiles: vi.fn(),
 }));
@@ -41,9 +41,9 @@ vi.mock("../lib/tasks/vpn-download-runtime", () => ({
   pauseVpnDownloadRange: vi.fn(), cancelVpnDownloadRange: vi.fn(), openVpnDownloadVerification: vi.fn(),
   reallowVpnDownloadBatchProfile: vi.fn(), notifyVpnDownloadProfilesChanged: vi.fn(),
 }));
-import { SavedVpnProfilesSettings } from "./SavedVpnProfilesSettings";
+import { SavedVpnProfilesSettings } from "./settings/SavedVpnProfilesSettings";
 import { SettingsSection } from "./SettingsPrimitives";
-import { VpnDownloadWorkDetails, VpnDownloadWorkRow, vpnDownloadWorks } from "./VpnDownloadWorks";
+import { VpnDownloadWorkDetails, VpnDownloadWorkRow, vpnDownloadWorks } from "./downloads/VpnDownloadWorks";
 
 it.each(["en", "ko"] as const)("renders real Mantine controls and resolved %s copy with bounded large-catalog markup", locale => {
   mocks.locale = locale;

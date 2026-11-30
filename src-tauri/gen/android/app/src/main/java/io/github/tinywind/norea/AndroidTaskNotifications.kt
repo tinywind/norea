@@ -68,7 +68,17 @@ internal fun taskVpnDownloadNotificationFromFields(
     field("body") as? String ?: "", field("actionLabel") as? String ?: "", action)
 }
 
+private const val DEFAULT_PROGRESS_CHANNEL_NAME = "Task progress"
+private const val DEFAULT_PROGRESS_CHANNEL_DESCRIPTION = "Progress for downloads and library tasks."
+private const val DEFAULT_BACKGROUND_CHANNEL_NAME = "Background tasks"
+private const val DEFAULT_BACKGROUND_CHANNEL_DESCRIPTION =
+  "Keeps app tasks running while progress notifications are off."
+
 internal data class AndroidTaskNotificationChannels(
+  val progressName: String = DEFAULT_PROGRESS_CHANNEL_NAME,
+  val progressDescription: String = DEFAULT_PROGRESS_CHANNEL_DESCRIPTION,
+  val backgroundName: String = DEFAULT_BACKGROUND_CHANNEL_NAME,
+  val backgroundDescription: String = DEFAULT_BACKGROUND_CHANNEL_DESCRIPTION,
   val verificationName: String,
   val verificationDescription: String,
   val resultsName: String,
@@ -104,8 +114,14 @@ internal data class AndroidTaskNotificationPayload(
       return AndroidTaskNotificationPayload(
         channels = json.optJSONObject("channels")?.let {
           AndroidTaskNotificationChannels(
-            it.getString("verificationName"), it.getString("verificationDescription"),
-            it.getString("resultsName"), it.getString("resultsDescription"),
+            progressName = it.optString("progressName").ifBlank { DEFAULT_PROGRESS_CHANNEL_NAME },
+            progressDescription = it.optString("progressDescription").ifBlank { DEFAULT_PROGRESS_CHANNEL_DESCRIPTION },
+            backgroundName = it.optString("backgroundName").ifBlank { DEFAULT_BACKGROUND_CHANNEL_NAME },
+            backgroundDescription = it.optString("backgroundDescription").ifBlank { DEFAULT_BACKGROUND_CHANNEL_DESCRIPTION },
+            verificationName = it.getString("verificationName"),
+            verificationDescription = it.getString("verificationDescription"),
+            resultsName = it.getString("resultsName"),
+            resultsDescription = it.getString("resultsDescription"),
           )
         },
         title = json.optString("title", "Norea tasks"),
@@ -177,18 +193,31 @@ internal object AndroidTaskNotifications {
         this.description = description
         setShowBadge(false)
       }
-    if (!channelsReady) {
+    if (!channelsReady && channels == null) {
       manager(context).createNotificationChannels(listOf(
-        channel(PROGRESS_CHANNEL_ID, "Task progress", "Progress for downloads and library tasks.", NotificationManager.IMPORTANCE_LOW),
-        channel(QUIET_CHANNEL_ID, "Background tasks", "Keeps app tasks running while progress notifications are off.", NotificationManager.IMPORTANCE_MIN),
+        channel(PROGRESS_CHANNEL_ID, DEFAULT_PROGRESS_CHANNEL_NAME, DEFAULT_PROGRESS_CHANNEL_DESCRIPTION, NotificationManager.IMPORTANCE_LOW),
+        channel(QUIET_CHANNEL_ID, DEFAULT_BACKGROUND_CHANNEL_NAME, DEFAULT_BACKGROUND_CHANNEL_DESCRIPTION, NotificationManager.IMPORTANCE_MIN),
       ))
       channelsReady = true
     }
     if (channels != null && channels != localizedChannels) {
       manager(context).createNotificationChannels(listOf(
+        channel(
+          PROGRESS_CHANNEL_ID,
+          channels.progressName.ifBlank { DEFAULT_PROGRESS_CHANNEL_NAME },
+          channels.progressDescription.ifBlank { DEFAULT_PROGRESS_CHANNEL_DESCRIPTION },
+          NotificationManager.IMPORTANCE_LOW,
+        ),
+        channel(
+          QUIET_CHANNEL_ID,
+          channels.backgroundName.ifBlank { DEFAULT_BACKGROUND_CHANNEL_NAME },
+          channels.backgroundDescription.ifBlank { DEFAULT_BACKGROUND_CHANNEL_DESCRIPTION },
+          NotificationManager.IMPORTANCE_MIN,
+        ),
         channel(CHALLENGE_CHANNEL_ID, channels.verificationName, channels.verificationDescription, NotificationManager.IMPORTANCE_DEFAULT),
         channel(COMPLETION_CHANNEL_ID, channels.resultsName, channels.resultsDescription, NotificationManager.IMPORTANCE_DEFAULT),
       ))
+      channelsReady = true
       localizedChannels = channels
     }
   }

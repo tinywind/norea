@@ -5,7 +5,7 @@ import {
   revokeSavedPluginVpnProfile,
   type SavedVpnProfileCaptureSource,
   type VpnGateServerVerdictMutation,
-} from "../../lib/plugin-vpn-profiles";
+} from "../../lib/plugin-vpn/profiles";
 
 export type VpnGateServerVerdictValue = VpnGateServerVerdictRow["verdict"];
 

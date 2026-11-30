@@ -41,37 +41,6 @@ fn allow_main_navigation(label: &str, url: &tauri::Url, dev_url: Option<&tauri::
     bundled || dev_url.is_some_and(|dev| url.origin() == dev.origin())
 }
 
-fn parse_runtime_log_level(level: &str) -> Result<log::LevelFilter, String> {
-    match level {
-        "trace" => Ok(log::LevelFilter::Trace),
-        "debug" => Ok(log::LevelFilter::Debug),
-        "info" => Ok(log::LevelFilter::Info),
-        "warn" => Ok(log::LevelFilter::Warn),
-        "error" => Ok(log::LevelFilter::Error),
-        "off" => Ok(log::LevelFilter::Off),
-        _ => Err(format!("invalid log level: {level}")),
-    }
-}
-
-#[tauri::command]
-async fn set_runtime_log_level(level: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || app_logging::set_runtime_level(&level))
-        .await.map_err(|error| format!("Set native log level task: {error}"))?
-}
-
-#[tauri::command]
-fn write_frontend_log(level: String, message: String) -> Result<(), String> {
-    match parse_runtime_log_level(&level)? {
-        log::LevelFilter::Off => {}
-        log::LevelFilter::Error => log::error!(target: "frontend", "{message}"),
-        log::LevelFilter::Warn => log::warn!(target: "frontend", "{message}"),
-        log::LevelFilter::Info => log::info!(target: "frontend", "{message}"),
-        log::LevelFilter::Debug => log::debug!(target: "frontend", "{message}"),
-        log::LevelFilter::Trace => log::trace!(target: "frontend", "{message}"),
-    }
-    Ok(())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     app_logging::install_panic_hook();
@@ -237,10 +206,10 @@ pub fn run() {
             db::category::db_category_count_novels_by_category,
             db::category::db_category_get_novel_ids,
             db::category::db_category_set_for_novel,
-            db::category::db_maintenance_clear_library_membership,
-            db::category::db_maintenance_clear_downloaded_chapter_content,
-            db::category::db_maintenance_clear_updates_tab,
-            db::category::db_maintenance_clear_reading_progress,
+            db::maintenance::db_maintenance_clear_library_membership,
+            db::maintenance::db_maintenance_clear_downloaded_chapter_content,
+            db::maintenance::db_maintenance_clear_updates_tab,
+            db::maintenance::db_maintenance_clear_reading_progress,
             db::novel::db_novel_list_library,
             db::novel::db_novel_list_library_page,
             db::novel::db_novel_list_library_ids,
@@ -263,26 +232,26 @@ pub fn run() {
             db::novel::db_novel_update_local_metadata,
             db::novel::db_novel_reorder_local_chapters,
             db::novel::db_novel_upsert_local,
-            db::novel::db_novel_freshness_get,
-            db::novel::db_novel_freshness_record_check,
-            db::novel::db_novel_freshness_record_cover_fetched,
-            db::novel::db_novel_freshness_list_candidates,
-            db::novel::db_novel_freshness_count_recent_by_source,
-            db::novel::db_novel_freshness_get_latest_library_check_at,
-            db::novel::db_novel_goal_get,
-            db::novel::db_novel_goal_list,
-            db::novel::db_novel_goal_set,
-            db::novel::db_novel_goal_set_many,
-            db::novel::db_novel_goal_list_novels,
-            db::novel::db_novel_goal_list_ids_for_scope,
-            db::novel::db_novel_goal_exclude_chapters,
-            db::novel::db_novel_goal_list_excluded_chapter_ids,
-            db::novel::db_novel_goal_list_excluded_chapter_ids_by_novels,
-            db::novel::db_novel_goal_resume_stopped,
-            db::novel::db_novel_goal_resume_stopped_many,
-            db::novel::db_novel_goal_list_protected_chapter_ids,
-            db::novel::db_novel_goal_is_chapter_protected,
-            db::novel::db_novel_goal_list_library_without_goal,
+            db::novel_freshness::db_novel_freshness_get,
+            db::novel_freshness::db_novel_freshness_record_check,
+            db::novel_freshness::db_novel_freshness_record_cover_fetched,
+            db::novel_freshness::db_novel_freshness_list_candidates,
+            db::novel_freshness::db_novel_freshness_count_recent_by_source,
+            db::novel_freshness::db_novel_freshness_get_latest_library_check_at,
+            db::novel_download_goal::db_novel_goal_get,
+            db::novel_download_goal::db_novel_goal_list,
+            db::novel_download_goal::db_novel_goal_set,
+            db::novel_download_goal::db_novel_goal_set_many,
+            db::novel_download_goal::db_novel_goal_list_novels,
+            db::novel_download_goal::db_novel_goal_list_ids_for_scope,
+            db::novel_download_goal::db_novel_goal_exclude_chapters,
+            db::novel_download_goal::db_novel_goal_list_excluded_chapter_ids,
+            db::novel_download_goal::db_novel_goal_list_excluded_chapter_ids_by_novels,
+            db::novel_download_goal::db_novel_goal_resume_stopped,
+            db::novel_download_goal::db_novel_goal_resume_stopped_many,
+            db::novel_download_goal::db_novel_goal_list_protected_chapter_ids,
+            db::novel_download_goal::db_novel_goal_is_chapter_protected,
+            db::novel_download_goal::db_novel_goal_list_library_without_goal,
             db::novel_override::db_novel_override_get,
             db::novel_override::db_novel_override_list,
             db::novel_override::db_novel_override_read_cover,
@@ -352,7 +321,7 @@ pub fn run() {
             db::download::db_download_cache_delete_all,
             db::download::db_download_cache_list_media_backfill_candidates,
             db::download::db_download_cache_update_media_bytes,
-            db::novel_merge::db_chapter_composition_get,
+            db::chapter_composition::db_chapter_composition_get,
             db::novel_merge::db_novel_merge_find_target_preview,
             db::novel_merge::db_novel_merge_create_storage_journal,
             db::novel_merge::db_novel_merge_save_storage_preparation,
@@ -361,17 +330,17 @@ pub fn run() {
             db::novel_merge::db_novel_merge_recover_storage,
             db::novel_merge::db_novel_merge_apply,
             db::novel_merge::db_novel_merge_complete_incoming_migration,
-            db::novel_merge::db_source_renumber_inspect_work,
-            db::novel_merge::db_source_renumber_read_chapters,
-            db::novel_merge::db_source_renumber_list_journals,
-            db::novel_merge::db_source_renumber_read_journal,
-            db::novel_merge::db_source_renumber_flush_and_read_work,
-            db::novel_merge::db_source_renumber_create_journal,
-            db::novel_merge::db_source_renumber_save_journal,
-            db::novel_merge::db_source_renumber_apply_changes,
-            db::novel_merge::db_source_renumber_commit,
-            db::novel_merge::db_source_renumber_finish,
-            db::novel_merge::db_source_renumber_recover,
+            db::source_renumber::db_source_renumber_inspect_work,
+            db::source_renumber::db_source_renumber_read_chapters,
+            db::source_renumber::db_source_renumber_list_journals,
+            db::source_renumber::db_source_renumber_read_journal,
+            db::source_renumber::db_source_renumber_flush_and_read_work,
+            db::source_renumber::db_source_renumber_create_journal,
+            db::source_renumber::db_source_renumber_save_journal,
+            db::source_renumber::db_source_renumber_apply_changes,
+            db::source_renumber::db_source_renumber_commit,
+            db::source_renumber::db_source_renumber_finish,
+            db::source_renumber::db_source_renumber_recover,
             db::novel_merge::db_startup_recover_storage_transfers,
             db::content_sync::db_content_sync_cache_server_chapters,
             db::content_sync::db_content_sync_read_catalog_cache,
@@ -544,14 +513,14 @@ pub fn run() {
             scraper::scraper_clear_cache,
             scraper::scraper_clear_cookies,
             scraper::scraper_open_devtools,
-            set_runtime_log_level,
+            app_logging::set_runtime_log_level,
             app_logging::record_frontend_crash,
+            app_logging::write_frontend_log,
             task_notifications::task_notification_reconcile,
             tray::tray_set_task_progress,
             update::download_and_open_update,
             update::get_build_info,
             update::open_downloaded_update_handle,
-            write_frontend_log,
         ])
         .setup(move |app| {
             database::install_sqlite_pools(app.handle())

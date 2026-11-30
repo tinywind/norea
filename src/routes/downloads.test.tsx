@@ -49,7 +49,7 @@ vi.mock("./downloads-storage", () => ({
   },
 }));
 
-import { mountBackNavigationHarness } from "../lib/android-back-navigation.test-support";
+import { mountBackNavigationHarness } from "../test/android-back-navigation.test-support";
 import { DownloadsPage } from "./downloads";
 
 function render(view: DownloadsView, active = true): string {

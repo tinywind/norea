@@ -13,7 +13,7 @@ import { registerPageBackNavigationHandler } from "../lib/android-back-navigatio
 import { isTauriRuntime } from "../lib/tauri-runtime";
 import { sourceAccessChallengeTitleKey } from "../lib/plugins/source-access";
 import { isAbortError } from "../lib/abort";
-import { waitForPluginVpnReady } from "../lib/plugin-vpn-traffic";
+import { waitForPluginVpnReady } from "../lib/plugin-vpn/traffic";
 import { taskScheduler } from "../lib/tasks/scheduler";
 import { cancelSourceAccessWait } from "../lib/tasks/source-access-coordinator";
 import { redactUrlForLog, redactUrlsForLog } from "../lib/url-log";

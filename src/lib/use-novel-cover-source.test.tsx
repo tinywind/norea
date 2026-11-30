@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   mountBackNavigationHarness,
   type BackNavigationHarness,
-} from "./android-back-navigation.test-support";
+} from "../test/android-back-navigation.test-support";
 
 const mocks = vi.hoisted(() => ({
   acquireCachedNovelCoverSource: vi.fn(),

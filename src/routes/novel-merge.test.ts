@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../components/PdfReaderContent", () => ({
+vi.mock("../components/reader/PdfReaderContent", () => ({
   PdfReaderContent: vi.fn(),
 }));
 

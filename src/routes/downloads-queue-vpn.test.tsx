@@ -28,9 +28,9 @@ vi.mock("../lib/tasks/hooks", async () => {
     useChapterDownloadRequestSnapshot: () => [{ id: "preparing", title: "Preparing work", phase: "preparing", total: null, novelIds: [42], error: null }],
     useChapterDownloadFailureSnapshot: () => [] };
 });
-vi.mock("../components/VpnDownloadAttention", () => ({ VpnDownloadAttention: function VpnDownloadAttention() { return null; } }));
-vi.mock("../components/VpnDownloadLaunchDialog", () => ({ VpnDownloadLaunchDialog: function VpnDownloadLaunchDialog() { return null; } }));
-vi.mock("../components/VpnDownloadWorks", () => ({
+vi.mock("../components/downloads/VpnDownloadAttention", () => ({ VpnDownloadAttention: function VpnDownloadAttention() { return null; } }));
+vi.mock("../components/downloads/VpnDownloadLaunchDialog", () => ({ VpnDownloadLaunchDialog: function VpnDownloadLaunchDialog() { return null; } }));
+vi.mock("../components/downloads/VpnDownloadWorks", () => ({
   VpnDownloadWorkRow: function VpnDownloadWorkRow() { return null; },
   vpnDownloadWorks: (snapshot: VpnDownloadRuntimeSnapshot) => snapshot.plans.map(plan => ({ key: plan.id, title: plan.title })),
 }));
@@ -41,7 +41,7 @@ vi.mock("../i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) 
 const confirm = vi.hoisted(() => vi.fn());
 vi.mock("../components/ui/ConfirmDialog", () => ({ useConfirm: () => confirm }));
 import { taskScheduler } from "../lib/tasks/scheduler";
-import { PAGE_SLOT_PROPS } from "../lib/android-back-navigation.test-support";
+import { PAGE_SLOT_PROPS } from "../test/android-back-navigation.test-support";
 import { DownloadsQueueView } from "./downloads-queue";
 
 interface Props { work?: { title?: string; group?: { title: string }; sourceTasks?: { id: string }[] }; children?: ReactNode; actions?: ReactNode; label?: string; disabled?: boolean; onClick?: () => unknown; items?: { label: string; onClick: () => void; disabled?: boolean }[] }

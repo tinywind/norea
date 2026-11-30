@@ -14,15 +14,9 @@ const IMPLEMENTATION_WORDING = [
 ];
 
 const settingsDir = new URL("./", import.meta.url);
-const sources = [
-  ...readdirSync(settingsDir)
-    .filter((name) => name.endsWith(".tsx") && !name.includes(".test."))
-    .map((name) => new URL(name, settingsDir)),
-  new URL("../ContentServerSettings.tsx", settingsDir),
-  new URL("../ReadingStateSettings.tsx", settingsDir),
-  new URL("../SavedVpnProfilesSettings.tsx", settingsDir),
-  new URL("../LibrarySettingsPanel.tsx", settingsDir),
-];
+const sources = readdirSync(settingsDir)
+  .filter((name) => name.endsWith(".tsx") && !name.includes(".test."))
+  .map((name) => new URL(name, settingsDir));
 
 const descriptionKeys = [
   ...new Set(

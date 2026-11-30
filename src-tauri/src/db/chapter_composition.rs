@@ -5,6 +5,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
+use tauri::State;
+
+use crate::database::AppDatabase;
+
+use super::ReadMode;
 
 const MAX_COMPOSITION_BYTES: usize = 16 * 1024 * 1024;
 const CONTENT_TYPES: &[&str] = &["html", "text", "pdf", "markdown", "epub"];
@@ -1060,4 +1065,18 @@ pub async fn materialize_chapter_composition_in_tx(
     }
 
     Ok(())
+}
+
+#[tauri::command]
+pub async fn db_chapter_composition_get(
+    db: State<'_, AppDatabase>,
+    novel_id: i64,
+    read_mode: Option<ReadMode>,
+) -> Result<Option<ChapterCompositionV1Dto>, String> {
+    let mut conn = db
+        .pool_for(read_mode.unwrap_or_default())
+        .acquire()
+        .await
+        .map_err(|err| format!("db chapter composition: acquire connection: {err}"))?;
+    get_chapter_composition_in_tx(&mut conn, novel_id).await
 }

@@ -39,7 +39,7 @@ import { useLibraryQuery } from "../components/library/use-library-query";
 import { useLibraryEntry } from "../components/library/use-library-entry";
 import { StorageRecoveryBanner } from "../components/runtime/StorageRecovery";
 import { useLibrarySelection } from "../components/library/use-library-selection";
-import { LibraryGrid, LibraryGridSkeleton } from "../components/LibraryGrid";
+import { LibraryGrid, LibraryGridSkeleton } from "../components/library/LibraryGrid";
 import { useDownloadGoalOfflineStates } from "../components/library/use-download-goal-offline-states";
 import {
   reorderCategories,

@@ -1066,7 +1066,8 @@ pub async fn db_novel_override_merge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::novel::{get_novel_by_id_in_conn, list_check_candidates_in_conn};
+    use crate::db::novel::get_novel_by_id_in_conn;
+    use crate::db::novel_freshness::list_check_candidates_in_conn;
     use crate::db::test_support::{open_test_db, TestDb};
     use crate::db::tx::MetadataRoot;
     use crate::db::work_metadata::{recover_work_metadata_at, WorkMetadataRecoveryState};

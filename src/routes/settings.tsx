@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { useMediaQuery } from "@mantine/hooks";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { PageFrame, PageHeader } from "../components/AppFrame";
-import { LibrarySettingsPanel } from "../components/LibrarySettingsPanel";
+import { LibrarySettingsPanel } from "../components/settings/LibrarySettingsPanel";
 import { AboutSection } from "../components/settings/AboutSection";
 import { AppearanceSection } from "../components/settings/AppearanceSection";
 import { BackupSection } from "../components/settings/BackupSection";
@@ -32,7 +32,7 @@ import {
   SETTINGS_SECTION_IDS,
   useSettingsSection,
   type SettingsSectionId,
-} from "../lib/use-settings-section";
+} from "../components/settings/use-settings-section";
 import "../styles/settings.css";
 
 function SettingsSectionContent({

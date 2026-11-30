@@ -6,7 +6,7 @@ import {
   useOverlayBackNavigation,
   usePageBackNavigation,
 } from "./android-back-navigation";
-import { mountBackNavigationHarness, type BackNavigationHarness } from "./android-back-navigation.test-support";
+import { mountBackNavigationHarness, type BackNavigationHarness } from "../test/android-back-navigation.test-support";
 
 const cleanups: Array<() => void> = [];
 let harness: BackNavigationHarness | undefined;

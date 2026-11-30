@@ -8,8 +8,8 @@ import {
 } from "../../lib/reader-chapter";
 import { invalidateReaderContentQueries } from "../../lib/reader-query-invalidation";
 import { subscribeChapterDownloads } from "../../lib/tasks/chapter-download";
-import type { PreparedReaderDocument } from "../reader-document";
-import { useReaderDocument } from "../use-reader-document";
+import type { PreparedReaderDocument } from "./reader-document";
+import { useReaderDocument } from "./use-reader-document";
 
 interface NextReaderChapterOptions {
   active: boolean;

@@ -1,6 +1,6 @@
 import { ListRow } from "../ui/ListRow";
 import { ChevronRightIcon } from "../ui/icons";
-import type { SettingsSectionId } from "../../lib/use-settings-section";
+import type { SettingsSectionId } from "./use-settings-section";
 import { useTranslation } from "../../i18n";
 import { useSettingsSummaries } from "./settings-summaries";
 

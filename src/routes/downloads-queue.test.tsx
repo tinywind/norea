@@ -6,7 +6,7 @@ import type { StoredChapterDownloadFailure } from "../db/queries/chapter-downloa
 import type { TaskRecord, TaskSnapshot } from "../lib/tasks/task-types";
 import type { VpnDownloadRuntimeSnapshot } from "../lib/tasks/vpn-download-drafts";
 import type { ChapterDownloadRequestState } from "../lib/tasks/chapter-download-requests";
-import type { VpnDownloadWork } from "../components/VpnDownloadWorks";
+import type { VpnDownloadWork } from "../components/downloads/VpnDownloadWorks";
 import type { IconButton } from "../components/IconButton";
 import type { OverflowMenuItem } from "../components/ui/OverflowMenu";
 
@@ -47,14 +47,14 @@ vi.mock("../components/IconButton", async importOriginal => {
     return <actual.IconButton {...props} />;
   } };
 });
-vi.mock("../components/DownloadRecoveryStatus", () => ({ DownloadRecoveryStatus: () => null }));
-vi.mock("../components/VpnDownloadAttention", () => ({ VpnDownloadAttention: () => null }));
-vi.mock("../components/ChapterDownloadFailureAttention", () => ({ ChapterDownloadFailureAttention: () => null, ChapterDownloadRetryingStatus: () => null }));
-vi.mock("../components/DownloadGoalAttention", () => ({ DownloadGoalAttention: () => null }));
+vi.mock("../components/downloads/DownloadRecoveryStatus", () => ({ DownloadRecoveryStatus: () => null }));
+vi.mock("../components/downloads/VpnDownloadAttention", () => ({ VpnDownloadAttention: () => null }));
+vi.mock("../components/downloads/ChapterDownloadFailureAttention", () => ({ ChapterDownloadFailureAttention: () => null, ChapterDownloadRetryingStatus: () => null }));
+vi.mock("../components/downloads/DownloadGoalAttention", () => ({ DownloadGoalAttention: () => null }));
 vi.mock("../components/BackupFolderAttention", () => ({ BackupFolderAttention: () => null, useBackupFolderUnavailable: () => false }));
 vi.mock("../components/DownloadGoalWorkLine", () => ({ DownloadGoalWorkLine: () => null }));
-vi.mock("../components/VpnDownloadLaunchDialog", () => ({ VpnDownloadLaunchDialog: () => null }));
-vi.mock("../components/VpnDownloadWorks", () => ({
+vi.mock("../components/downloads/VpnDownloadLaunchDialog", () => ({ VpnDownloadLaunchDialog: () => null }));
+vi.mock("../components/downloads/VpnDownloadWorks", () => ({
   VpnDownloadWorkRow: ({ work }: { work: VpnDownloadWork }) => <div data-vpn-work={work.key}>{work.completed}/{work.total}</div>,
   vpnDownloadWorks: () => state.vpnWorks,
 }));
@@ -67,7 +67,7 @@ vi.mock("../lib/tasks/source-access-coordinator", () => ({
   openSourceAccessBrowser: vi.fn(), sourceAccessBlockSourceNames: () => [],
 }));
 
-import { collectElements, mountBackNavigationHarness } from "../lib/android-back-navigation.test-support";
+import { collectElements, mountBackNavigationHarness } from "../test/android-back-navigation.test-support";
 import { TaskScheduler } from "../lib/tasks/scheduler";
 import { DownloadsQueueView, TaskSortSheet } from "./downloads-queue";
 

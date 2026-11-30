@@ -39,7 +39,7 @@ import {
   novelDetailQueryKey,
   novelLibraryQueryKey,
 } from "../../lib/reader-query-invalidation";
-import { type ReaderContentHandle } from "../ReaderContent";
+import { type ReaderContentHandle } from "./ReaderContent";
 
 interface ReaderChapterNavigationOptions {
   chapterId: number;

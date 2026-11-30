@@ -43,7 +43,7 @@ import {
 import type { ChapterDownloadPhase, TaskRunContext } from "./task-types";
 import type { VpnDownloadWorkerRef } from "./vpn-download-types";
 import { vpnDownloadExecutor } from "./vpn-worker-context";
-import { validatePluginVpnDownloadWorker } from "../plugin-vpn-download-workers";
+import { validatePluginVpnDownloadWorker } from "../plugin-vpn/download-workers";
 import { androidEnsureVpnDownloadWorker } from "../android-scraper";
 import { useBrowseStore } from "../../store/browse";
 import {
@@ -71,7 +71,7 @@ import {
   readStoredChapterPartialContentMirror,
   saveStoredChapterContent,
   saveStoredChapterPartialContent,
-} from "../chapter-content-storage";
+} from "../chapter-content/storage";
 import { convertEpubToHtml, mergeEpubHtmlSections } from "../epub-html";
 import { getPluginBaseUrl } from "../plugins/base-url";
 import { syncNovelFromSource } from "../plugins/sync-novel";

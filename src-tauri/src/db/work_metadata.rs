@@ -606,7 +606,7 @@ pub struct ChapterNumberMappingInputDto {
 pub struct StoredNovelNumberReconciliationDto {
     pub mappings: Vec<ChapterNumberMappingInputDto>,
     #[serde(default)]
-    pub journal: Option<super::novel_merge::SourceChapterRenumberJournalDto>,
+    pub journal: Option<super::source_renumber::SourceChapterRenumberJournalDto>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -3062,7 +3062,7 @@ fn plan_server_chapter_number_reconciliation(
 
 fn verify_and_guard_renumber_metadata_files_at(
     root: &Path,
-    journal: &super::novel_merge::SourceChapterRenumberJournalDto,
+    journal: &super::source_renumber::SourceChapterRenumberJournalDto,
     ctx: &mut TxContext,
 ) -> Result<(), String> {
     if (journal.version == 1 && journal.metadata_files.is_some())
@@ -3469,7 +3469,7 @@ pub async fn install_stored_novel_metadata_at(
                         assert_superseded_placeholder_storage_empty(&root, &source_relative_dir)?;
                     }
                     if let Some(ref journal) = rec.journal {
-                        super::novel_merge::validate_source_chapter_renumber_journal(
+                        super::source_renumber::validate_source_chapter_renumber_journal(
                             journal, false,
                         )?;
                         if plan.changes != journal.changes {

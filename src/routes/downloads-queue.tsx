@@ -17,21 +17,21 @@ import { IconButton } from "../components/IconButton";
 import {
   ChapterDownloadFailureAttention,
   ChapterDownloadRetryingStatus,
-} from "../components/ChapterDownloadFailureAttention";
+} from "../components/downloads/ChapterDownloadFailureAttention";
 import { BackupFolderAttention, useBackupFolderUnavailable } from "../components/BackupFolderAttention";
-import { DownloadFailureStopNotice } from "../components/DownloadFailureStopNotice";
-import { DownloadRecoveryStatus } from "../components/DownloadRecoveryStatus";
-import { DownloadGoalAttention } from "../components/DownloadGoalAttention";
+import { DownloadFailureStopNotice } from "../components/downloads/DownloadFailureStopNotice";
+import { DownloadRecoveryStatus } from "../components/downloads/DownloadRecoveryStatus";
+import { DownloadGoalAttention } from "../components/downloads/DownloadGoalAttention";
 import { DownloadGoalWorkLine } from "../components/DownloadGoalWorkLine";
 import { SourceAccessBannerGroup } from "../components/SourceAccessBanner";
-import { groupSourceAccessBanners } from "../components/source-access-groups";
-import { DownloadWorkStatusLabel, type DownloadWorkStatus } from "../components/DownloadWorkStatusLabel";
-import { VpnDownloadAttention } from "../components/VpnDownloadAttention";
-import { VpnDownloadLaunchDialog } from "../components/VpnDownloadLaunchDialog";
-import { VpnDownloadWorkRow, vpnDownloadWorks } from "../components/VpnDownloadWorks";
+import { groupSourceAccessBanners } from "../components/downloads/source-access-groups";
+import { DownloadWorkStatusLabel, type DownloadWorkStatus } from "../components/downloads/DownloadWorkStatusLabel";
+import { VpnDownloadAttention } from "../components/downloads/VpnDownloadAttention";
+import { VpnDownloadLaunchDialog } from "../components/downloads/VpnDownloadLaunchDialog";
+import { VpnDownloadWorkRow, vpnDownloadWorks } from "../components/downloads/VpnDownloadWorks";
 import { useConfirm } from "../components/ui/ConfirmDialog";
 import { StatusAlert } from "../components/ui/StatusAlert";
-import { goalNovelIdsOf, stopsGoalsLine, useCancelDownloadTask } from "../components/use-cancel-goal-work";
+import { goalNovelIdsOf, stopsGoalsLine, useCancelDownloadTask } from "../components/downloads/use-cancel-goal-work";
 import {
   ChevronDownIcon,
   CloseIcon,

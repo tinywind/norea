@@ -93,7 +93,7 @@ vi.mock("../chapter-media", () => ({
   restoreProtectedRemoteChapterMediaSources: vi.fn((html: string) => html),
   storeEmbeddedChapterMedia: vi.fn(),
 }));
-vi.mock("../chapter-content-storage", () => ({
+vi.mock("../chapter-content/storage", () => ({
   readStoredChapterContentMirror: vi.fn(),
   readStoredChapterPartialContentMirror: vi.fn(),
   reconcileStoredChapterContent: vi.fn(),
@@ -171,18 +171,18 @@ import {
   reconcileStoredChapterContent,
   saveStoredChapterContent,
   saveStoredChapterPartialContent,
-} from "../chapter-content-storage";
+} from "../chapter-content/storage";
 import { convertEpubToHtml, mergeEpubHtmlSections } from "../epub-html";
 import { SourceAccessRequiredError } from "../plugins/source-access";
 import type { ChapterResource } from "../plugins/types";
-import type { PluginVpnDownloadWorkerStatus } from "../plugin-vpn-download-workers";
+import type { PluginVpnDownloadWorkerStatus } from "../plugin-vpn/download-workers";
 import type { ScraperExecutorId } from "./scraper-queue";
 import type { VpnDownloadWorkerRef } from "./vpn-download-types";
 import { isTauriRuntime } from "../tauri-runtime";
 import { watchChapterDownloadActivity } from "./chapter-download-activity";
 import { tryDownloadServerChapter } from "../content-sync/novel-source";
 import { syncNovelFromSource } from "../plugins/sync-novel";
-import { isPluginVpnUnavailableError } from "../plugin-vpn-traffic";
+import { isPluginVpnUnavailableError } from "../plugin-vpn/traffic";
 import { TaskUserCancelledError } from "./task-errors";
 import { runExclusiveChapterStorageOperation } from "./chapter-storage-operation";
 import { installChapterDownloadBatchInterceptor } from "./chapter-download-batch-interceptor";

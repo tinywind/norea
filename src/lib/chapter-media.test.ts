@@ -40,7 +40,7 @@ import { parseChapterMediaManifest } from "./chapter-media/manifest";
 import { pluginMediaFetch, takeCapturedMediaHandle } from "./http";
 import { storeChapterMedia } from "./chapter-media/storage";
 import { NetworkUnavailableError } from "./network";
-import { PluginVpnUnavailableError } from "./plugin-vpn-traffic";
+import { PluginVpnUnavailableError } from "./plugin-vpn/traffic";
 import { SourceAccessRequiredError } from "./plugins/source-access";
 import { waitForChapterDownloadWrites } from "./chapter-download-writes";
 

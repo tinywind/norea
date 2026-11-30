@@ -4,7 +4,7 @@ import {
   storedChapterContentType,
   type ChapterContentType,
 } from "../../lib/chapter-content";
-import { chapterMediaRepairFlag } from "../../lib/chapter-media-state";
+import { chapterMediaRepairFlag } from "../../lib/chapter-media/state";
 import type { ChapterSourceSnapshot } from "../../lib/chapter-composition";
 import {
   MAX_CHAPTER_BULK_INPUT_ROWS,

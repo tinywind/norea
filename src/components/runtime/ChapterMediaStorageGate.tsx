@@ -5,7 +5,7 @@ import { translate } from "../../i18n";
 import {
   getChapterMediaStorageRoot,
   selectChapterMediaStorageRoot,
-} from "../../lib/chapter-media-storage";
+} from "../../lib/chapter-media/storage-root";
 import { androidAllFilesAccessGranted, ensureAndroidAllFilesAccess } from "../../lib/android-all-files-access";
 import { describeError } from "../../lib/errors";
 import { pluginManager } from "../../lib/plugins/manager";

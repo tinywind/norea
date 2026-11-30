@@ -8,7 +8,7 @@ import type { CHAPTER_DOWNLOAD_FAILURE_CLASSES } from "../../db/schema";
 import { describeError } from "../errors";
 import { errorHttpStatus, isHttpNotFoundError } from "../http/status-error";
 import { isNetworkUnavailableError } from "../network";
-import { isPluginVpnUnavailableError } from "../plugin-vpn-traffic";
+import { isPluginVpnUnavailableError } from "../plugin-vpn/traffic";
 import { normalizeSourceAccessRequiredError } from "../plugins/source-access";
 import {
   ChapterCaptureErrorCodes,

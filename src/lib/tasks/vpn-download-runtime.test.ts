@@ -109,8 +109,8 @@ vi.mock("../../db/queries/vpn-download-profile-issues", () => ({
     issue.excluded = false; issue.revision++; return structuredClone(issue);
   },
 }));
-vi.mock("../plugin-vpn-profiles", () => ({ SAVED_PLUGIN_VPN_PROFILES_CHANGED_EVENT: "norea-vpn-profiles-changed", listSavedPluginVpnProfiles: boundary.profiles }));
-vi.mock("../plugin-vpn-automatic", () => ({
+vi.mock("../plugin-vpn/profiles", () => ({ SAVED_PLUGIN_VPN_PROFILES_CHANGED_EVENT: "norea-vpn-profiles-changed", listSavedPluginVpnProfiles: boundary.profiles }));
+vi.mock("../plugin-vpn/automatic", () => ({
   listAutomaticPluginVpnProfiles: boundary.automatic, testAutomaticPluginVpnCandidate: boundary.testCandidate,
   recordAutomaticPluginVpnProfileResult: boundary.recordResult,
 }));
@@ -118,7 +118,7 @@ vi.mock("../plugin-vpn", () => ({
   getPluginVpnStatus: boundary.status, isPluginVpnRecoveryStopped: boundary.recoveryStopped, loadPluginVpnFinderServers: boundary.finder,
   PLUGIN_VPN_PROFILE_RELEASED_EVENT: "norea-plugin-vpn-profile-released",
 }));
-vi.mock("../plugin-vpn-download-workers", () => ({
+vi.mock("../plugin-vpn/download-workers", () => ({
   getPluginVpnDownloadGenerationFloor: async () => 0,
   connectPluginVpnDownloadWorker: boundary.connect, disconnectPluginVpnDownloadWorker: boundary.disconnect,
   stopPluginVpnDownloadWorkers: boundary.stop,
@@ -2326,7 +2326,7 @@ describe("selected VPN connection recovery", () => {
   });
 
   it("excludes AUTH_FAILED thrown by connectPluginVpnDownloadWorker as authentication-required and records failure", async () => {
-    const { PluginVpnUnavailableError } = await import("../plugin-vpn-traffic");
+    const { PluginVpnUnavailableError } = await import("../plugin-vpn/traffic");
     const { getDownloadRecoverySnapshot } = await import("./download-recovery");
     const automaticProfile = { id: "auto-auth", ip: "203.0.113.10", protocol: "tcp" as const, hash: "hash-auto-auth", score: 10, testedAt: 1, failures: 0 };
     boundary.profiles.mockResolvedValue({ limit: 20, profiles: [], cleanupError: null });
@@ -2355,7 +2355,7 @@ describe("selected VPN connection recovery", () => {
 
   it("excludes CONNECTION_TIMEOUT during connectWorker as connection-failed under nextProfile without skipping exclusion", async () => {
     const { useDownloadRecoveryStore } = await import("../../store/download-recovery");
-    const { PluginVpnUnavailableError } = await import("../plugin-vpn-traffic");
+    const { PluginVpnUnavailableError } = await import("../plugin-vpn/traffic");
     const { getDownloadRecoverySnapshot } = await import("./download-recovery");
     useDownloadRecoveryStore.getState().setPolicy({ transientAction: "nextProfile", retryDelaySeconds: 5, maxRetries: 3, maxProfileChanges: 3 });
     const original = boundary.connect.getMockImplementation()!;
@@ -2391,7 +2391,7 @@ describe("selected VPN connection recovery", () => {
   it("fails over past multiple dead VPN profiles without exhausting chapter recovery budget or halting the source", async () => {
     vi.useFakeTimers();
     const { useDownloadRecoveryStore } = await import("../../store/download-recovery");
-    const { PluginVpnUnavailableError } = await import("../plugin-vpn-traffic");
+    const { PluginVpnUnavailableError } = await import("../plugin-vpn/traffic");
     const { downloadRecovery, getDownloadRecoverySnapshot } = await import("./download-recovery");
     useDownloadRecoveryStore.getState().setPolicy({
       transientAction: "nextProfile",

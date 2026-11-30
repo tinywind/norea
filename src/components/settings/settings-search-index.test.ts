@@ -11,7 +11,7 @@ const SECTION_SOURCES = [
   "./GeneralSection.tsx",
   "./DownloadsSection.tsx",
   "./DownloadRecoverySettings.tsx",
-  "../BatteryOptimizationSetting.tsx",
+  "./BatteryOptimizationSetting.tsx",
   "./NovelDownloadGoalSettings.tsx",
   "./BackupSection.tsx",
   "./BrowseSection.tsx",
@@ -19,7 +19,7 @@ const SECTION_SOURCES = [
   "./ResetSection.tsx",
   "./AboutSection.tsx",
   "./DeveloperSection.tsx",
-  "../LibrarySettingsPanel.tsx",
+  "./LibrarySettingsPanel.tsx",
   "../ReaderSettingsPanel.tsx",
 ];
 const ROW_LABEL = /<(?:SettingsFieldRow|SettingsPercentSlider|SettingSlider|SettingsAdvancedGroup)\b(?:(?!<)[\s\S]){0,400}?\blabel=\{t\("([^"]+)"/g;

@@ -5,7 +5,7 @@ import { isAbortError } from "../abort";
 import { isChapterMediaIncompleteError } from "../chapter-media/errors";
 import { ChapterStorageError } from "../chapter-storage-error";
 import { errorHttpStatus, isHttpNotFoundError } from "../http/status-error";
-import { isPluginVpnUnavailableError } from "../plugin-vpn-traffic";
+import { isPluginVpnUnavailableError } from "../plugin-vpn/traffic";
 import { normalizeSourceAccessRequiredError } from "../plugins/source-access";
 import {
   classifyDownloadFailure,

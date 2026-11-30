@@ -5,7 +5,7 @@ import {
   collectElements,
   mountBackNavigationHarness,
   type BackNavigationHarness,
-} from "../../lib/android-back-navigation.test-support";
+} from "../../test/android-back-navigation.test-support";
 
 const mocks = vi.hoisted(() => ({
   confirm: vi.fn(async () => true),
@@ -24,16 +24,16 @@ vi.mock("../ui/ConfirmDialog", () => ({
   useConfirm: () => mocks.confirm,
 }));
 vi.mock("../ChapterCleanupPanel", () => ({ ChapterCleanupPanel: () => null }));
-vi.mock("../AllFilesAccessSetting", () => ({ AllFilesAccessSetting: () => null }));
-vi.mock("../BatteryOptimizationSetting", () => ({ BatteryOptimizationSetting: () => null }));
+vi.mock("./AllFilesAccessSetting", () => ({ AllFilesAccessSetting: () => null }));
+vi.mock("./BatteryOptimizationSetting", () => ({ BatteryOptimizationSetting: () => null }));
 vi.mock("../runtime/StorageRecovery", () => ({ StorageRecoveryBanner: () => null }));
 vi.mock("./NovelDownloadGoalSettings", () => ({ NovelDownloadGoalSettings: () => null }));
 vi.mock("./DownloadRecoverySettings", () => ({ DownloadRecoverySettings: () => null }));
-vi.mock("../../lib/chapter-media-storage", () => ({
+vi.mock("../../lib/chapter-media/storage-root", () => ({
   getChapterMediaStorageRoot: vi.fn(async () => null),
   selectChapterMediaStorageRoot: vi.fn(async () => null),
 }));
-vi.mock("../../lib/chapter-content-storage", () => ({
+vi.mock("../../lib/chapter-content/storage", () => ({
   restartChapterContentStorageMirrorSweep: vi.fn(),
 }));
 vi.mock("../../lib/tauri-runtime", () => ({

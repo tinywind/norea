@@ -1,5 +1,5 @@
 import type { TranslationKey } from "../../i18n";
-import type { SettingsSectionId } from "../../lib/use-settings-section";
+import type { SettingsSectionId } from "./use-settings-section";
 
 export const SETTINGS_SECTION_TITLE_KEYS: Record<SettingsSectionId, TranslationKey> = {
   appearance: "settings.category.appearance.title",

@@ -20,7 +20,7 @@ import { importLocalFileToLibrary } from "../../lib/local-import-library";
 import { isNovelStatus, normalizeNovelStatus, NovelStatus } from "../../lib/plugins/types";
 import { LOCAL_NOVEL_PATH } from "../../lib/local-library-identity";
 import { type DefaultChapterSort } from "../../store/library";
-import { LocalCoverPicker } from "../LocalCoverPicker";
+import { LocalCoverPicker } from "./LocalCoverPicker";
 import { ResponsiveSheet, SheetActions } from "../ui/ResponsiveSheet";
 import {
   CANONICAL_NOVEL_STATUSES,

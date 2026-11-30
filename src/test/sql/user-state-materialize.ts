@@ -8,8 +8,8 @@ import {
   isLocalUserStateEntity, parseUserStateEntity, parseUserStateRecord, userStateEntityKey, type UserStateApplyEffects, type UserStateBinding,
   type UserStateChapterReference, type UserStateRecord, type UserStateValueMap, type UserStateWorkReference,
 } from "../../lib/user-state/types";
-import { mergeUserStateComposition } from "../../lib/user-state/composition";
-import { parseStoredChapterPath } from "../../lib/user-state/stored-chapter";
+import { mergeUserStateComposition } from "../user-state/composition";
+import { parseStoredChapterPath } from "../user-state/stored-chapter";
 import { purgeAndSettleLocalUserStateInDb, settleHeldSourceRecordsInDb } from "./user-state-ledger";
 import { resolveStoredChapterReferenceInDb } from "./user-state-stored-chapter";
 import type { ChapterCompositionV1 } from "../../lib/chapter-composition";

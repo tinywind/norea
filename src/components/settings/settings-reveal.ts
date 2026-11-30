@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { SettingsSectionId } from "../../lib/use-settings-section";
+import type { SettingsSectionId } from "./use-settings-section";
 
 interface SettingsRevealState {
   /** The label of the row a search result asked to show; `token` repeats a reveal of the same row. */

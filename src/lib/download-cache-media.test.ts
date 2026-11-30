@@ -5,7 +5,7 @@ vi.mock("../db/queries/download-cache", () => ({
   updateDownloadCacheChapterMediaBytes: vi.fn(),
 }));
 
-vi.mock("./chapter-content-storage", () => ({
+vi.mock("./chapter-content/storage", () => ({
   readStoredChapterContentMirror: vi.fn(),
 }));
 
@@ -26,7 +26,7 @@ import {
   listDownloadCacheMediaBackfillCandidates,
   updateDownloadCacheChapterMediaBytes,
 } from "../db/queries/download-cache";
-import { readStoredChapterContentMirror } from "./chapter-content-storage";
+import { readStoredChapterContentMirror } from "./chapter-content/storage";
 import { getStoredChapterMediaBytes } from "./chapter-media";
 import { MAX_BACKFILL_PER_RUN } from "./performance-budgets";
 import { isTauriRuntime } from "./tauri-runtime";

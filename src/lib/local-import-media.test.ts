@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../db/queries/chapter", () => ({
   listChaptersByNovel: vi.fn(),
 }));
-vi.mock("./chapter-content-storage", () => ({
+vi.mock("./chapter-content/storage", () => ({
   saveStoredChapterContent: vi.fn(),
 }));
 vi.mock("./chapter-media", () => ({
@@ -14,7 +14,7 @@ vi.mock("./chapter-media", () => ({
 }));
 
 import { listChaptersByNovel } from "../db/queries/chapter";
-import { saveStoredChapterContent } from "./chapter-content-storage";
+import { saveStoredChapterContent } from "./chapter-content/storage";
 import {
   cacheHtmlChapterMedia,
   clearChapterMedia,

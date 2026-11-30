@@ -5,7 +5,7 @@ import {
   type ChapterListRow,
   type ChapterRow,
 } from "../db/queries/chapter";
-import { readStoredChapterContentMirror } from "./chapter-content-storage";
+import { readStoredChapterContentMirror } from "./chapter-content/storage";
 import { chapterDetailQueryKey } from "./reader-query-invalidation";
 
 export type ReaderChapterRow = ChapterRow & { content: string | null };

@@ -13,7 +13,7 @@ import {
   portableStoredUserStateIntentInDb,
   resolveStoredChapterReferenceInDb,
 } from "../test/sql/user-state-stored-chapter";
-import { storedChapterPath } from "../lib/user-state/stored-chapter";
+import { storedChapterPath } from "../test/user-state/stored-chapter";
 import type { UserStateDb } from "../test/sql/user-state-core";
 
 const hash = "a".repeat(64);

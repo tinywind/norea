@@ -1,5 +1,5 @@
 import type { PluginVpnServerProtocol } from "../plugin-vpn";
-import type { SavedVpnProfile } from "../plugin-vpn-profiles";
+import type { SavedVpnProfile } from "../plugin-vpn/profiles";
 import type { SourceAccessChallenge } from "../plugins/types";
 import type { VpnDownloadRangePlan } from "./vpn-download-ranges";
 import type { vpnDownloadProfileIssueTable } from "../../db/schema";

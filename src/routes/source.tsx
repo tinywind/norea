@@ -35,7 +35,7 @@ import { useQuickAddToLibrary } from "../components/browse/use-quick-add";
 import { useInstalledPlugins } from "../components/browse/use-plugin-catalog";
 import { IconButton } from "../components/IconButton";
 import { NearEndSentinel } from "../components/NearEndSentinel";
-import { PluginFilters } from "../components/PluginFilters";
+import { PluginFilters } from "../components/browse/PluginFilters";
 import { ReaderSettingsPanel } from "../components/ReaderSettingsPanel";
 import { SourceAccessNotice } from "../components/SourceAccessVerifyButton";
 import { SourceNovelCover } from "../components/SourceNovelCover";
@@ -85,8 +85,8 @@ import {
   requestPluginVpnRecovery,
   subscribePluginVpnRecovery,
   type PluginVpnRecoverySnapshot,
-} from "../lib/plugin-vpn-lifecycle";
-import { isPluginVpnUnavailableError } from "../lib/plugin-vpn-traffic";
+} from "../lib/plugin-vpn/lifecycle";
+import { isPluginVpnUnavailableError } from "../lib/plugin-vpn/traffic";
 import { useBrowseStore } from "../store/browse";
 import type { LibraryDisplayMode } from "../store/library";
 import { usePluginVpnStore } from "../store/plugin-vpn";

@@ -14,7 +14,7 @@ import { confirmContentDeletion } from "../../store/content-deletion";
 import { useContentSyncStore } from "../../store/content-sync";
 import { EMPTY_CONTENT_SERVER_BROWSE_FILTERS, useContentServerBrowseStore } from "../../store/content-server-browse";
 import { StateView } from "../AppFrame";
-import { ContentServerCover } from "../ContentServerCover";
+import { ContentServerCover } from "./ContentServerCover";
 import { IconButton } from "../IconButton";
 import { SearchBar } from "../SearchBar";
 import { AddToLibraryIcon, CheckIcon, DownloadIcon, InLibraryIcon, RefreshIcon, SelectIcon, TrashIcon } from "../ui/icons";

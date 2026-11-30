@@ -13,8 +13,8 @@ import {
   READER_PENDING_PLACEHOLDER_HEIGHT,
   READER_PENDING_PLACEHOLDER_SRC,
   type ReaderVirtualSegment,
-} from "../reader-document";
-import { readerHtmlHasMedia } from "../reader-virtualization";
+} from "./reader-document";
+import { readerHtmlHasMedia } from "./reader-virtualization";
 interface ReaderMediaPatchTargetIndex {
   byIndex: Map<number, HTMLElement[]>;
   bySource: Map<string, HTMLElement[]>;

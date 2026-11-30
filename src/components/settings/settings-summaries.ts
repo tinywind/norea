@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { getChapterMediaStorageRoot } from "../../lib/chapter-media-storage";
+import { getChapterMediaStorageRoot } from "../../lib/chapter-media/storage-root";
 import {
   getLibrarySortField,
   LIBRARY_SORT_FIELD_LABEL_KEYS,
 } from "../../lib/library-settings-options";
-import type { SettingsSectionId } from "../../lib/use-settings-section";
+import type { SettingsSectionId } from "./use-settings-section";
 import { useTranslation, type AppLocale, type TranslationKey } from "../../i18n";
 import { useAppearanceStore, type AppThemeMode } from "../../store/appearance";
 import { useAutoBackupStore, type AutoBackupSchedule } from "../../store/auto-backup";

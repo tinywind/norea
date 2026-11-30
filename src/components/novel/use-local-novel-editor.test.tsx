@@ -5,7 +5,7 @@ import {
   collectElements,
   mountBackNavigationHarness,
   type BackNavigationHarness,
-} from "../../lib/android-back-navigation.test-support";
+} from "../../test/android-back-navigation.test-support";
 
 vi.mock("@mantine/core", async (importOriginal) => ({
   ...await importOriginal<typeof import("@mantine/core")>(),
@@ -21,7 +21,7 @@ vi.mock("../../db/queries/novel", () => ({ updateLocalNovelMetadata: vi.fn() }))
 vi.mock("../../lib/local-chapter-storage", () => ({ reorderLocalNovelChaptersWithStorage: vi.fn() }));
 vi.mock("../../lib/local-import", () => ({ clearLocalImportFileCache: vi.fn() }));
 vi.mock("../../lib/local-import-library", () => ({ importLocalFileToLibrary: vi.fn() }));
-vi.mock("../LocalCoverPicker", () => ({ LocalCoverPicker: () => null }));
+vi.mock("./LocalCoverPicker", () => ({ LocalCoverPicker: () => null }));
 
 import { ResponsiveSheet } from "../ui/ResponsiveSheet";
 import { useLocalNovelEditor } from "./use-local-novel-editor";

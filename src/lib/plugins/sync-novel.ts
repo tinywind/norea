@@ -5,7 +5,7 @@ import { knownNovelMetadataDirectory } from "../../db/work-metadata";
 import { type ChapterContentType } from "../chapter-content";
 import { saveNovelCoverFromSource } from "../novel-cover-storage";
 import type { SourceChapterRenumberJournal } from "../source-chapter-renumber";
-import { withSourceChapterNumberReconciliation } from "../source-chapter-renumber-reconciliation";
+import { withSourceChapterNumberReconciliation } from "../source-chapter-renumber/reconciliation";
 import { isTauriRuntime } from "../tauri-runtime";
 import { markUpdatesIndexDirty } from "../updates/update-index-events";
 import {

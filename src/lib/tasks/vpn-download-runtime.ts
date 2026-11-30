@@ -27,10 +27,10 @@ import { pluginManager } from "../plugins/manager";
 import { releaseVpnDownloadPlanLocalWorkScans } from "./chapter-download";
 import { isNetworkOnline, useNetworkStore } from "../network";
 import { getPluginVpnStatus, isPluginVpnRecoveryStopped, loadPluginVpnFinderServers, PLUGIN_VPN_PROFILE_RELEASED_EVENT } from "../plugin-vpn";
-import { listAutomaticPluginVpnProfiles, recordAutomaticPluginVpnProfileResult, testAutomaticPluginVpnCandidate } from "../plugin-vpn-automatic";
-import { connectPluginVpnDownloadWorker, disconnectPluginVpnDownloadWorker, getPluginVpnDownloadGenerationFloor, stopPluginVpnDownloadWorkers, type PluginVpnDownloadWorkerStatus } from "../plugin-vpn-download-workers";
-import { isPluginVpnUnavailableError, PluginVpnUnavailableError } from "../plugin-vpn-traffic";
-import { listSavedPluginVpnProfiles, SAVED_PLUGIN_VPN_PROFILES_CHANGED_EVENT } from "../plugin-vpn-profiles";
+import { listAutomaticPluginVpnProfiles, recordAutomaticPluginVpnProfileResult, testAutomaticPluginVpnCandidate } from "../plugin-vpn/automatic";
+import { connectPluginVpnDownloadWorker, disconnectPluginVpnDownloadWorker, getPluginVpnDownloadGenerationFloor, stopPluginVpnDownloadWorkers, type PluginVpnDownloadWorkerStatus } from "../plugin-vpn/download-workers";
+import { isPluginVpnUnavailableError, PluginVpnUnavailableError } from "../plugin-vpn/traffic";
+import { listSavedPluginVpnProfiles, SAVED_PLUGIN_VPN_PROFILES_CHANGED_EVENT } from "../plugin-vpn/profiles";
 import { isAndroidRuntime, isTauriRuntime } from "../tauri-runtime";
 import {
   installChapterDownloadBatchInterceptor,

@@ -11,7 +11,7 @@ import { confirmContentDeletion } from "../../store/content-deletion";
 import { useContentSyncStore } from "../../store/content-sync";
 import { StateView } from "../AppFrame";
 import { ConsolePanel, ConsoleSectionHeader } from "../ConsolePrimitives";
-import { ServerWorkDeleteButton } from "../ServerWorkDeleteButton";
+import { ServerWorkDeleteButton } from "./ServerWorkDeleteButton";
 import { IconButton } from "../IconButton";
 import { BackIcon, DeselectIcon, RefreshIcon, SelectAllIcon, TrashIcon } from "../ui/icons";
 import { ResponsiveSheet } from "../ui/ResponsiveSheet";

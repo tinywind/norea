@@ -26,8 +26,8 @@ import {
   subscribeChapterMediaPatches,
   subscribeChapterPartialContentUpdates,
 } from "../../lib/tasks/chapter-download";
-import { type ReaderContentHandle } from "../ReaderContent";
-import { useReaderDocument } from "../use-reader-document";
+import { type ReaderContentHandle } from "./ReaderContent";
+import { useReaderDocument } from "./use-reader-document";
 const READER_FULL_MEDIA_PATCH_MAX_HTML_LENGTH = 350_000;
 
 type ReaderDocumentState = {

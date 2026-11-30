@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { load } from "cheerio";
 import dayjs from "dayjs";
 import { Parser } from "htmlparser2";
-import { waitForPluginVpnReady } from "../plugin-vpn-traffic";
+import { waitForPluginVpnReady } from "../plugin-vpn/traffic";
 import { withNetworkRequest } from "../network";
 import { androidWebviewExtract } from "../android-scraper";
 import {

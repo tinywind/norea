@@ -37,8 +37,8 @@ import { taskScheduler } from "../lib/tasks/scheduler";
 import { vpnDownloadNotifications } from "../lib/tasks/vpn-download-notifications";
 import { getVpnDownloadRuntimeSnapshot, subscribeVpnDownloadRuntime } from "../lib/tasks/vpn-download-runtime";
 import { startTrayTaskProgress } from "../lib/tasks/tray-progress";
+import { startWindowsTaskNotifications } from "../lib/tasks/windows-notifications";
 import { useNotificationStore } from "../store/notifications";
-import { WindowsTaskNotificationBridge } from "./WindowsTaskNotificationBridge";
 
 // A large batch finishes many chapters per second; patching cached chapter lists per
 // frame re-rendered open novel pages for every completion.
@@ -256,6 +256,19 @@ export function TaskNotifications() {
     return startTrayTaskProgress(t);
   }, [t]);
 
+  useEffect(
+    () =>
+      startWindowsTaskNotifications({
+        t,
+        taskProgressMode,
+        onAction: handleNotificationAction,
+        onOpenTasksFallback: () => {
+          void navigate({ to: "/downloads", search: { view: "queue" } });
+        },
+      }),
+    [handleNotificationAction, navigate, t, taskProgressMode],
+  );
+
   useEffect(() => {
     const shown = new Map<string, string>();
     const dismissed = new Map<string, string>();
@@ -307,7 +320,5 @@ export function TaskNotifications() {
     };
   }, [handleNotificationAction, t]);
 
-  return (
-    <WindowsTaskNotificationBridge taskProgressMode={taskProgressMode} onAction={handleNotificationAction} />
-  );
+  return null;
 }

@@ -87,7 +87,9 @@ it("publishes batch progress while no download children are materialized", async
   await vi.advanceTimersByTimeAsync(250);
 
   expect(mocks.invoke).toHaveBeenLastCalledWith("tray_set_task_progress", {
-    items: [{ label: "2/4 processed" }], summary: "tasks.notification.downloads",
+    items: [{ label: "2/4 processed" }],
+    summary: "tasks.notification.downloads",
+    menuLabels: { open: "tasks.tray.open", quit: "tasks.tray.quit" },
   });
 });
 
@@ -105,7 +107,9 @@ it("applies changed task records without rescanning later snapshots", async () =
   await vi.advanceTimersByTimeAsync(250);
 
   expect(mocks.invoke).toHaveBeenLastCalledWith("tray_set_task_progress", {
-    items: [{ label: "1/2 processed" }], summary: "tasks.notification.downloads",
+    items: [{ label: "1/2 processed" }],
+    summary: "tasks.notification.downloads",
+    menuLabels: { open: "tasks.tray.open", quit: "tasks.tray.quit" },
   });
 });
 
@@ -130,6 +134,7 @@ it("shows active content server sync in the tray tooltip and clears it on finish
   expect(mocks.invoke).toHaveBeenLastCalledWith("tray_set_task_progress", {
     items: [{ label: "tasks.notification.contentSync - tasks.notification.contentSyncWorks" }],
     summary: "tasks.notification.contentSync",
+    menuLabels: { open: "tasks.tray.open", quit: "tasks.tray.quit" },
   });
 
   endSync();
@@ -137,5 +142,6 @@ it("shows active content server sync in the tray tooltip and clears it on finish
   expect(mocks.invoke).toHaveBeenLastCalledWith("tray_set_task_progress", {
     items: [],
     summary: "tasks.tray.none",
+    menuLabels: { open: "tasks.tray.open", quit: "tasks.tray.quit" },
   });
 });

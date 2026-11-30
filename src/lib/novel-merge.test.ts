@@ -34,7 +34,7 @@ vi.mock("../db/queries/novel-merge", () => ({
   applyNovelMergeInDb: vi.fn(),
 }));
 
-vi.mock("./chapter-content-storage", () => ({
+vi.mock("./chapter-content/storage", () => ({
   reconcileStoredChapterContent: vi.fn(),
 }));
 
@@ -96,7 +96,7 @@ vi.mock("./chapter-storage-resolution", () => ({
 import { listChaptersByNovel } from "../db/queries/chapter";
 import { applyNovelMergeInDb } from "../db/queries/novel-merge";
 import { getNovelById } from "../db/queries/novel";
-import { reconcileStoredChapterContent } from "./chapter-content-storage";
+import { reconcileStoredChapterContent } from "./chapter-content/storage";
 import {
   prepareChapterStorageTransfer,
   removeChapterStorageDirectory,

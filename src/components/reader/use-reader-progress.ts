@@ -20,7 +20,7 @@ import {
   type ReaderChapterScrollAnchor,
   type ReaderScrollAnchor,
 } from "../../store/reader";
-import { type PreparedReaderDocument } from "../reader-document";
+import { type PreparedReaderDocument } from "./reader-document";
 import { hasPendingReaderMedia } from "./reader-content-media";
 import {
   clampProgress,

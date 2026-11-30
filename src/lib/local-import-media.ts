@@ -11,7 +11,7 @@ import {
   isHtmlLikeChapterContentType,
   storedChapterContentType,
 } from "./chapter-content";
-import { saveStoredChapterContent } from "./chapter-content-storage";
+import { saveStoredChapterContent } from "./chapter-content/storage";
 
 interface CacheLocalImportedChapterMediaInput {
   chapters: LocalNovelImportChapterInput[];

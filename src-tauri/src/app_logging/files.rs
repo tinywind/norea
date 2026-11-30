@@ -295,13 +295,13 @@ pub(super) fn read_selected_root(directory: &Path) -> Result<Option<PathBuf>, St
 
 pub(super) fn read_native_level(directory: &Path) -> Result<log::LevelFilter, String> {
     match read_config(directory, "norea-native-log-level.txt", 64)? {
-        Some(level) => crate::parse_runtime_log_level(level.trim()),
+        Some(level) => super::parse_runtime_log_level(level.trim()),
         None => Ok(log::LevelFilter::Info),
     }
 }
 
 pub(super) fn write_native_level(directory: &Path, level: &str) -> Result<(), String> {
-    crate::parse_runtime_log_level(level)?;
+    super::parse_runtime_log_level(level)?;
     let directory = Directory::open(directory, true)?;
     let mut file = open_file(&directory.child("norea-native-log-level.txt"), &options(true, true, true))?;
     file.lock().map_err(|error| error.to_string())?;

@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getChapterById, type ChapterRow } from "../db/queries/chapter";
-import { readStoredChapterContentMirror } from "./chapter-content-storage";
+import { readStoredChapterContentMirror } from "./chapter-content/storage";
 import {
   getNextChapterPreparationPlan,
   readerChapterQueryOptions,
@@ -12,7 +12,7 @@ vi.mock("../db/queries/chapter", async original => ({
   ...await original<typeof import("../db/queries/chapter")>(),
   getChapterById: vi.fn(),
 }));
-vi.mock("./chapter-content-storage", () => ({
+vi.mock("./chapter-content/storage", () => ({
   readStoredChapterContentMirror: vi.fn(),
 }));
 

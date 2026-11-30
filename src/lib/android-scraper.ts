@@ -6,7 +6,7 @@ import type { ScraperExecutorId } from "./tasks/scraper-queue";
 import { androidBridgeAuthority } from "./android-bridge";
 import type { VpnDownloadWorkerRef } from "./tasks/vpn-download-types";
 import { isVpnDownloadWorkerSlot } from "./tasks/vpn-download-types";
-import { withPluginVpnTransportDiagnostics } from "./plugin-vpn-transport";
+import { withPluginVpnTransportDiagnostics } from "./plugin-vpn/transport";
 
 interface AndroidVpnDownloadWorkerBridge {
   capabilities: () => string;

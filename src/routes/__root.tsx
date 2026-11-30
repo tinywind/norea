@@ -18,7 +18,7 @@ import { ContentDeletionDialog } from "../components/ContentDeletionDialog";
 import { useWindowFileDropImport } from "../components/library/use-window-file-drop-import";
 import { useFirstRunSetupRedirect } from "../components/runtime/use-first-run-setup-redirect";
 import { useAutomaticBackup } from "../lib/backup/use-automatic-backup";
-import { syncStoredPluginVpnProfiles } from "../lib/plugin-vpn-profiles";
+import { syncStoredPluginVpnProfiles } from "../lib/plugin-vpn/profiles";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import {
   BrowseIcon,

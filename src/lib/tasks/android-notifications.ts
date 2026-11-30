@@ -127,6 +127,10 @@ export function startAndroidTaskNotifications(
     const payload = {
       title: t("tasks.notification.title"), quiet,
       channels: {
+        progressName: t("tasks.notification.progressChannel"),
+        progressDescription: t("tasks.notification.progressChannelDescription"),
+        backgroundName: t("tasks.notification.backgroundChannel"),
+        backgroundDescription: t("tasks.notification.backgroundChannelDescription"),
         verificationName: t("tasks.notification.verificationChannel"),
         verificationDescription: t("tasks.notification.verificationChannelDescription"),
         resultsName: t("tasks.notification.resultsChannel"),

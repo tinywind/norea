@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mountBackNavigationHarness, type BackNavigationHarness } from "../../lib/android-back-navigation.test-support";
+import { mountBackNavigationHarness, type BackNavigationHarness } from "../../test/android-back-navigation.test-support";
 import { useReaderLayoutRevision } from "./use-reader-layout-revision";
 
 let harness: BackNavigationHarness;

@@ -4,7 +4,7 @@ import type { ChapterListRow } from "../../db/queries/chapter";
 import type { ReaderChapterRow } from "../../lib/reader-chapter";
 import { chapterContentToHtml, sanitizeReaderHtml } from "../../lib/chapter-content";
 import { chapterDetailQueryKey } from "../../lib/reader-query-invalidation";
-import { prepareReaderDocument, READER_INERT_LOCAL_MEDIA_SRC_PREFIX } from "../reader-document";
+import { prepareReaderDocument, READER_INERT_LOCAL_MEDIA_SRC_PREFIX } from "./reader-document";
 import { canPreRenderReaderDocument, useNextReaderChapter } from "./use-next-reader-chapter";
 
 const mocks = vi.hoisted(() => ({
@@ -34,7 +34,7 @@ vi.mock("../../lib/reader-query-invalidation", async original => ({
 vi.mock("../../lib/tasks/chapter-download", () => ({
   subscribeChapterDownloads: (...args: unknown[]) => mocks.subscribe(...args),
 }));
-vi.mock("../use-reader-document", () => ({
+vi.mock("./use-reader-document", () => ({
   useReaderDocument: (html: string | null, bionic: boolean, id: number) => {
     mocks.prepare(html, bionic, id);
     return { document: html ? prepareReaderDocument(html, bionic) : undefined, isCurrent: mocks.isCurrent };

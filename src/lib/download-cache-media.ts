@@ -2,7 +2,7 @@ import {
   listDownloadCacheMediaBackfillCandidates,
   updateDownloadCacheChapterMediaBytes,
 } from "../db/queries/download-cache";
-import { readStoredChapterContentMirror } from "./chapter-content-storage";
+import { readStoredChapterContentMirror } from "./chapter-content/storage";
 import { getStoredChapterMediaBytes } from "./chapter-media";
 import {
   MAX_BACKFILL_PER_RUN,

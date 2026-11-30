@@ -1,8 +1,8 @@
 import type { DownloadRecoveryAction } from "../../store/download-recovery";
 import { isAbortError } from "../abort";
 import { yieldToEventLoop } from "../event-loop";
-import { isPluginVpnUnavailableError } from "../plugin-vpn-traffic";
-import { PluginVpnTransportError } from "../plugin-vpn-transport";
+import { isPluginVpnUnavailableError } from "../plugin-vpn/traffic";
+import { PluginVpnTransportError } from "../plugin-vpn/transport";
 import { sourceAccessScopeKey, type SourceAccessChallenge } from "../plugins/source-access";
 import type { ChapterDownloadJob } from "./chapter-download";
 import {

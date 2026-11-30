@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { READER_PENDING_MEDIA_ATTRIBUTE } from "../reader-document";
+import { READER_PENDING_MEDIA_ATTRIBUTE } from "./reader-document";
 import { SCROLL_PAGE_FRACTION } from "./reader-content-metrics";
 import { useReaderScrollLayout } from "./use-reader-scroll-layout";
 

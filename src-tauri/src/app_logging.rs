@@ -114,8 +114,20 @@ pub(crate) fn initialize(application_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn parse_runtime_log_level(level: &str) -> Result<log::LevelFilter, String> {
+    match level {
+        "trace" => Ok(log::LevelFilter::Trace),
+        "debug" => Ok(log::LevelFilter::Debug),
+        "info" => Ok(log::LevelFilter::Info),
+        "warn" => Ok(log::LevelFilter::Warn),
+        "error" => Ok(log::LevelFilter::Error),
+        "off" => Ok(log::LevelFilter::Off),
+        _ => Err(format!("invalid log level: {level}")),
+    }
+}
+
 pub(crate) fn set_runtime_level(level: &str) -> Result<(), String> {
-    let parsed = crate::parse_runtime_log_level(level)?;
+    let parsed = parse_runtime_log_level(level)?;
     #[cfg(target_os = "android")]
     {
         android::set_level(level)?;
@@ -185,6 +197,26 @@ pub(crate) struct FrontendCrash {
     message: String,
     stack: Option<String>,
     url: Option<String>,
+}
+
+#[tauri::command]
+pub(crate) async fn set_runtime_log_level(level: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || set_runtime_level(&level))
+        .await
+        .map_err(|error| format!("Set native log level task: {error}"))?
+}
+
+#[tauri::command]
+pub(crate) fn write_frontend_log(level: String, message: String) -> Result<(), String> {
+    match parse_runtime_log_level(&level)? {
+        log::LevelFilter::Off => {}
+        log::LevelFilter::Error => log::error!(target: "frontend", "{message}"),
+        log::LevelFilter::Warn => log::warn!(target: "frontend", "{message}"),
+        log::LevelFilter::Info => log::info!(target: "frontend", "{message}"),
+        log::LevelFilter::Debug => log::debug!(target: "frontend", "{message}"),
+        log::LevelFilter::Trace => log::trace!(target: "frontend", "{message}"),
+    }
+    Ok(())
 }
 
 #[tauri::command]

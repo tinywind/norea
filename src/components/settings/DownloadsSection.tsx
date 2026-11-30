@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { NumberInput, Select, Stack, Switch } from "@mantine/core";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { ChapterCleanupPanel } from "../ChapterCleanupPanel";
-import { AllFilesAccessSetting } from "../AllFilesAccessSetting";
-import { BatteryOptimizationSetting } from "../BatteryOptimizationSetting";
+import { AllFilesAccessSetting } from "./AllFilesAccessSetting";
+import { BatteryOptimizationSetting } from "./BatteryOptimizationSetting";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { StorageRecoveryBanner } from "../runtime/StorageRecovery";
 import {
@@ -16,8 +16,8 @@ import { CleanupIcon, FolderIcon } from "../ui/icons";
 import {
   getChapterMediaStorageRoot,
   selectChapterMediaStorageRoot,
-} from "../../lib/chapter-media-storage";
-import { restartChapterContentStorageMirrorSweep } from "../../lib/chapter-content-storage";
+} from "../../lib/chapter-media/storage-root";
+import { restartChapterContentStorageMirrorSweep } from "../../lib/chapter-content/storage";
 import { describeError } from "../../lib/errors";
 import { isAndroidRuntime } from "../../lib/tauri-runtime";
 import { useTranslation } from "../../i18n";
@@ -32,7 +32,7 @@ import {
 } from "../../store/download-goals";
 import { showSettingsToast } from "./settings-toast";
 import { NovelDownloadGoalSettings } from "./NovelDownloadGoalSettings";
-import { DownloadGoalChoices } from "../DownloadGoalChoices";
+import { DownloadGoalChoices } from "./DownloadGoalChoices";
 import { DownloadRecoverySettings } from "./DownloadRecoverySettings";
 
 export const CHAPTER_MEDIA_STORAGE_ROOT_QUERY_KEY = [

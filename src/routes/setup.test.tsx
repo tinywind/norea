@@ -63,7 +63,7 @@ vi.mock("../db/queries/repository", () => ({ upsertRepository: vi.fn() }));
 vi.mock("../lib/plugins/manager", () => ({ pluginManager: { fetchRepository: vi.fn(), installPlugin: vi.fn() } }));
 vi.mock("../lib/tasks/main-tasks", () => ({ enqueueMainTask: vi.fn() }));
 
-import { PAGE_SLOT_PROPS } from "../lib/android-back-navigation.test-support";
+import { PAGE_SLOT_PROPS } from "../test/android-back-navigation.test-support";
 import { SetupPage } from "./setup";
 
 interface Props {

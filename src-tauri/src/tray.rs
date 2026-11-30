@@ -1,10 +1,13 @@
+#[cfg(target_os = "windows")]
+use std::sync::{Mutex, OnceLock};
+
 use serde::Deserialize;
 use tauri::{AppHandle, Manager, Runtime, WebviewWindowBuilder, Window};
 #[cfg(target_os = "windows")]
 use tauri::{
     WindowEvent,
     menu::MenuBuilder,
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, SetForegroundWindow, ShowWindow};
@@ -16,6 +19,10 @@ const TRAY_ID: &str = "norea-main";
 const TRAY_OPEN_ID: &str = "tray-open";
 #[cfg(target_os = "windows")]
 const TRAY_QUIT_ID: &str = "tray-quit";
+#[cfg(any(target_os = "windows", test))]
+const DEFAULT_TRAY_OPEN_LABEL: &str = "Open Norea";
+#[cfg(any(target_os = "windows", test))]
+const DEFAULT_TRAY_QUIT_LABEL: &str = "Quit Norea";
 #[cfg(target_os = "windows")]
 const MAX_TOOLTIP_TASK_ITEMS: usize = 4;
 #[cfg(target_os = "windows")]
@@ -23,10 +30,46 @@ const MAX_TOOLTIP_LINE_CHARS: usize = 96;
 #[cfg(target_os = "windows")]
 const MAX_TOOLTIP_TEXT_CHARS: usize = 240;
 
+#[cfg(target_os = "windows")]
+static APPLIED_TRAY_MENU_LABELS: OnceLock<Mutex<(String, String)>> = OnceLock::new();
+
 #[derive(Debug, Deserialize)]
 pub struct TrayTaskProgressItem {
     #[cfg(target_os = "windows")]
     label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayMenuLabels {
+    #[cfg(any(target_os = "windows", test))]
+    pub open: String,
+    #[cfg(any(target_os = "windows", test))]
+    pub quit: String,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn normalize_tray_label(value: &str, fallback: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn resolve_tray_menu_labels(labels: Option<&TrayMenuLabels>) -> (String, String) {
+    match labels {
+        Some(labels) => (
+            normalize_tray_label(&labels.open, DEFAULT_TRAY_OPEN_LABEL),
+            normalize_tray_label(&labels.quit, DEFAULT_TRAY_QUIT_LABEL),
+        ),
+        None => (
+            DEFAULT_TRAY_OPEN_LABEL.to_string(),
+            DEFAULT_TRAY_QUIT_LABEL.to_string(),
+        ),
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -59,7 +102,7 @@ fn install_close_to_tray_handler(app: &tauri::App) {
 
 #[cfg(target_os = "windows")]
 fn install_tray(app: &mut tauri::App) -> tauri::Result<()> {
-    let menu = build_tray_menu(app)?;
+    let menu = build_tray_menu(app, DEFAULT_TRAY_OPEN_LABEL, DEFAULT_TRAY_QUIT_LABEL)?;
 
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -92,12 +135,43 @@ fn install_tray(app: &mut tauri::App) -> tauri::Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-fn build_tray_menu<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::Result<tauri::menu::Menu<R>> {
+fn build_tray_menu<R: Runtime, M: Manager<R>>(
+    manager: &M,
+    open_label: &str,
+    quit_label: &str,
+) -> tauri::Result<tauri::menu::Menu<R>> {
     MenuBuilder::new(manager)
-        .text(TRAY_OPEN_ID, "Open Norea")
+        .text(TRAY_OPEN_ID, open_label)
         .separator()
-        .text(TRAY_QUIT_ID, "Quit Norea")
+        .text(TRAY_QUIT_ID, quit_label)
         .build()
+}
+
+#[cfg(target_os = "windows")]
+fn update_tray_menu_labels<R: Runtime>(
+    app: &AppHandle<R>,
+    tray: &TrayIcon<R>,
+    labels: &TrayMenuLabels,
+) {
+    let resolved = resolve_tray_menu_labels(Some(labels));
+    let state = APPLIED_TRAY_MENU_LABELS.get_or_init(|| {
+        Mutex::new((
+            DEFAULT_TRAY_OPEN_LABEL.to_string(),
+            DEFAULT_TRAY_QUIT_LABEL.to_string(),
+        ))
+    });
+    let Ok(mut current) = state.lock() else {
+        log::warn!("tray menu label state lock poisoned");
+        return;
+    };
+    if *current == resolved {
+        return;
+    }
+    match build_tray_menu(app, &resolved.0, &resolved.1).and_then(|menu| tray.set_menu(Some(menu)))
+    {
+        Ok(()) => *current = resolved,
+        Err(err) => log::warn!("set tray menu failed: {err}"),
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -151,10 +225,14 @@ pub fn tray_set_task_progress(
     app: AppHandle,
     summary: String,
     items: Vec<TrayTaskProgressItem>,
+    menu_labels: Option<TrayMenuLabels>,
 ) -> Result<(), String> {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return Ok(());
     };
+    if let Some(ref labels) = menu_labels {
+        update_tray_menu_labels(&app, &tray, labels);
+    }
     if let Err(err) = tray.set_tooltip(Some(tray_tooltip(&summary, &items))) {
         log::warn!("set tray tooltip failed: {err}");
     }
@@ -167,10 +245,12 @@ pub fn tray_set_task_progress(
     app: tauri::AppHandle,
     summary: String,
     items: Vec<TrayTaskProgressItem>,
+    menu_labels: Option<TrayMenuLabels>,
 ) -> Result<(), String> {
     let _ = app;
     let _ = summary;
     let _ = items;
+    let _ = menu_labels;
     Ok(())
 }
 
@@ -263,5 +343,40 @@ fn recreate_main_window<R: Runtime>(app: &AppHandle<R>) -> Option<Window<R>> {
             log::warn!("recreate main window from tray failed: {err}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_menu_labels_use_trimmed_localized_values_and_english_fallbacks() {
+        assert_eq!(
+            resolve_tray_menu_labels(None),
+            (
+                DEFAULT_TRAY_OPEN_LABEL.to_string(),
+                DEFAULT_TRAY_QUIT_LABEL.to_string(),
+            )
+        );
+
+        let parsed: TrayMenuLabels =
+            serde_json::from_str(r#"{"open":"  Open App  ","quit":"  Exit App  "}"#).unwrap();
+        assert_eq!(
+            resolve_tray_menu_labels(Some(&parsed)),
+            ("Open App".to_string(), "Exit App".to_string())
+        );
+
+        let blank = TrayMenuLabels {
+            open: "   ".to_string(),
+            quit: "\t".to_string(),
+        };
+        assert_eq!(
+            resolve_tray_menu_labels(Some(&blank)),
+            (
+                DEFAULT_TRAY_OPEN_LABEL.to_string(),
+                DEFAULT_TRAY_QUIT_LABEL.to_string(),
+            )
+        );
     }
 }

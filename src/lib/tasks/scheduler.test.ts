@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildSyntheticSourceTasks } from "../../test/fixtures/performance";
 import { subscribePerformanceObservations } from "../observability";
 import { SourceAccessRequiredError } from "../plugins/source-access";
-import { PluginVpnUnavailableError } from "../plugin-vpn-traffic";
+import { PluginVpnUnavailableError } from "../plugin-vpn/traffic";
 import { ChapterStorageError } from "../chapter-storage-error";
 import {
   taskWorkQueueKey,

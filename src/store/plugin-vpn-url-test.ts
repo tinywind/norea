@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { PluginVpnUrlTestOutcome } from "../lib/plugin-vpn-url-test";
+import type { PluginVpnUrlTestOutcome } from "../lib/plugin-vpn/url-test";
 
 export type PluginVpnUrlTestProgress = "queued" | "testing";
 

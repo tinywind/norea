@@ -7,7 +7,7 @@ import {
   collectElements,
   mountBackNavigationHarness,
   type BackNavigationHarness,
-} from "../lib/android-back-navigation.test-support";
+} from "../test/android-back-navigation.test-support";
 
 const mocks = vi.hoisted(() => ({
   cancel: vi.fn(),
@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => ({
   workCategories: [] as Array<{ pluginId: string; novelPath: string; categories: string[] }>,
 }));
 
-vi.mock("../components/PdfReaderContent", () => ({ PdfReaderContent: () => null }));
+vi.mock("../components/reader/PdfReaderContent", () => ({ PdfReaderContent: () => null }));
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
   useRouterState: () => "/source?pluginId=demo",
@@ -44,8 +44,8 @@ vi.mock("../lib/plugin-vpn", async (original) => ({
   ...(await original<typeof import("../lib/plugin-vpn")>()),
   isPluginVpnRecoveryStopped: () => mocks.recoveryStopped,
 }));
-vi.mock("../lib/plugin-vpn-lifecycle", async (original) => ({
-  ...(await original<typeof import("../lib/plugin-vpn-lifecycle")>()),
+vi.mock("../lib/plugin-vpn/lifecycle", async (original) => ({
+  ...(await original<typeof import("../lib/plugin-vpn/lifecycle")>()),
   getPluginVpnRecoverySnapshot: () => mocks.recovery,
   requestPluginVpnRecovery: () => mocks.requestRecovery(),
   subscribePluginVpnRecovery: () => () => undefined,
@@ -63,10 +63,10 @@ const { canLoadSourceListing, resolveSourcePluginVpnNotice, SourcePage } = await
 const { BlockingLoadingOverlay, PageHeader, StateView } = await import("../components/AppFrame");
 const { CoverGridSkeleton } = await import("../components/browse/CoverGridSkeleton");
 const { SourceDisplayOptions } = await import("../components/browse/SourceDisplayOptions");
-const { PluginFilters } = await import("../components/PluginFilters");
+const { PluginFilters } = await import("../components/browse/PluginFilters");
 const { ResponsiveSheet } = await import("../components/ui/ResponsiveSheet");
 const { useNetworkStore } = await import("../lib/network");
-const { PluginVpnUnavailableError } = await import("../lib/plugin-vpn-traffic");
+const { PluginVpnUnavailableError } = await import("../lib/plugin-vpn/traffic");
 const { DEFAULT_SOURCE_DISPLAY_MODE, DEFAULT_SOURCE_NOVELS_PER_ROW, useBrowseStore } = await import("../store/browse");
 const { usePluginVpnStore } = await import("../store/plugin-vpn");
 

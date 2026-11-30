@@ -19,7 +19,7 @@ import {
   storedChapterContentType,
   type ChapterContentType,
 } from "./chapter-content";
-import { reconcileStoredChapterContent } from "./chapter-content-storage";
+import { reconcileStoredChapterContent } from "./chapter-content/storage";
 import { isChapterPayloadInventory, type ChapterPayloadInventory, type ChapterPayloadSnapshot } from "./chapter-content/inventory";
 import { workMetadataOperation } from "./work-metadata";
 import { canonicalMetadataValue } from "./work-metadata/schema";

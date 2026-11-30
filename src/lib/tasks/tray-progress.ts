@@ -34,14 +34,19 @@ export function startTrayTaskProgress(
       const syncGroup = buildContentSyncNotificationGroup(t);
       const groups = [...tracker.groups(t, snapshot), ...(syncGroup ? [syncGroup] : [])];
       const payload = buildTrayTaskProgressForGroups(groups, t);
+      const menuLabels = {
+        open: t("tasks.tray.open"),
+        quit: t("tasks.tray.quit"),
+      };
       tracker.takeCompletions(t);
-      const serialized = JSON.stringify(payload);
+      const serialized = JSON.stringify({ ...payload, menuLabels });
       if (serialized === lastPayload) return;
       lastPayload = serialized;
 
       void invoke("tray_set_task_progress", {
         items: payload.items,
         summary: payload.summary,
+        menuLabels,
       }).catch((error) => {
         console.warn("[tray-task-progress] update failed", error);
       });

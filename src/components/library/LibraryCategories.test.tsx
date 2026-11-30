@@ -11,7 +11,7 @@ vi.mock("../../i18n", () => ({
   }),
 }));
 
-import { collectElements, mountBackNavigationHarness } from "../../lib/android-back-navigation.test-support";
+import { collectElements, mountBackNavigationHarness } from "../../test/android-back-navigation.test-support";
 import {
   applyCategoryOrder,
   categoryDndId,

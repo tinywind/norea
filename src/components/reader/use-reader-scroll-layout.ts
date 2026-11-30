@@ -11,12 +11,12 @@ import { READER_PAGE_TRANSITION_DURATION_DEFAULT_MS } from "../../store/reader";
 import {
   READER_SEGMENT_INDEX_ATTRIBUTE,
   type PreparedReaderDocument,
-} from "../reader-document";
+} from "./reader-document";
 import {
   prefixSegmentHeights,
   shouldVirtualizeReaderScroll,
   virtualRangeForScroll,
-} from "../reader-virtualization";
+} from "./reader-virtualization";
 import {
   hasPendingReaderMedia,
   readerVirtualSegmentHasMedia,

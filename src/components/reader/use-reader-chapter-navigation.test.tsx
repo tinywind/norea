@@ -9,10 +9,10 @@ import { recordAppNavigationEntry } from "../../lib/navigation-history";
 import { useNetworkStore } from "../../lib/network";
 import { cancelChapterDownloadBatches, enqueueChapterDownload } from "../../lib/tasks/chapter-download";
 import { taskScheduler } from "../../lib/tasks/scheduler";
-import type { ReaderContentHandle } from "../ReaderContent";
+import type { ReaderContentHandle } from "./ReaderContent";
 import { useReaderChapterNavigation } from "./use-reader-chapter-navigation";
 import { useNextReaderChapter } from "./use-next-reader-chapter";
-import { useReaderDocument } from "../use-reader-document";
+import { useReaderDocument } from "./use-reader-document";
 
 const navigation = vi.hoisted(() => ({ navigate: vi.fn(), t: (key: string) => key }));
 vi.mock("@tanstack/react-router", () => ({
@@ -30,7 +30,7 @@ vi.mock("../../db/queries/novel", () => ({
   getNovelById: vi.fn(async () => ({ id: 7, pluginId: "source", name: "Work", path: "/work" })),
 }));
 vi.mock("../../lib/content-sync/novel-source", () => ({ readServerNovelSource: vi.fn(async () => null) }));
-vi.mock("../use-reader-document", () => ({ useReaderDocument: vi.fn(() => ({ document: undefined, isCurrent: false })) }));
+vi.mock("./use-reader-document", () => ({ useReaderDocument: vi.fn(() => ({ document: undefined, isCurrent: false })) }));
 vi.mock("../../lib/tasks/chapter-download", () => ({
   subscribeChapterDownloads: vi.fn(() => () => {}),
   enqueueChapterDownload: vi.fn(() => ({ id: "download", promise: new Promise<void>(() => {}) })),

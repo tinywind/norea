@@ -4015,7 +4015,7 @@ mod tests {
     #[test]
     fn native_custom_command_rejects_remote_origins_and_accepts_bundled_origins() {
         let app = tauri::test::mock_builder()
-            .invoke_handler(tauri::generate_handler![crate::write_frontend_log])
+            .invoke_handler(tauri::generate_handler![crate::app_logging::write_frontend_log])
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .expect("test app");
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())

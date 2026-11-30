@@ -5,7 +5,7 @@ import {
   collectElements,
   mountBackNavigationHarness,
   type BackNavigationHarness,
-} from "../../lib/android-back-navigation.test-support";
+} from "../../test/android-back-navigation.test-support";
 
 const mocks = vi.hoisted(() => ({ data: undefined as unknown }));
 vi.mock("@tanstack/react-query", () => ({

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TaskScheduler, type TaskSpec, type TaskRunContext } from "./scheduler";
-import { PluginVpnUnavailableError } from "../plugin-vpn-traffic";
+import { PluginVpnUnavailableError } from "../plugin-vpn/traffic";
 import { ChapterMediaIncompleteError } from "../chapter-media/errors";
 
 let scheduler: TaskScheduler;

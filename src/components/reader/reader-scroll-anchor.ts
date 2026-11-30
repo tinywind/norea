@@ -5,7 +5,7 @@ import {
 import {
   READER_PENDING_MEDIA_ATTRIBUTE,
   READER_SEGMENT_INDEX_ATTRIBUTE,
-} from "../reader-document";
+} from "./reader-document";
 
 const READER_SEGMENT_SELECTOR = `[${READER_SEGMENT_INDEX_ATTRIBUTE}]`;
 const READER_ANCHOR_MEDIA_SELECTOR = "img,video";

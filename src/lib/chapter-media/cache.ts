@@ -5,7 +5,7 @@ import { pluginMediaFetch, takeCapturedMediaHandle } from "../http";
 import { errorHttpStatus, isHttpNotFoundError } from "../http/status-error";
 import { cancelNativeStream } from "../native-stream";
 import { isNetworkUnavailableError } from "../network";
-import { isPluginVpnUnavailableError } from "../plugin-vpn-traffic";
+import { isPluginVpnUnavailableError } from "../plugin-vpn/traffic";
 import { isSourceAccessRequiredError } from "../plugins/source-access";
 import { runBoundedTaskBatch } from "../tasks/batch-window";
 import { isTauriRuntime } from "../tauri-runtime";

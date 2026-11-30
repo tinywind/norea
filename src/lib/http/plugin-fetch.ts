@@ -5,7 +5,7 @@ import { checkPluginVpnHealth } from "../plugin-vpn";
 import {
   getLastReadyPluginVpnProfileHash,
   waitForPluginVpnReady,
-} from "../plugin-vpn-traffic";
+} from "../plugin-vpn/traffic";
 import { androidWebviewFetch } from "../android-scraper";
 import { usePluginVpnStore } from "../../store/plugin-vpn";
 import {

@@ -19,10 +19,12 @@ use super::chapter_composition::{
 };
 use super::novel::{
     assert_byte_budget, normalize_chapter_content_type, reconcile_imported_novel_identity_in_tx,
-    resolve_goal_reading_anchor_in_conn, stored_chapter_content_type,
-    upsert_downloaded_chapters_in_tx, BulkChapterMutationResultDto,
-    DownloadedChapterUpsertInputDto, ImportedChapterIdentityDto, NovelDownloadGoalDto,
-    RememberedNovelChapterDto, LOCAL_NOVEL_PATH, LOCAL_PLUGIN_ID,
+    stored_chapter_content_type, upsert_downloaded_chapters_in_tx, BulkChapterMutationResultDto,
+    DownloadedChapterUpsertInputDto, ImportedChapterIdentityDto, LOCAL_NOVEL_PATH,
+    LOCAL_PLUGIN_ID,
+};
+use super::novel_download_goal::{
+    resolve_goal_reading_anchor_in_conn, NovelDownloadGoalDto, RememberedNovelChapterDto,
 };
 use super::tx::{with_write_tx, MetadataRoot, TxContext, TxOptions};
 use super::user_state::{
@@ -619,7 +621,7 @@ pub struct SyncNovelFromSourceInputDto {
     pub expected_novel_id: Option<i64>,
     pub chapters: Vec<SyncSourceChapterItemDto>,
     #[serde(default)]
-    pub renumber: Option<super::novel_merge::SourceChapterRenumberJournalDto>,
+    pub renumber: Option<super::source_renumber::SourceChapterRenumberJournalDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3386,11 +3388,11 @@ pub async fn apply_source_chapter_number_changes_in_tx(
     conn: &mut SqliteConnection,
     ctx: &mut TxContext,
     novel_id: i64,
-    job: &super::novel_merge::SourceChapterRenumberJournalDto,
+    job: &super::source_renumber::SourceChapterRenumberJournalDto,
 ) -> Result<Vec<String>, String> {
-    super::novel_merge::validate_source_chapter_renumber_journal(job, false)?;
+    super::source_renumber::validate_source_chapter_renumber_journal(job, false)?;
     if job.work.id != novel_id
-        || job.phase != super::novel_merge::SourceChapterRenumberPhaseDto::Preparing
+        || job.phase != super::source_renumber::SourceChapterRenumberPhaseDto::Preparing
     {
         return Err("Chapter number reconciliation no longer matches this work.".to_string());
     }
@@ -3543,11 +3545,11 @@ pub async fn apply_source_chapter_number_changes_in_tx(
 
 pub async fn commit_source_chapter_renumber_in_tx(
     conn: &mut SqliteConnection,
-    job: &super::novel_merge::SourceChapterRenumberJournalDto,
+    job: &super::source_renumber::SourceChapterRenumberJournalDto,
 ) -> Result<(), String> {
-    super::novel_merge::validate_source_chapter_renumber_journal(job, false)?;
+    super::source_renumber::validate_source_chapter_renumber_journal(job, false)?;
     let mut committed = job.clone();
-    committed.phase = super::novel_merge::SourceChapterRenumberPhaseDto::Committed;
+    committed.phase = super::source_renumber::SourceChapterRenumberPhaseDto::Committed;
     let cache_key = format!("{SOURCE_CHAPTER_RENUMBER_PREFIX}{}", job.operation_id);
     let payload = serde_json::to_string(&committed)
         .map_err(|err| format!("db chapter: encode committed renumber journal: {err}"))?;

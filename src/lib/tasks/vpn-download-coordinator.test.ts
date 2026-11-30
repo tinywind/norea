@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { ChapterMediaIncompleteError } from "../chapter-media/errors";
-import type { SavedVpnProfile } from "../plugin-vpn-profiles";
+import type { SavedVpnProfile } from "../plugin-vpn/profiles";
 import { SourceAccessRequiredError, sourceAccessScopeKey } from "../plugins/source-access";
-import { PluginVpnUnavailableError } from "../plugin-vpn-traffic";
-import { PluginVpnTransportError } from "../plugin-vpn-transport";
+import { PluginVpnUnavailableError } from "../plugin-vpn/traffic";
+import { PluginVpnTransportError } from "../plugin-vpn/transport";
 import type { ChapterDownloadJob } from "./chapter-download";
 import type { SourceAccessBlock } from "./source-access-gate";
 import type { TaskHandle } from "./task-types";

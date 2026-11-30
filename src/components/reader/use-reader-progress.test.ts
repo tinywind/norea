@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   READER_PENDING_MEDIA_ATTRIBUTE,
   READER_SEGMENT_INDEX_ATTRIBUTE,
-} from "../reader-document";
+} from "./reader-document";
 import { type ReaderScrollAnchor } from "../../store/reader";
 import { useReaderProgress } from "./use-reader-progress";
 

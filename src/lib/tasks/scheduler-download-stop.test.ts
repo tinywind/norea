@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChapterMediaFinalizationError, ChapterMediaIncompleteError } from "../chapter-media/errors";
 import { ChapterStorageError } from "../chapter-storage-error";
-import { PluginVpnUnavailableError } from "../plugin-vpn-traffic";
+import { PluginVpnUnavailableError } from "../plugin-vpn/traffic";
 import { DownloadRecoveryHoldError } from "./download-recovery";
 import { TaskScheduler } from "./scheduler";
 

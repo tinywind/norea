@@ -3,7 +3,7 @@ import { Button, Select, Stack } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { BackupFolderAttention } from "../BackupFolderAttention";
-import { ContentServerSettings } from "../ContentServerSettings";
+import { ContentServerSettings } from "./ContentServerSettings";
 import {
   SettingsFieldRow,
   SettingsSection,

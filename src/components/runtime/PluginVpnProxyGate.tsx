@@ -11,7 +11,7 @@ import {
   startPluginVpnStatusListener,
   type PluginVpnStatusEvent,
 } from "../../lib/plugin-vpn";
-import { startPluginVpnLifecycle } from "../../lib/plugin-vpn-lifecycle";
+import { startPluginVpnLifecycle } from "../../lib/plugin-vpn/lifecycle";
 import { showErrorToast } from "../../lib/runtime/error-toast";
 import { canRotateBrowserFingerprint } from "../../lib/site-browser/session";
 import { isAndroidRuntime, isTauriRuntime } from "../../lib/tauri-runtime";

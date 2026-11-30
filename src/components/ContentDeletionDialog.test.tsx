@@ -3,7 +3,7 @@ import { load } from "cheerio";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import { collectElements, mountBackNavigationHarness } from "../lib/android-back-navigation.test-support";
+import { collectElements, mountBackNavigationHarness } from "../test/android-back-navigation.test-support";
 import { prepareContentDeletion, runContentDeletion, type ContentDeletionRequest } from "../lib/content-deletion";
 
 const mocks = vi.hoisted(() => ({

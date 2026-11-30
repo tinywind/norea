@@ -1,9 +1,9 @@
 import { useRef, useState } from "react";
 import { Button, PasswordInput, Switch, Text, TextInput } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { PluginVpnFinder } from "../PluginVpnFinder";
-import { SavedVpnProfilesSettings } from "../SavedVpnProfilesSettings";
-import { TestedVpnServers } from "../TestedVpnServers";
+import { PluginVpnFinder } from "./PluginVpnFinder";
+import { SavedVpnProfilesSettings } from "./SavedVpnProfilesSettings";
+import { TestedVpnServers } from "./TestedVpnServers";
 import {
   SettingsAdvancedGroup,
   SettingsFieldRow,
@@ -18,7 +18,7 @@ import {
   RetryIcon,
   TrashIcon,
 } from "../ui/icons";
-import { VpnGateServerVerdictControl } from "../VpnGateServerVerdictControl";
+import { VpnGateServerVerdictControl } from "./VpnGateServerVerdictControl";
 import {
   listVpnGateServerVerdicts,
   setVpnGateServerVerdict,
@@ -48,7 +48,7 @@ import {
   captureSavedPluginVpnProfile,
   SAVED_PLUGIN_VPN_PROFILES_QUERY_KEY,
   type SavedVpnProfileCaptureSource,
-} from "../../lib/plugin-vpn-profiles";
+} from "../../lib/plugin-vpn/profiles";
 import { useTranslation, type TranslationKey } from "../../i18n";
 import { usePluginVpnStore } from "../../store/plugin-vpn";
 import { showSettingsToast } from "./settings-toast";

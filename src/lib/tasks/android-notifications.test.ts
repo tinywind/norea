@@ -448,6 +448,26 @@ describe("startAndroidTaskNotifications", () => {
     endSync();
     stop();
   });
+
+  it("publishes localized channel names and descriptions for all task notification channels", () => {
+    const update = vi.fn();
+    Object.assign(window, { __NoreaAndroidTasks: { update, stop: vi.fn() } });
+    const t = ((key: string) => `localized:${key}`) as Parameters<typeof startAndroidTaskNotifications>[0];
+    const stop = startAndroidTaskNotifications(t, "progress");
+    const payload = JSON.parse(update.mock.calls.at(-1)![0]);
+
+    expect(payload.channels).toEqual({
+      progressName: "localized:tasks.notification.progressChannel",
+      progressDescription: "localized:tasks.notification.progressChannelDescription",
+      backgroundName: "localized:tasks.notification.backgroundChannel",
+      backgroundDescription: "localized:tasks.notification.backgroundChannelDescription",
+      verificationName: "localized:tasks.notification.verificationChannel",
+      verificationDescription: "localized:tasks.notification.verificationChannelDescription",
+      resultsName: "localized:tasks.notification.resultsChannel",
+      resultsDescription: "localized:tasks.notification.resultsChannelDescription",
+    });
+    stop();
+  });
 });
 
 describe("startAndroidBackgroundDownloadRecovery", () => {

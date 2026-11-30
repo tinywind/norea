@@ -46,7 +46,7 @@ import {
   collectElements,
   mountBackNavigationHarness,
   type BackNavigationHarness,
-} from "../../lib/android-back-navigation.test-support";
+} from "../../test/android-back-navigation.test-support";
 import { ChapterDifferenceManager } from "./ChapterDifferenceManager";
 
 let harness: BackNavigationHarness | undefined;

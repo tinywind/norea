@@ -9,7 +9,7 @@ vi.mock("../tauri-runtime", () => ({
 import { invoke } from "@tauri-apps/api/core";
 import { usePluginVpnStore } from "../../store/plugin-vpn";
 import type { PluginVpnStatus } from "../plugin-vpn";
-import { PLUGIN_VPN_READY_TIMEOUT_MS } from "../plugin-vpn-traffic";
+import { PLUGIN_VPN_READY_TIMEOUT_MS } from "../plugin-vpn/traffic";
 import { appFetchText } from "./app-fetch";
 import { pluginFetch } from "./plugin-fetch";
 

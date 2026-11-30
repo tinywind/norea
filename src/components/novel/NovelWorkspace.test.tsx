@@ -9,7 +9,7 @@ import type { ChapterListRow } from "../../db/queries/chapter";
 import {
   collectElements,
   mountBackNavigationHarness,
-} from "../../lib/android-back-navigation.test-support";
+} from "../../test/android-back-navigation.test-support";
 
 vi.mock("../../i18n", () => ({
   useTranslation: () => ({

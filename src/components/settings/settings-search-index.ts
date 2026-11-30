@@ -1,5 +1,5 @@
 import type { TranslationKey } from "../../i18n";
-import type { SettingsSectionId } from "../../lib/use-settings-section";
+import type { SettingsSectionId } from "./use-settings-section";
 import { SETTINGS_SECTION_TITLE_KEYS } from "./settings-section-titles";
 
 /** One searchable settings row, keyed by the label its SettingsFieldRow shows. */
