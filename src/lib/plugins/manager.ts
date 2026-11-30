@@ -541,7 +541,6 @@ export class PluginManager {
         this.installed.set(row.id, createLazyPluginProxy(handle));
         this.publishers.set(row.id, row.repositoryUrl);
       } catch (error) {
-        // eslint-disable-next-line no-console
         console.warn(
           `[PluginManager] failed to reload '${row.id}' from DB:`,
           error,

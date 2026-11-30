@@ -255,8 +255,7 @@ internal object AndroidBrowserEnvironment {
    * Source-specific UA strings would split the same site's identity again.
    * Use the installed engine version for all views, including URL tests.
    */
-  @Suppress("UNUSED_PARAMETER")
-  fun apply(webView: WebView, userAgent: String?) {
+  fun apply(webView: WebView) {
     load(webView.context)
     val profile by lazy(LazyThreadSafetyMode.NONE) { WebViewCompat.getProfile(webView) }
     applyRequestedWithSuppression(

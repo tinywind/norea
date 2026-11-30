@@ -19,9 +19,15 @@ allprojects {
 }
 
 subprojects {
-    tasks.withType<KotlinCompile>().configureEach {
-        compilerOptions {
-            suppressWarnings.set(true)
+    // Keep Kotlin compiler warnings enabled for :app; restrict suppression to
+    // upstream Tauri Android runtime/plugin subprojects included via
+    // tauri.settings.gradle, which are external dependencies outside Norea's
+    // Kotlin sources and emit toolchain deprecation warnings on Kotlin 2.4 / AGP 9.x.
+    if (name != "app") {
+        tasks.withType<KotlinCompile>().configureEach {
+            compilerOptions {
+                suppressWarnings.set(true)
+            }
         }
     }
 }

@@ -458,7 +458,6 @@ export async function restoreChapterContentStorageMirror(
       const { artifacts } = await reconcileStoredChapterStorageRow(row);
       if (artifacts.status === "present") restoredChapters += 1;
     } catch (error) {
-      // eslint-disable-next-line no-console
       console.warn("[storage] failed to reconcile stored chapter", {
         chapterId: row.chapterId,
         error,
@@ -515,7 +514,6 @@ export function startChapterContentStorageMirrorSweep(
         return;
       }
     } catch (error) {
-      // eslint-disable-next-line no-console
       console.warn("[storage] failed to reconcile stored chapters", error);
       cleanup();
       return;

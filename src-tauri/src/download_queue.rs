@@ -258,7 +258,7 @@ pub async fn chapter_download_queue_lease(
     .await
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 async fn lease_queue_jobs(
     pool: &SqlitePool,
     limit: Option<usize>,

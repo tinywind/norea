@@ -100,13 +100,17 @@ class TaskForegroundService : Service() {
 
   private fun stopRuntime() {
     stopping = true
-    stopForegroundCompat()
+    stopForeground(STOP_FOREGROUND_REMOVE)
     anchorId = null
     releaseWakeLock()
   }
 
   private fun notificationManager(): NotificationManager = getSystemService(NotificationManager::class.java)
 
+  // Foreground tasks (downloads, library updates, backups) can run longer than a fixed
+  // timeout without periodic wake-lock renewals; releaseWakeLock() is called when
+  // request.working clears in applyRequest(), in stopRuntime() (including onTimeout()),
+  // and in onDestroy().
   @SuppressLint("WakelockTimeout")
   private fun acquireWakeLock() {
     if (wakeLock?.isHeld == true) return
@@ -121,15 +125,6 @@ class TaskForegroundService : Service() {
   private fun releaseWakeLock() {
     wakeLock?.let { if (it.isHeld) it.release() }
     wakeLock = null
-  }
-
-  private fun stopForegroundCompat() {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-      stopForeground(STOP_FOREGROUND_REMOVE)
-    } else {
-      @Suppress("DEPRECATION")
-      stopForeground(true)
-    }
   }
 
   private data class ExecutionRequest(

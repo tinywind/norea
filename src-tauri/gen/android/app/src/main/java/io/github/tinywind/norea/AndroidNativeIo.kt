@@ -361,6 +361,7 @@ object AndroidNativeIo {
     }
   }
 
+  // minSdk = 24 requires GET_SIGNATURES on API 24-27 and integer-flag getPackageArchiveInfo before API 33.
   @Suppress("DEPRECATION")
   private fun packageInfo(packageManager: PackageManager, path: String): PackageInfo? =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -369,6 +370,7 @@ object AndroidNativeIo {
       packageManager.getPackageArchiveInfo(path, PackageManager.GET_SIGNATURES)
     }
 
+  // minSdk = 24 requires GET_SIGNATURES on API 24-27 and integer-flag getPackageInfo before API 33.
   @Suppress("DEPRECATION")
   private fun installedPackageInfo(context: Context, packageManager: PackageManager): PackageInfo =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -377,6 +379,7 @@ object AndroidNativeIo {
       packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
     }
 
+  // minSdk = 24 requires PackageInfo.signatures on API 24-27 before API 28 PackageInfo.signingInfo.
   @Suppress("DEPRECATION")
   private fun currentSigners(info: PackageInfo): List<Signature> =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -385,6 +388,7 @@ object AndroidNativeIo {
       info.signatures?.toList().orEmpty()
     }
 
+  // minSdk = 24 requires PackageInfo.signatures on API 24-27 before API 28 PackageInfo.signingInfo.
   @Suppress("DEPRECATION")
   private fun signerHistory(info: PackageInfo): List<Signature> =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

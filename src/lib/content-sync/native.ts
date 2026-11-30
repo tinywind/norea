@@ -69,7 +69,6 @@ export async function withContentChapterStage<T>(input: { storageDir: string; id
     if (inFlight) {
       // Native HTTP may still be reading the snapshot; remove the stage once it settles.
       void inFlight.then(removeStage, removeStage).catch((error) => {
-        // eslint-disable-next-line no-console
         console.warn("[content-sync] cancelled upload cleanup failed", error);
       });
     } else {
@@ -193,7 +192,6 @@ export async function withDownloadedContentChapter<T>(input: {
     if (transfer && !settled) {
       // Native HTTP may still be writing; a cancelled transfer only owns its private stage.
       void transfer.then(removeStage, removeStage).catch(error => {
-        // eslint-disable-next-line no-console
         console.warn("[content-sync] cancelled download cleanup failed", error);
       });
     } else await removeStage();

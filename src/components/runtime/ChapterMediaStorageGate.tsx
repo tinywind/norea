@@ -58,7 +58,6 @@ export function ChapterMediaStorageGate({ children }: { children: ReactNode }) {
     void initializeDatabaseSession()
       .then(() => pluginManager.loadInstalledFromDb())
       .catch((unknownError: unknown) => {
-        // eslint-disable-next-line no-console
         console.warn(
           "[bootstrap] failed to rehydrate installed plugins",
           unknownError,

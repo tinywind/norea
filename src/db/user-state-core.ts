@@ -113,7 +113,6 @@ function scheduleDeferredUserStateApply(): void {
       } while (deferredRequestedWhileRunning);
     })
     .catch((error) => {
-      // eslint-disable-next-line no-console
       console.warn("[user-state] deferred state could not be applied", error);
     })
     .finally(() => {

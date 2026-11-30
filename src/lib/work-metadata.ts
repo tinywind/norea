@@ -144,7 +144,7 @@ export async function* scanStoredNovelMetadata(
     let metadata: NovelMetadataV1;
     try { metadata = parseNovelMetadata(JSON.parse(new TextDecoder().decode(base64ToBytes(body)))); }
     catch {
-      // eslint-disable-next-line no-console -- Report skipped input paths without logging document contents.
+      // Report skipped input paths without logging document contents.
       console.warn("[work-metadata] skipped invalid metadata", path);
       onInspected?.(path, true);
       continue;

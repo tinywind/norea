@@ -93,7 +93,8 @@ class AndroidBrowserEnvironmentDeviceTest {
           }
           result = WebView(host).also { view ->
             view.settings.javaScriptEnabled = true
-            AndroidBrowserEnvironment.apply(view, userAgent)
+            view.settings.userAgentString = userAgent
+            AndroidBrowserEnvironment.apply(view)
             container!!.addView(view, FrameLayout.LayoutParams(480, 800))
             views.add(view)
           }

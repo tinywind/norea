@@ -48,9 +48,11 @@ fun findRustlsPlatformVerifierAndroidDependency(): RustlsPlatformVerifierAndroid
         )
     }.standardOutput.asText.get()
 
-    @Suppress("UNCHECKED_CAST")
-    val packages = (JsonSlurper().parseText(dependencyText) as Map<String, Any>)["packages"]
-        as List<Map<String, Any>>
+    val metadata = JsonSlurper().parseText(dependencyText) as? Map<*, *>
+        ?: error("cargo metadata output was not a JSON object")
+    val packages = (metadata["packages"] as? List<*>)
+        ?.filterIsInstance<Map<*, *>>()
+        ?: error("cargo metadata packages list was not found")
     val dependency = packages.first { it["name"] == "rustls-platform-verifier-android" }
     val version = dependency["version"]?.toString()
         ?: error("rustls-platform-verifier-android version was not found")

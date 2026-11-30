@@ -104,7 +104,6 @@ const queryClient = new QueryClient({
  * plugin.
  */
 window.addEventListener("unhandledrejection", (event) => {
-  // eslint-disable-next-line no-console
   console.error(
     "[unhandledrejection]",
     redactUrlsForLog(describeError(event.reason)),

@@ -314,7 +314,6 @@ function ReaderContentInner(
       const run = new Function("container", appearance.customJs);
       run(content);
     } catch (error) {
-      // eslint-disable-next-line no-console
       console.warn("[reader] custom JS failed", error);
     }
   }, [

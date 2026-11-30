@@ -96,7 +96,7 @@ class AndroidVpnUrlTestService : Service() {
       val timeoutMs = data.getInt("pageTimeoutMs")
       require(timeoutMs in 1..ANDROID_VPN_URL_TEST_MAX_PAGE_TIMEOUT_MS) { "VPN URL test page timeout is invalid." }
       val hash = checkNotNull(siteBrowserProfileHash(data.getString("profileHash"))) { "VPN URL test profile hash is missing." }
-      AndroidVpnUrlTestRequest(url, port, data.getString("userAgent").orEmpty(), timeoutMs.toLong(), hash,
+      AndroidVpnUrlTestRequest(url, port, timeoutMs.toLong(), hash,
         data.getBoolean("rotateFingerprintOnVpnChange", false))
     }.getOrElse { error ->
       send(reply, ticket, androidVpnUrlTestFailure(error.message ?: "VPN URL test browser could not start."))
@@ -154,7 +154,6 @@ internal fun androidVpnUrlTestFailure(reason: String): JSONObject = JSONObject()
 private class AndroidVpnUrlTestRequest(
   val url: String,
   val proxyPort: Int,
-  val userAgent: String,
   val timeoutMs: Long,
   val profileHash: String,
   val rotateFingerprintOnVpnChange: Boolean,
@@ -179,6 +178,8 @@ private class AndroidVpnUrlTestPage(
   private var probing = false
   private var finished = false
 
+  // JavaScript is required to run ANDROID_VPN_URL_TEST_PROBE in onPageFinished
+  // and observe browser-like challenge pages; file and content URI access stay disabled.
   @SuppressLint("SetJavaScriptEnabled")
   fun start() {
     val view = WebView(context)
@@ -194,7 +195,7 @@ private class AndroidVpnUrlTestPage(
       // Safe Browsing lookups would add requests through the test tunnel.
       safeBrowsingEnabled = false
     }
-    AndroidBrowserEnvironment.apply(view, test.userAgent)
+    AndroidBrowserEnvironment.apply(view)
     AndroidSiteBrowserOwner.registerView(view, browserOwner)
     view.webViewClient = client
     val metrics = context.resources.displayMetrics

@@ -584,7 +584,7 @@ class AndroidScraperBridge(
     if (allowNewBrowser && queues.values.none { it.sourceId == sourceId }) {
       val state = queueState("pool:0")
       activateSource(state, sourceId)
-      scraper(state, mainWebView.settings.userAgentString)
+      scraper(state)
     }
     if (!promoteScraperWorkerBrowser(queues, sourceId)) return false
     showScraper()
@@ -1029,19 +1029,20 @@ class AndroidScraperBridge(
     }
   }
 
-  private fun scraper(state: AndroidScraperState, userAgent: String?): WebView {
+  private fun scraper(state: AndroidScraperState): WebView {
     state.webView?.let { return it }
-    val webView = createScraperWebView(state, userAgent)
+    val webView = createScraperWebView(state)
     state.webView = webView
     state.userAgent = webView.settings.userAgentString
     logState(state, "created default-profile scraper webview")
     return webView
   }
 
+  // JavaScript is required for plugin-owned source fetches, anti-bot challenge
+  // pages, and injected capture scripts; file and content URI access stay disabled.
   @SuppressLint("SetJavaScriptEnabled")
   private fun createScraperWebView(
     state: AndroidScraperState,
-    userAgent: String?,
   ): WebView {
     state.sourceId
       ?: throw IllegalStateException("Source profile was not assigned before WebView creation")
@@ -1062,7 +1063,7 @@ class AndroidScraperBridge(
       displayZoomControls = false
       textZoom = 100
     }
-    AndroidBrowserEnvironment.apply(webView, userAgent)
+    AndroidBrowserEnvironment.apply(webView)
     AndroidSiteBrowserOwner.registerView(webView, browserOwnerId)
     profileCookieManager().apply {
       setAcceptCookie(true)
@@ -1166,10 +1167,7 @@ class AndroidScraperBridge(
   private fun showScraper() {
     val state = queueState(IMMEDIATE_EXECUTOR)
     logState(state, "showScraper before")
-    val webView = scraper(
-      state,
-      state.userAgent ?: mainWebView.settings.userAgentString,
-    )
+    val webView = scraper(state)
     val container = scraperContainer()
     browserVisible = true
     webView.settings.setSupportZoom(true)
@@ -1545,7 +1543,7 @@ class AndroidScraperBridge(
     val id = payload.getString("id")
     AndroidSiteBrowserOwner.requireCommand(browserOwnerId)
     val sourceId = checkNotNull(state.sourceId)
-    val webView = scraper(state, payloadUserAgent(payload))
+    val webView = scraper(state)
     val urls = listOf(payload.getString("url"), payload.optString("contextUrl"))
       .filter(::isHttpUrl).distinctBy(::androidVpnWorkerAppOrigin)
 
@@ -1622,7 +1620,7 @@ class AndroidScraperBridge(
       return
     }
 
-    scraper(state, payloadUserAgent(payload))
+    scraper(state)
     val cookieManager = profileCookieManager()
     val expiredHeaders = runCatching {
       CookieManagerCompat.getCookieInfo(cookieManager, url)
@@ -1677,7 +1675,7 @@ class AndroidScraperBridge(
     val syntheticContext = fetchContextUrl != null && fetchContextUrl != contextUrl
     val init = payload.optJSONObject("init") ?: JSONObject()
     val timeoutMs = payload.optLong("timeoutMs", 60_000L).coerceAtLeast(1L)
-    val webView = scraper(state, payloadUserAgent(payload))
+    val webView = scraper(state)
     val resultNonce = bridgeSession.newNonce()
     state.activeFetchId = id
     state.activeResultNonce = resultNonce
@@ -1717,7 +1715,7 @@ class AndroidScraperBridge(
     val navigationScript = payload.optString("chapterNavigationScript")
     val timeoutMs = payload.optLong("timeoutMs", 30_000L)
     val resultNonce = beforeScript?.let { bridgeSession.newNonce() }
-    val webView = scraper(state, payloadUserAgent(payload))
+    val webView = scraper(state)
     // Request-provided JavaScript is admitted only through the embedder's
     // document-start API. URL fragments, window.name and page-side eval are not
     // execution channels.
@@ -1794,8 +1792,7 @@ class AndroidScraperBridge(
     val id = payload.getString("id")
     val url = payload.getString("url")
     val timeoutMs = payload.optLong("timeoutMs", 30_000L).coerceAtLeast(1L)
-    val userAgent = payloadUserAgent(payload)
-    val webView = scraper(state, userAgent)
+    val webView = scraper(state)
     logState(
       state,
       "runNavigate start id=$id url=$url timeoutMs=$timeoutMs",
