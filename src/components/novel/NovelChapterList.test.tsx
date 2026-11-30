@@ -158,8 +158,8 @@ describe("chapter row structure", () => {
 
     const desc = renderList({
       chapters: [
-        { ...chapter, id: 71, chapterNumber: "71", ordinal: 36, position: 36, name: "36화" },
-        { ...chapter, id: 70, chapterNumber: "70", ordinal: 35, position: 35, name: "35화" },
+        { ...chapter, id: 71, chapterNumber: "71", ordinal: 36, position: 36, name: "Chapter 36" },
+        { ...chapter, id: 70, chapterNumber: "70", ordinal: 35, position: 35, name: "Chapter 35" },
       ],
     });
     expect(desc(".norea-novel-chapter-ordinal").map((_, el) => desc(el).text()).get()).toEqual(["36", "35"]);

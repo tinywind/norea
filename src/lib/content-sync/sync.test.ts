@@ -106,16 +106,16 @@ it("uploads the plugin novel ID in the manifest and numeric directory without de
 });
 
 it("still uploads chapters when some work metadata changed outside the cache, then fails naming those works", async () => {
-  vi.mocked(syncWorkMetadata).mockResolvedValue({ deletedWorks: new Set(), changedOutsideCache: ["화산귀환"] });
+  vi.mocked(syncWorkMetadata).mockResolvedValue({ deletedWorks: new Set(), changedOutsideCache: ["Changed work"] });
   vi.mocked(listContentSyncChapters).mockResolvedValue([{
     chapterId: 811, novelId: 91, pluginId: "p", sourceNovelId: "42", novelPath: "/book/42",
     chapterPath: "/chapter/1", novelName: "Another work", chapterName: "One",
     chapterNumber: "1", position: 1, page: "1", contentType: "html", isDownloaded: true, mediaRepairNeeded: false,
   }] as never);
-  await expect(syncContentServer(true, true)).rejects.toThrow("화산귀환");
+  await expect(syncContentServer(true, true)).rejects.toThrow("Changed work");
   expect(uploadContentChapter).toHaveBeenCalledOnce();
   expect(useContentSyncStore.getState()).toMatchObject({ status: "error" });
-  expect(useContentSyncStore.getState().error).toContain("화산귀환");
+  expect(useContentSyncStore.getState().error).toContain("Changed work");
 });
 
 it("reconciles an upload rejected before the concurrent DELETE response arrives", async () => {

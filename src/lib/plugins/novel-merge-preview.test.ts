@@ -196,7 +196,7 @@ describe("validateNovelMergeTargetPreview source contract", () => {
   function bookkorTarget(
     chapters: SourceNovel["chapters"] = [
       {
-        name: "1화",
+        name: "Chapter 1",
         path: "/bookkor-target/2743-ep-5020267",
         chapterNumber: 346378,
         contentType: "html",
@@ -217,7 +217,7 @@ describe("validateNovelMergeTargetPreview source contract", () => {
     // Representative metadata shape from the Bookkor preview that failed on Y700.
     const latestIds = [5665920, 5669668, 5672461, 5676769, 5677728];
     const chapters = Array.from({ length: 346 }, (_, index) => ({
-      name: `${index + 1}화`,
+      name: `Chapter ${index + 1}`,
       path: `/bookkor-target/2743-ep-${5020267 + index}`,
       chapterNumber: index < 341 ? 346378 + index : latestIds[index - 341]!,
       contentType: "html" as const,
@@ -234,7 +234,7 @@ describe("validateNovelMergeTargetPreview source contract", () => {
     expect(preview.chapters.at(-1)?.chapterNumber).toBe(5677728);
     const sources = Array.from({ length: 345 }, (_, index) => ({
       id: index + 1,
-      name: `Original novel ${index + 1}화`,
+      name: `Original novel Chapter ${index + 1}`,
       chapterNumber: String(index + 1),
       isDownloaded: true,
     }));
@@ -284,8 +284,8 @@ describe("validateNovelMergeTargetPreview source contract", () => {
       validateNovelMergeTargetPreview({
         ...target,
         chapters: [
-          { name: "1화", path: "/chapter/1", chapterNumber: 1 },
-          { name: "2화", path: "/chapter/2", chapterNumber: "1" },
+          { name: "Chapter 1", path: "/chapter/1", chapterNumber: 1 },
+          { name: "Chapter 2", path: "/chapter/2", chapterNumber: "1" },
         ],
       }),
     ).toThrow("finite chapterNumber");
@@ -295,8 +295,8 @@ describe("validateNovelMergeTargetPreview source contract", () => {
     expect(() =>
       validateNovelMergeTargetPreview(
         bookkorTarget([
-          { name: "1화", path: "/chapter/1", chapterNumber: 346378 },
-          { name: "2화", path: "/chapter/1", chapterNumber: 346379 },
+          { name: "Chapter 1", path: "/chapter/1", chapterNumber: 346378 },
+          { name: "Chapter 2", path: "/chapter/1", chapterNumber: 346379 },
         ]),
       ),
     ).toThrow("duplicate chapter path");
@@ -305,13 +305,13 @@ describe("validateNovelMergeTargetPreview source contract", () => {
   it("leaves repeated displayed episodes for manual matching", () => {
     const target = validateNovelMergeTargetPreview(
       bookkorTarget([
-        { name: "1화", path: "/chapter/1", chapterNumber: 346378 },
-        { name: "1화", path: "/chapter/2", chapterNumber: 346379 },
+        { name: "Chapter 1", path: "/chapter/1", chapterNumber: 346378 },
+        { name: "Chapter 1", path: "/chapter/2", chapterNumber: 346379 },
       ]),
     );
     expect(
       matchNovelMergeChapters(
-        [{ id: 1, name: "1화", chapterNumber: "1", isDownloaded: true }],
+        [{ id: 1, name: "Chapter 1", chapterNumber: "1", isDownloaded: true }],
         target.chapters,
       ),
     ).toEqual({

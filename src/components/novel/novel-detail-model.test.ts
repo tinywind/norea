@@ -214,7 +214,7 @@ describe("chapterNameShowsNumber", () => {
   const named = (name: string, chapterNumber: string | null, position = 7) => ({ chapterNumber, name, position });
 
   it("finds the number as a whole number in the name", () => {
-    expect(chapterNameShowsNumber(named("주술사는 초월을 원한다 1895화", "1895"))).toBe(true);
+    expect(chapterNameShowsNumber(named("Example Novel 1895화", "1895"))).toBe(true);
     expect(chapterNameShowsNumber(named("Chapter 0012 - Return", "12"))).toBe(true);
     expect(chapterNameShowsNumber(named("Episode 7", null))).toBe(true);
     expect(chapterNameShowsNumber(named("Side story 1.5", "1.5"))).toBe(true);

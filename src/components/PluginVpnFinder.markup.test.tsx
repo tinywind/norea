@@ -2,6 +2,7 @@ import { MantineProvider } from "@mantine/core";
 import { load } from "cheerio";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import koMessages from "../../strings/languages/ko/app.json";
 import { PluginVpnFinderLoadFailureNotice } from "./PluginVpnFinder";
 
 const mocks = vi.hoisted(() => ({ locale: "en" as "en" | "ko" }));
@@ -43,10 +44,10 @@ describe("PluginVpnFinderLoadFailureNotice", () => {
     const $ = renderNotice(TIMEOUT_DETAIL);
 
     expect($('[role="alert"]').text()).toBe(
-      "VPN Gate 서버를 불러오지 못했습니다. VPN Gate에 연결하지 못했거나 응답이 너무 늦습니다. 인터넷 연결을 확인한 뒤 다시 시도하세요.",
+      `${koMessages["settings.data.pluginVpn.finder.loadFailed"]} ${koMessages["settings.data.pluginVpn.finder.loadFailedUnreachable"]}`,
     );
     expect($('[role="alert"]').text()).not.toContain("timed out");
-    expect($("details.norea-state-details summary").text()).toBe("세부 정보");
+    expect($("details.norea-state-details summary").text()).toBe(koMessages["common.details"]);
     expect($("details.norea-state-details").attr("open")).toBeUndefined();
     expect($("details.norea-state-details > div").text()).toBe(TIMEOUT_DETAIL);
   });

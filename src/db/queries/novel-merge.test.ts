@@ -395,7 +395,7 @@ describe("applyNovelMergeInDb user state transaction", () => {
       sqlite.exec(readFileSync("src-tauri/src/" + match[1], "utf8"));
     }
     sqlite.exec("INSERT INTO novel(id,plugin_id,path,name,in_library,library_added_at) VALUES(1,'source-a','/a','Source',1,10),(2,'source-b','/b','Target',0,NULL)");
-    sqlite.exec("INSERT INTO chapter(id,novel_id,path,name,position) VALUES(11,1,'/a/1','1화',1),(12,1,'/a/2','2화',2),(13,1,'/a/note','Note',3),(21,2,'/b/1','1화',1),(22,2,'/b/2','2화',2)");
+    sqlite.exec("INSERT INTO chapter(id,novel_id,path,name,position) VALUES(11,1,'/a/1','Chapter 1',1),(12,1,'/a/2','Chapter 2',2),(13,1,'/a/note','Note',3),(21,2,'/b/1','Chapter 1',1),(22,2,'/b/2','Chapter 2',2)");
     sqlite.exec("UPDATE chapter SET progress=100,bookmark=1,read_at=40 WHERE id=11");
     sqlite.exec("UPDATE chapter SET progress=11,read_at=50 WHERE id=12");
     sqlite.exec("UPDATE chapter SET progress=20,read_at=30 WHERE id=21");
@@ -495,8 +495,8 @@ describe("applyNovelMergeInDb user state transaction", () => {
     expect(result.chapterIdMap).toEqual({ 11: 21, 12: 22 });
     expect(result.preferredLastReadChapterId).toBe(22);
     expect(sqlite.prepare("SELECT id,novel_id,path,name,progress,bookmark,read_at FROM chapter ORDER BY id").all()).toEqual([
-      { id: 21, novel_id: 2, path: "/b/1", name: "1화", progress: 100, bookmark: 1, read_at: 40 },
-      { id: 22, novel_id: 2, path: "/b/2", name: "2화", progress: 11, bookmark: 0, read_at: 50 },
+      { id: 21, novel_id: 2, path: "/b/1", name: "Chapter 1", progress: 100, bookmark: 1, read_at: 40 },
+      { id: 22, novel_id: 2, path: "/b/2", name: "Chapter 2", progress: 11, bookmark: 0, read_at: 50 },
     ]);
     expect(sqlite.prepare("SELECT id,plugin_id,path,in_library,library_added_at,last_read_at FROM novel").all()).toEqual([
       { id: 2, plugin_id: "source-b", path: "/b", in_library: 1, library_added_at: 10, last_read_at: 50 },
@@ -610,7 +610,7 @@ describe("applyNovelMergeInDb user state transaction", () => {
           identity: { pluginId: "source-a", novelId: "101", novelPath: "/a" },
           novel: { name: "Source", author: null, artist: null, summary: null, status: null, genres: null, rating: null, isLocal: false },
           cover: null,
-          chapters: { "1": "1화", "2": "2화", "3": "Note" },
+          chapters: { "1": "Chapter 1", "2": "Chapter 2", "3": "Note" },
         },
         coverSha256: null,
       },
@@ -623,7 +623,7 @@ describe("applyNovelMergeInDb user state transaction", () => {
           identity: { pluginId: "source-b", novelId: "202", novelPath: "/b" },
           novel: { name: "Target", author: null, artist: null, summary: null, status: null, genres: null, rating: null, isLocal: false },
           cover: null,
-          chapters: { "6001": "1화", "6002": "2화" },
+          chapters: { "6001": "Chapter 1", "6002": "Chapter 2" },
         },
         coverSha256: null,
       },

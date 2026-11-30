@@ -217,7 +217,7 @@ describe("matchNovelMergeChapters", () => {
   it("matches displayed episodes to independent provider IDs", () => {
     const sources = Array.from({ length: 345 }, (_, index) => source(index + 1, String(index + 1), String(index + 1) + "화"));
     const targets = Array.from({ length: 345 }, (_, index) =>
-      target(5_700_000 + index, "전능의 뇌를 얻었다 제" + (index + 1) + "화", "/bookkor/" + (5_700_000 + index)),
+      target(5_700_000 + index, "A Work Title 제" + (index + 1) + "화", "/bookkor/" + (5_700_000 + index)),
     ).reverse();
 
     const result = matchNovelMergeChapters(sources, targets);
@@ -334,8 +334,8 @@ describe("matchNovelMergeChapters", () => {
 
   it("matches unique exact titles without erasing meaningful numbers", () => {
     const result = matchNovelMergeChapters(
-      [source(1, null, "입성 (1)"), source(2, "2", "입성 (2)"), source(3, "3", "Epilogue")],
-      [target(900, "입성 (2)", "/two"), target(901, "입성 (1)", "/one"), target(902, "Epilogue!", "/end")],
+      [source(1, null, "Entry (1)"), source(2, "2", "Entry (2)"), source(3, "3", "Epilogue")],
+      [target(900, "Entry (2)", "/two"), target(901, "Entry (1)", "/one"), target(902, "Epilogue!", "/end")],
     );
     expect(result.matched).toEqual([
       { sourceChapterId: 1, targetChapterPath: "/one" },
@@ -418,8 +418,8 @@ describe("matchNovelMergeChapters", () => {
 
     // Ensure a numbered episode with a bracketed prologue subtitle still matches episode 1.
     const numberedSubtitle = matchNovelMergeChapters(
-      [source(1, "1", "각성자 김극 - [서장]")],
-      [target(1, "1화 각성자 김극 - [서장]", "/bookkor/6951-ep-1")],
+      [source(1, "1", "A Work Title - [서장]")],
+      [target(1, "1화 A Work Title - [서장]", "/bookkor/6951-ep-1")],
     );
     expect(numberedSubtitle.matched).toEqual([{ sourceChapterId: 1, targetChapterPath: "/bookkor/6951-ep-1" }]);
   });

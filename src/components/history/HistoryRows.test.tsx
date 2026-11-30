@@ -92,10 +92,10 @@ describe("HistoryRow", () => {
 
 
   it("shows explicit title episodes without exposing provider IDs", () => {
-    const current = render({ entry: { ...entry, chapterName: "1화", chapterNumber: "346378" } }).text();
+    const current = render({ entry: { ...entry, chapterName: "Chapter 1", chapterNumber: "346378" } }).text();
     expect(current).toContain("Ch. 1 · 45% · 3h ago");
     expect(current).not.toContain("346378");
-    next.data = { id: 53, name: "346화", chapterNumber: "5677728", position: 346, isDownloaded: true, contentBytes: 100 } as ChapterListRow;
+    next.data = { id: 53, name: "Chapter 346", chapterNumber: "5677728", position: 346, isDownloaded: true, contentBytes: 100 } as ChapterListRow;
     const finished = render({ entry: { ...entry, progress: 100 } }).text();
     expect(finished).toContain("Continue Ch. 346 · 3h ago");
     expect(finished).not.toContain("5677728");

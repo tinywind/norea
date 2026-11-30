@@ -119,8 +119,8 @@ it("labels a card with the chapter's number, not its list position", async () =>
 
 it("shows title episodes for both a resumed chapter and the next chapter", async () => {
   mocks.data = [
-    { ...reading, chapterName: "1화", chapterNumber: "346378" },
-    { ...finished, nextChapterName: "346화", nextChapterNumber: "5677728" },
+    { ...reading, chapterName: "Chapter 1", chapterNumber: "346378" },
+    { ...finished, nextChapterName: "Chapter 346", nextChapterNumber: "5677728" },
   ];
   const onOpen = vi.fn();
   const cards = (await render(onOpen)).filter(element => element.props.entry);

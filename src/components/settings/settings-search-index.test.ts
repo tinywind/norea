@@ -62,8 +62,9 @@ describe("searchSettings", () => {
   });
 
   it("finds a row by a per-locale synonym", () => {
+    const koSynonym = koT("settingsSearch.synonyms.themeMode").split(/\s+/)[0]!;
     expect(titles("dark")).toContain(`${enT("settings.category.appearance.title")} › ${enT("settings.app.themeMode.label")}`);
-    expect(titles("다크", koT)).toContain(`${koT("settings.category.appearance.title")} › ${koT("settings.app.themeMode.label")}`);
+    expect(titles(koSynonym, koT)).toContain(`${koT("settings.category.appearance.title")} › ${koT("settings.app.themeMode.label")}`);
   });
 
   it("finds a row by words of its description", () => {
