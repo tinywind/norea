@@ -10,14 +10,14 @@ import { isVpnDownloadVerificationNeeded } from "../lib/tasks/vpn-download-notif
 import { isVpnDownloadFailureHeld } from "../lib/tasks/vpn-download-coordinator";
 import {
   cancelVpnDownloadDraft, cancelVpnDownloadHandoverWork, cancelVpnDownloadRange, openVpnDownloadVerification,
-  pauseVpnDownloadWork, resumeVpnDownloadRange, resumeVpnDownloadWork, startVpnDownloadDraft,
+  pauseVpnDownloadWork, resumeVpnDownloadRange, resumeVpnDownloadWork, skipFailedVpnDownloadRange, startVpnDownloadDraft,
 } from "../lib/tasks/vpn-download-runtime";
 import type { VpnDownloadPlan, VpnDownloadRangeState } from "../lib/tasks/vpn-download-types";
 import { DownloadWorkStatusLabel, type DownloadWorkStatus } from "./DownloadWorkStatusLabel";
 import { IconButton } from "./IconButton";
 import { SettingsInlineControls } from "./SettingsPrimitives";
 import { useConfirm } from "./ui/ConfirmDialog";
-import { CloseIcon, InfoIcon, PauseIcon, PlayIcon, RetryIcon, VerifyIcon } from "./ui/icons";
+import { CloseIcon, InfoIcon, PauseIcon, PlayIcon, RetryIcon, SkipIcon, VerifyIcon } from "./ui/icons";
 import { OverflowMenu, type OverflowMenuItem } from "./ui/OverflowMenu";
 import { ResponsiveSheet } from "./ui/ResponsiveSheet";
 import { StatusAlert } from "./ui/StatusAlert";
@@ -29,6 +29,7 @@ export interface VpnDownloadWorkActions {
   cancelDraft: (draftId: string) => void | Promise<void>;
   cancelHandoverWork: (workId: string) => Promise<void>;
   resumeRange: (planId: string, rangeId: string) => Promise<void>;
+  skipFailedChapter: (planId: string, rangeId: string) => Promise<void>;
   cancelRange: (planId: string, rangeId: string) => Promise<void>;
   openVerification: (planId: string, rangeId: string) => Promise<void>;
 }
@@ -36,7 +37,8 @@ export interface VpnDownloadWorkActions {
 const runtimeActions: VpnDownloadWorkActions = {
   retryDraft: startVpnDownloadDraft, pauseWork: pauseVpnDownloadWork, resumeWork: resumeVpnDownloadWork,
   cancelDraft: cancelVpnDownloadDraft, cancelHandoverWork: cancelVpnDownloadHandoverWork,
-  resumeRange: resumeVpnDownloadRange, cancelRange: cancelVpnDownloadRange, openVerification: openVpnDownloadVerification,
+  resumeRange: resumeVpnDownloadRange, skipFailedChapter: skipFailedVpnDownloadRange,
+  cancelRange: cancelVpnDownloadRange, openVerification: openVpnDownloadVerification,
 };
 
 /** One novel's VPN-owned downloads, gathered across its handover waits, preparing drafts and enrolled plans. */
@@ -270,6 +272,9 @@ export function VpnDownloadWorkDetails({ work, snapshot, actions = runtimeAction
         const verify = isVpnDownloadVerificationNeeded(plan, range);
         const resume = !terminal(range) && range.phase === "paused" &&
           (isVpnDownloadFailureHeld(range) || range.userPaused && range.pauseReason !== "work-paused");
+        const canSkipChapter = !terminal(range) && range.phase === "paused" &&
+          range.pauseReason === "chapter-failed" && range.checkpoint < range.selectedChapterIds.length;
+        const failedChapterId = canSkipChapter ? range.selectedChapterIds[range.checkpoint] : undefined;
         const canAct = !pendingKeys.has(key) && runEnabled && snapshot.capabilities.supported;
         const actionLabel = (action: string) => t("vpnDownload.rangeAction", { action, title: plan.title, interval });
         return (
@@ -280,14 +285,21 @@ export function VpnDownloadWorkDetails({ work, snapshot, actions = runtimeAction
             </Group>
             <Progress aria-label={t("vpnDownload.progressLabel")} value={range.selectedChapterIds.length ? range.checkpoint / range.selectedChapterIds.length * 100 : 100} size="xs" />
             <Text size="sm" c="dimmed">{stateKey ? t(stateKey) : range.pauseReason}</Text>
+            {failedChapterId !== undefined ? (
+              <Text size="xs" c="dimmed" className="norea-vpn-download-heading">
+                {t("vpnDownload.failedChapter", { chapter: label(failedChapterId) })}
+              </Text>
+            ) : null}
             {profile ? <Text size="xs" c="dimmed" className="norea-vpn-download-heading">
               {t("vpnDownload.server", { ip: profile.ip, protocol: profile.protocol.toUpperCase() })}
             </Text> : null}
-            {verify || resume ? <SettingsInlineControls>
+            {verify || resume || canSkipChapter ? <SettingsInlineControls>
               {verify ? <IconButton label={actionLabel(t("vpnDownload.openVerification"))} disabled={!canAct} size="lg"
                 onClick={() => { if (canAct) return run(key, () => actions.openVerification(plan.id, range.id)); }}><VerifyIcon /></IconButton> : null}
               {resume ? <IconButton label={actionLabel(t("vpnDownload.resume"))} disabled={!canAct || work.held} size="lg"
                 onClick={() => { if (canAct && !work.held) return run(key, () => actions.resumeRange(plan.id, range.id)); }}><PlayIcon /></IconButton> : null}
+              {canSkipChapter ? <IconButton label={actionLabel(t("vpnDownload.skipChapter"))} disabled={!canAct || work.held} size="lg"
+                onClick={() => { if (canAct && !work.held) return run(key, () => actions.skipFailedChapter(plan.id, range.id)); }}><SkipIcon /></IconButton> : null}
             </SettingsInlineControls> : null}
             {errors[key] ? <StatusAlert color="danger" role="alert">{errors[key]}</StatusAlert> : null}
           </Stack>

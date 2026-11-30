@@ -1350,6 +1350,85 @@ export class DownloadRecoveryController {
     if (idleKeys.length > 0) this.forget(idleKeys);
   }
 
+  /** Dismisses held recovery episodes and drops their registrations without touching active recoveries. */
+  dismissHeld(keys: Iterable<string>): number {
+    this.assertLoaded();
+    const targetKeys: string[] = [];
+    const seen = new Set<string>();
+    const removedBySource = new Map<string, number>();
+
+    for (const key of keys) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const episode = this.episodes.get(key);
+      if (episode?.status !== "held") continue;
+      targetKeys.push(key);
+      const registration = this.registrations.get(key);
+      if (registration) {
+        removedBySource.set(registration.sourceId, (removedBySource.get(registration.sourceId) ?? 0) + 1);
+      }
+    }
+    if (targetKeys.length === 0) return 0;
+
+    const nextEpisodes = new Map(this.episodes);
+    const nextSiteResets = new Set(this.siteResets);
+    const nextSourcePolicies = new Map(this.sourcePolicies);
+    const affectedSources = new Set<string>(removedBySource.keys());
+    const resetOriginsToCheck = new Set<string>();
+
+    for (const key of targetKeys) {
+      const episode = nextEpisodes.get(key);
+      if (episode) {
+        affectedSources.add(episode.sourceId);
+        if (episode.origin && episode.siteResetCount > 0) resetOriginsToCheck.add(episode.origin);
+        nextEpisodes.delete(key);
+      }
+      const override = lookupOverride(this.overrides, key);
+      if (override) affectedSources.add(override.sourceId);
+    }
+
+    for (const origin of resetOriginsToCheck) {
+      let stillReferenced = false;
+      for (const remaining of nextEpisodes.values()) {
+        if (remaining.origin === origin) {
+          stillReferenced = true;
+          break;
+        }
+      }
+      if (!stillReferenced) nextSiteResets.delete(origin);
+    }
+
+    const nextOverrides = deleteOverridesByKeys(this.overrides, targetKeys);
+
+    for (const affectedSourceId of affectedSources) {
+      const remaining = (this.sourceRegistrationCounts.get(affectedSourceId) ?? 0) - (removedBySource.get(affectedSourceId) ?? 0);
+      if (
+        remaining <= 0 &&
+        !this.restoredSourcePolicies.has(affectedSourceId) &&
+        !sourceHasEpisode(nextEpisodes, affectedSourceId) &&
+        !sourceHasOverrides(nextOverrides, affectedSourceId)
+      ) {
+        nextSourcePolicies.delete(affectedSourceId);
+      }
+    }
+
+    this.commitPersistedState(
+      {
+        sourcePolicies: nextSourcePolicies,
+        overrides: nextOverrides,
+        episodes: nextEpisodes,
+        siteResets: nextSiteResets,
+      },
+      () => {
+        for (const key of targetKeys) {
+          this.deleteRegistration(key);
+        }
+      },
+      { publish: true },
+    );
+    return targetKeys.length;
+  }
+
   usedProfiles(key: string): readonly string[] {
     this.assertLoaded();
     return [...(this.episodes.get(key)?.usedProfileIds ?? [])];
@@ -1693,6 +1772,9 @@ export class DownloadRecoveryController {
 export const downloadRecovery = new DownloadRecoveryController();
 export const getDownloadRecoverySnapshot = downloadRecovery.getSnapshot;
 export const subscribeDownloadRecovery = downloadRecovery.subscribe;
+export function dismissDownloadRecoveryEpisode(key: string): boolean {
+  return downloadRecovery.dismissHeld([key]) > 0;
+}
 export function initializeDownloadRecovery(): void {
   downloadRecovery.getSnapshot();
 }

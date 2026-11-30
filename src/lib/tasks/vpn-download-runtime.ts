@@ -255,9 +255,16 @@ const adapter: VpnDownloadRuntime = {
   updatePlan: (plan, revision, options) => persistVpnDownload("saving a VPN plan", () => updateVpnDownloadPlan(plan, revision, options)),
   settleChapter: (planId, rangeId, chapterId, generation) => persistVpnDownload("settling a VPN chapter", () => settleVpnDownloadChapter(planId, rangeId, chapterId, generation)),
   cancelRange: (planId, rangeId) => persistVpnDownload("cancelling a VPN range", async () => {
+    const existing = coordinator.getPlans().find(plan => plan.id === planId)?.ranges.find(range => range.id === rangeId);
     const jobs = await getVpnDownloadRangeJobs(planId, rangeId);
     const plan = await cancelStoredRange(planId, rangeId);
-    downloadRecovery.forget(jobs.map(downloadRecoveryKey), true);
+    const keys = new Set(jobs.map(downloadRecoveryKey));
+    if (existing) {
+      for (const id of existing.selectedChapterIds.slice(existing.checkpoint)) {
+        keys.add(downloadRecoveryKey({ id }));
+      }
+    }
+    downloadRecovery.forget(keys, true);
     return plan;
   }),
   cancelPlan: async id => {
@@ -288,6 +295,11 @@ const adapter: VpnDownloadRuntime = {
     }
     for (const [sourceId, keys] of bySource) {
       downloadRecovery.resume(sourceId, keys);
+    }
+  },
+  forgetRecovery: chapterIds => {
+    if (chapterIds.length > 0) {
+      downloadRecovery.forget(chapterIds.map(id => downloadRecoveryKey({ id })));
     }
   },
   recoveryProfile: job => downloadRecovery.retryProfile(downloadRecoveryKey(job)),
@@ -1236,6 +1248,29 @@ export async function resumeVpnDownloadRanges(ranges: readonly VpnDownloadRangeT
   requireNoStorageFailure();
   if (useVpnDownloadStore.getState().mode === "off" || !snapshot.capabilities.supported) throw new Error("Automatic VPN downloads are disabled or unsupported.");
   await coordinator.resumeRanges(ranges);
+}
+export async function skipFailedVpnDownloadRange(planId: string, rangeId: string): Promise<void> {
+  await skipFailedVpnDownloadRanges([{ planId, rangeId }]);
+}
+export async function skipFailedVpnDownloadRanges(ranges: readonly VpnDownloadRangeTarget[]): Promise<void> {
+  await initializeVpnDownloadRuntime();
+  requireNoDeviceRestore();
+  requireNoStorageFailure();
+  if (useVpnDownloadStore.getState().mode === "off" || !snapshot.capabilities.supported) throw new Error("Automatic VPN downloads are disabled or unsupported.");
+  const affectedWorks = new Map<string, { pluginId: string; novelId: number }>();
+  const targetPlanIds = new Set(ranges.map(range => range.planId));
+  for (const plan of coordinator.getPlans()) {
+    if (targetPlanIds.has(plan.id)) {
+      affectedWorks.set(JSON.stringify([plan.pluginId, plan.novelId]), { pluginId: plan.pluginId, novelId: plan.novelId });
+    }
+  }
+  try {
+    await coordinator.skipFailedChapters(ranges);
+  } finally {
+    for (const { pluginId, novelId } of affectedWorks.values()) {
+      releaseFinishedWorkHold(pluginId, novelId);
+    }
+  }
 }
 export async function reallowVpnDownloadBatchProfile(batchId: string, ip: string, expectedRevision: number): Promise<void> {
   await initializeVpnDownloadRuntime();

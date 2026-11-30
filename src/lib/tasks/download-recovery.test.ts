@@ -953,4 +953,100 @@ describe("VPN connection establishment recovery", () => {
     expect(controller.allowsConnectionProfileFailover(zeroChangesJob)).toBe(false);
     expect(controller.allowsConnectionProfileFailover(failoverJob)).toBe(true);
   });
+
+  it("dismisses held episodes and cleans up unreferenced site resets without touching active recoveries", async () => {
+    const storage = memoryStorage();
+    const controller = new DownloadRecoveryController(storage);
+    const heldContentJob = { id: 31, pluginId: "source-a", title: "Empty Chapter" };
+    const heldResetJob = { id: 32, pluginId: "source-b", title: "Forbidden Chapter" };
+    const waitingJob = { id: 33, pluginId: "source-b", title: "Retrying Chapter" };
+    const idleJob = { id: 34, pluginId: "source-a", title: "Queued Chapter" };
+
+    controller.register([heldContentJob, idleJob], policy({ transientAction: "nextProfile", notFoundAction: "skip" }));
+    await expect(
+      controller.run({ job: heldContentJob, url }, context(), async () => {
+        throw new Error("content-not-found: Chapter content selector did not match.");
+      }),
+    ).rejects.toThrow("content-not-found");
+
+    const resetSite = vi.fn(async () => undefined);
+    const forbiddenRun = controller.run(
+      { job: heldResetJob, url: "https://reset.example/ch/32", policy: policy({ forbiddenAction: "resetSite", maxRetries: 2 }), resetSite },
+      context(),
+      async () => { throw forbidden(); },
+    );
+    const forbiddenRejected = expect(forbiddenRun).rejects.toThrow("HTTP 403");
+    await tick();
+    await forbiddenRejected;
+    expect(resetSite).toHaveBeenCalledTimes(1);
+
+    const abortWaiting = new AbortController();
+    const waitingRun = controller.run(
+      { job: waitingJob, url: "https://reset.example/ch/33", policy: policy({ transientAction: "retry", maxRetries: 2 }) },
+      context(abortWaiting.signal),
+      async () => { throw failure(); },
+    );
+    const waitingAborted = expect(waitingRun).rejects.toMatchObject({ name: "AbortError" });
+    await tick(0);
+    abortWaiting.abort(new DOMException("Paused", "AbortError"));
+    await waitingAborted;
+
+    expect(controller.getSnapshot().map(entry => [entry.key, entry.status])).toEqual([
+      ["chapter:31", "held"],
+      ["chapter:32", "held"],
+      ["chapter:33", "waiting"],
+    ]);
+
+    // Attempting to dismiss a waiting or non-episode key is a no-op.
+    expect(controller.dismissHeld(["chapter:33", "chapter:34", "chapter:999"])).toBe(0);
+    expect(controller.getSnapshot().map(entry => entry.key)).toEqual(["chapter:31", "chapter:32", "chapter:33"]);
+
+    // Dismissing held chapter:32 while chapter:33 still shares origin https://reset.example keeps siteResets intact.
+    expect(controller.dismissHeld(["chapter:31", "chapter:32"])).toBe(2);
+    expect(controller.getSnapshot().map(entry => [entry.key, entry.status])).toEqual([["chapter:33", "waiting"]]);
+    const midPersisted = JSON.parse(storage.getItem(DOWNLOAD_RECOVERY_STORAGE_KEY)!);
+    expect(midPersisted.siteResets).toEqual(["https://reset.example"]);
+
+    // Once a held episode is the last one referencing a reset origin, dismissing it also clears siteResets.
+    const soleStorage = memoryStorage();
+    const sole = new DownloadRecoveryController(soleStorage);
+    const soleRun = sole.run(
+      { job: heldResetJob, url: "https://sole.example/ch/32", policy: policy({ forbiddenAction: "resetSite", maxRetries: 2 }), resetSite },
+      context(),
+      async () => { throw forbidden(); },
+    );
+    const soleRejected = expect(soleRun).rejects.toThrow("HTTP 403");
+    await tick();
+    await soleRejected;
+    expect(sole.dismissHeld(["chapter:32"])).toBe(1);
+    expect(sole.getSnapshot()).toEqual([]);
+    expect(JSON.parse(soleStorage.getItem(DOWNLOAD_RECOVERY_STORAGE_KEY)!).siteResets).toEqual([]);
+  });
+
+  it("rolls back dismissHeld when storage fails to persist", async () => {
+    const backing = new Map<string, string>();
+    let failWrites = false;
+    const storage = {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        if (failWrites) throw new DOMException("Quota exceeded", "QuotaExceededError");
+        backing.set(key, value);
+      },
+    };
+    const controller = new DownloadRecoveryController(storage);
+    await expect(
+      controller.run({ job, url }, context(), async () => {
+        throw new Error("content-not-found: Chapter content selector did not match.");
+      }),
+    ).rejects.toThrow("content-not-found");
+    expect(controller.getSnapshot()).toMatchObject([{ key: downloadRecoveryKey(job), status: "held" }]);
+
+    failWrites = true;
+    expect(() => controller.dismissHeld([downloadRecoveryKey(job)])).toThrow(ChapterStorageError);
+    expect(controller.getSnapshot()).toMatchObject([{ key: downloadRecoveryKey(job), status: "held" }]);
+
+    failWrites = false;
+    expect(controller.dismissHeld([downloadRecoveryKey(job)])).toBe(1);
+    expect(controller.getSnapshot()).toEqual([]);
+  });
 });

@@ -60,6 +60,7 @@ export interface VpnDownloadRuntime {
   /** A foreground browser owns the shared profile until its explicit interaction ends. */
   canSwitchProfile?(): boolean;
   resumeRecovery?(jobs: readonly Pick<ChapterDownloadJob, "id" | "pluginId">[]): void;
+  forgetRecovery?(chapterIds: readonly number[]): void;
   recoveryProfile?(job: ChapterDownloadJob): { id: string; hash: string | null } | null;
   /** Whether the job's recovery policy permits switching to another VPN profile after a tunnel connection failure. */
   allowsConnectionProfileFailover?(job: ChapterDownloadJob): boolean;
@@ -542,6 +543,227 @@ export class VpnDownloadCoordinator {
         }
       }
     } finally {
+      if (dirty) this.publish();
+      if (resumedAny) this.schedule();
+    }
+
+    if (firstError !== undefined) throw firstError;
+  }
+
+  /** Settles the failing chapter at a chapter-failed range's checkpoint, clears its failure/recovery state, and resumes remaining chapters. */
+  skipFailedChapter(planId: string, rangeId: string): Promise<void> {
+    return this.skipFailedChapters([{ planId, rangeId }]);
+  }
+
+  /** Batches skipping the failing checkpoint chapter across paused chapter-failed ranges without saturating SQLite or the renderer. */
+  async skipFailedChapters(
+    targets: readonly VpnDownloadRangeTarget[],
+    options: { canContinue?: () => boolean } = {},
+  ): Promise<void> {
+    if (!targets.length) return;
+    const seen = new Set<string>();
+    const candidates: { range: RangeRuntime; requestedEpoch: number }[] = [];
+    let firstError: unknown;
+    const recordError = (error: unknown): void => {
+      if (firstError === undefined) firstError = error;
+    };
+
+    for (const target of targets) {
+      const targetKey = key(target.planId, target.rangeId);
+      if (seen.has(targetKey)) continue;
+      seen.add(targetKey);
+      if (this.cancellingPlans.has(target.planId)) {
+        recordError(new Error("VPN download plan is being cancelled."));
+        continue;
+      }
+      const range = this.ranges.get(targetKey);
+      if (!range) {
+        recordError(new Error("VPN download range is not enrolled."));
+        continue;
+      }
+      const plan = this.plans.get(target.planId)!;
+      if (this.pausedWorks.has(JSON.stringify([plan.pluginId, plan.novelId]))) {
+        recordError(new Error("Resume the paused work before resuming its ranges."));
+        continue;
+      }
+      const state = this.state(range);
+      if (terminal(state)) continue;
+      if (range.manual) {
+        recordError(new Error("Finish manual VPN verification before resuming."));
+        continue;
+      }
+      if (
+        state.phase !== "paused" ||
+        state.pauseReason !== "chapter-failed" ||
+        state.selectedChapterIds[state.checkpoint] === undefined
+      ) continue;
+      candidates.push({ range, requestedEpoch: range.epoch });
+    }
+
+    if (!candidates.length || options.canContinue?.() === false) {
+      if (firstError !== undefined) throw firstError;
+      return;
+    }
+
+    const settled: { range: RangeRuntime; requestedEpoch: number }[] = [];
+    await Promise.all(candidates.map(async candidate => {
+      try {
+        await this.settleTransition(candidate.range);
+      } catch (error) {
+        recordError(error);
+        return;
+      }
+      const { range, requestedEpoch } = candidate;
+      if (!this.isEpoch(range, requestedEpoch) || this.cancellingPlans.has(range.planId)) return;
+      const plan = this.plans.get(range.planId);
+      if (!plan || this.pausedWorks.has(JSON.stringify([plan.pluginId, plan.novelId]))) return;
+      const state = this.state(range);
+      if (
+        terminal(state) ||
+        range.manual ||
+        range.worker !== undefined ||
+        state.phase !== "paused" ||
+        state.pauseReason !== "chapter-failed" ||
+        state.selectedChapterIds[state.checkpoint] === undefined
+      ) return;
+      settled.push(candidate);
+    }));
+
+    if (!settled.length || options.canContinue?.() === false) {
+      if (firstError !== undefined) throw firstError;
+      return;
+    }
+
+    const byPlan = new Map<string, { range: RangeRuntime; requestedEpoch: number }[]>();
+    for (const item of settled) {
+      let group = byPlan.get(item.range.planId);
+      if (!group) {
+        group = [];
+        byPlan.set(item.range.planId, group);
+      }
+      group.push(item);
+    }
+
+    const planEntries = [...byPlan.entries()];
+    const settledChapterIds: number[] = [];
+    const rangesToResume: { range: RangeRuntime; epoch: number }[] = [];
+    let dirty = false;
+    let resumedAny = false;
+    let processedInChunk = 0;
+
+    try {
+      for (let index = 0; index < planEntries.length; index++) {
+        if (options.canContinue?.() === false) break;
+        const [planId, group] = planEntries[index]!;
+        const prepared: { range: RangeRuntime; epoch: number; chapterId: number; generation: number }[] = [];
+        for (const { range, requestedEpoch } of group) {
+          if (!this.isEpoch(range, requestedEpoch) || this.cancellingPlans.has(planId)) continue;
+          const plan = this.plans.get(planId);
+          if (!plan || this.pausedWorks.has(JSON.stringify([plan.pluginId, plan.novelId]))) continue;
+          const state = this.state(range);
+          const chapterId = state.selectedChapterIds[state.checkpoint];
+          if (
+            terminal(state) ||
+            range.manual ||
+            range.worker !== undefined ||
+            state.phase !== "paused" ||
+            state.pauseReason !== "chapter-failed" ||
+            chapterId === undefined
+          ) continue;
+          range.failureReason = undefined;
+          range.intent = false;
+          range.userHeld = false;
+          range.networkHeld = !this.online;
+          range.waitingProfiles = undefined;
+          range.awaitingDiscovery = false;
+          const epoch = ++range.epoch;
+          prepared.push({ range, epoch, chapterId, generation: state.generation });
+        }
+        if (!prepared.length) continue;
+
+        const settledForPlan: { range: RangeRuntime; epoch: number }[] = [];
+        await this.serialize(planId, async () => {
+          for (const item of prepared) {
+            if (!this.isEpoch(item.range, item.epoch) || this.cancellingPlans.has(planId)) continue;
+            const currentState = this.state(item.range);
+            if (
+              terminal(currentState) ||
+              currentState.phase !== "paused" ||
+              currentState.pauseReason !== "chapter-failed" ||
+              currentState.selectedChapterIds[currentState.checkpoint] !== item.chapterId ||
+              currentState.generation !== item.generation
+            ) continue;
+            const saved = await this.runtime.settleChapter(planId, item.range.rangeId, item.chapterId, item.generation);
+            this.install(saved, false);
+            item.range.jobs?.delete(item.chapterId);
+            if (item.range.serverMiss?.chapterId === item.chapterId) item.range.serverMiss = undefined;
+            settledChapterIds.push(item.chapterId);
+            settledForPlan.push({ range: item.range, epoch: item.epoch });
+            dirty = true;
+          }
+        });
+
+        if (settledForPlan.length) {
+          const changed = await this.updatePlanRanges(
+            planId,
+            settledForPlan.map(({ range, epoch }) => ({
+              range,
+              epoch,
+              update: next => {
+                next.userPaused = false;
+                if (terminal(next)) {
+                  next.pauseReason = null;
+                } else {
+                  next.phase = "paused";
+                  next.pauseReason = this.online ? null : "offline";
+                }
+              },
+            })),
+            { publish: false },
+          );
+          if (changed) dirty = true;
+          for (const item of settledForPlan) {
+            if (!this.isEpoch(item.range, item.epoch) || terminal(this.state(item.range))) continue;
+            rangesToResume.push(item);
+          }
+        }
+
+        processedInChunk++;
+        if (processedInChunk >= BULK_PLAN_YIELD_INTERVAL && index + 1 < planEntries.length) {
+          processedInChunk = 0;
+          await yieldToEventLoop();
+        }
+      }
+    } finally {
+      if (settledChapterIds.length > 0) {
+        try {
+          this.runtime.forgetRecovery?.(settledChapterIds);
+        } catch (recoveryError) {
+          recordError(recoveryError);
+        }
+      }
+      if (rangesToResume.length > 0) {
+        try {
+          this.resumeRecoveryForRanges(rangesToResume.map(item => item.range));
+        } catch (recoveryError) {
+          recordError(recoveryError);
+        }
+      }
+      if (settledChapterIds.length > 0) {
+        try {
+          await this.clearChapterFailures(settledChapterIds);
+        } catch (clearError) {
+          recordError(clearError);
+        }
+      }
+      if (options.canContinue?.() !== false) {
+        for (const { range, epoch } of rangesToResume) {
+          if (!this.isEpoch(range, epoch) || terminal(this.state(range))) continue;
+          range.intent = true;
+          range.networkHeld = !this.online;
+          resumedAny = true;
+        }
+      }
       if (dirty) this.publish();
       if (resumedAny) this.schedule();
     }
@@ -1230,11 +1452,14 @@ export class VpnDownloadCoordinator {
       return false;
     }
     await this.runtime.clearChapterFailure(job.id);
+    let settled = false;
     await this.serialize(range.planId, async () => {
       if (!this.canWork(range, epoch)) return;
       this.install(await this.runtime.settleChapter(range.planId, range.rangeId, job.id, state.generation));
       range.jobs!.delete(job.id);
+      settled = true;
     });
+    if (settled) this.runtime.forgetRecovery?.([job.id]);
     if (this.isEpoch(range, epoch) && terminal(this.state(range))) {
       range.intent = false;
       if (range.worker) await this.closeLease(range.worker);
@@ -1378,11 +1603,14 @@ export class VpnDownloadCoordinator {
           return;
         }
       }
+      let settled = false;
       await this.serialize(range.planId, async () => {
         if (!this.owns(range, epoch, lease)) return;
         this.install(await this.runtime.settleChapter(range.planId, range.rangeId, chapterId, lease.ref.generation));
         range.jobs!.delete(chapterId);
+        settled = true;
       });
+      if (settled && !outcome.ok) this.runtime.forgetRecovery?.([chapterId]);
       if (this.isEpoch(range, epoch) && terminal(this.state(range))) {
         range.intent = false;
         await this.closeLease(lease);

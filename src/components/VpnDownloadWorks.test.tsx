@@ -25,7 +25,7 @@ vi.mock("../lib/plugin-vpn-automatic", () => ({ AUTOMATIC_PLUGIN_VPN_PROFILES_QU
 vi.mock("../lib/plugin-vpn-profiles", () => ({ SAVED_PLUGIN_VPN_PROFILES_QUERY_KEY: ["plugin-vpn", "saved-profiles"], listSavedPluginVpnProfiles: vi.fn() }));
 vi.mock("../lib/tasks/vpn-download-runtime", () => ({
   cancelVpnDownloadDraft: vi.fn(), cancelVpnDownloadHandoverWork: vi.fn(), cancelVpnDownloadRange: vi.fn(), openVpnDownloadVerification: vi.fn(),
-  pauseVpnDownloadWork: vi.fn(), resumeVpnDownloadRange: vi.fn(), resumeVpnDownloadWork: vi.fn(), startVpnDownloadDraft: vi.fn(),
+  pauseVpnDownloadWork: vi.fn(), resumeVpnDownloadRange: vi.fn(), resumeVpnDownloadWork: vi.fn(), skipFailedVpnDownloadRange: vi.fn(), startVpnDownloadDraft: vi.fn(),
 }));
 vi.mock("../i18n", () => ({ useTranslation: () => ({ t: (key: string, values?: Record<string, unknown>) => `${key}${values ? JSON.stringify(values) : ""}` }) }));
 const confirm = vi.hoisted(() => vi.fn());
@@ -41,7 +41,7 @@ function controls(node: ReactNode): ReactElement<Props>[] {
   const element = node as ReactElement<Props>;
   return [element, ...controls(element.props.children)];
 }
-const actions = { retryDraft: vi.fn(), pauseWork: vi.fn(), resumeWork: vi.fn(), cancelDraft: vi.fn(), cancelHandoverWork: vi.fn(), resumeRange: vi.fn(), cancelRange: vi.fn(), openVerification: vi.fn() };
+const actions = { retryDraft: vi.fn(), pauseWork: vi.fn(), resumeWork: vi.fn(), cancelDraft: vi.fn(), cancelHandoverWork: vi.fn(), resumeRange: vi.fn(), skipFailedChapter: vi.fn(), cancelRange: vi.fn(), openVerification: vi.fn() };
 function snapshot(): VpnDownloadRuntimeSnapshot {
   return {
     drafts: [{ id: "draft", batchId: "batch", title: "Work", pluginId: "source", novelId: 42, chapters: [], selectedChapterIds: [90, 35, 1, 4], error: null, phase: "preparing" }],
@@ -297,4 +297,40 @@ it.each([
   const value = withPlans(plan);
   expect(vpnDownloadWorkStatus(vpnDownloadWorks(value)[0]!, value)).toBe("attention");
   expect(text(renderDetails(value))).toContain(expectedKey);
+});
+
+it("offers Skip failed chapter with the failing chapter label only for chapter-failed ranges", async () => {
+  const plan = activePlan();
+  plan.ranges[0] = {
+    ...plan.ranges[0]!,
+    pauseReason: "chapter-failed",
+    challenge: null,
+    checkpoint: 1,
+  };
+  plan.ranges[1] = {
+    ...plan.ranges[1]!,
+    phase: "paused",
+    pauseReason: "download-failed",
+    challenge: null,
+  };
+  const value = withPlans(plan);
+  value.chapterLabels = { plan: { 90: "Chapter 1", 35: "Empty Chapter 2", 1: "Chapter 3", 4: "Chapter 4" } };
+
+  const view = renderDetails(value);
+  expect(text(row(view, "lane-a"))).toContain('vpnDownload.failedChapter{"chapter":"Empty Chapter 2"}');
+  const skip = iconButton(row(view, "lane-a"), "vpnDownload.skipChapter");
+  expect(skip).toBeDefined();
+  expect(skip.props.disabled).toBe(false);
+  expect(iconButton(row(view, "lane-b"), "vpnDownload.skipChapter")).toBeUndefined();
+
+  await skip.props.onClick!();
+  expect(actions.skipFailedChapter).toHaveBeenCalledExactlyOnceWith("plan", "lane-a");
+
+  actions.skipFailedChapter.mockRejectedValueOnce(new Error("Skip failed"));
+  await iconButton(row(renderDetails(value), "lane-a"), "vpnDownload.skipChapter").props.onClick!();
+  expect(text(row(renderDetails(value), "lane-a"))).toContain("Skip failed");
+  expect(text(row(renderDetails(value), "lane-b"))).not.toContain("Skip failed");
+
+  value.run = { ...value.run!, status: "paused" };
+  expect(iconButton(row(renderDetails(value), "lane-a"), "vpnDownload.skipChapter").props.disabled).toBe(true);
 });

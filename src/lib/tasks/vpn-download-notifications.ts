@@ -78,6 +78,28 @@ export function vpnDownloadAttention(
   return failed.length ? { kind: "failed", ranges: failed.map(({ plan, range }) => ({ planId: plan.id, rangeId: range.id })) } : null;
 }
 
+/** Paused ranges halted on a single failed chapter that can skip their checkpoint chapter and continue. */
+export function vpnDownloadSkippableFailedRanges(
+  plans: readonly VpnDownloadPlan[],
+  runStatus?: VpnDownloadRunSnapshot["status"],
+): VpnDownloadRangeTarget[] {
+  if (runStatus !== undefined && runStatus !== "running") return [];
+  const targets: VpnDownloadRangeTarget[] = [];
+  for (const plan of plans) {
+    for (const range of plan.ranges) {
+      if (
+        range.phase === "paused" &&
+        !range.userPaused &&
+        range.pauseReason === "chapter-failed" &&
+        range.checkpoint < range.selectedChapterIds.length
+      ) {
+        targets.push({ planId: plan.id, rangeId: range.id });
+      }
+    }
+  }
+  return targets;
+}
+
 export const VPN_DOWNLOAD_ATTENTION_NOTIFICATION_ID = "vpn-download-required:summary";
 
 export function vpnDownloadNotifications(

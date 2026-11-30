@@ -4,11 +4,16 @@ const queries = vi.hoisted(() => ({
   record: vi.fn(),
   clear: vi.fn(async () => 0),
   list: vi.fn(async (): Promise<unknown[]> => []),
+  dismissHeld: vi.fn(() => 0),
 }));
 vi.mock("../../db/queries/chapter-download-failure", () => ({
   recordChapterDownloadFailure: queries.record,
   clearChapterDownloadFailures: queries.clear,
   listChapterDownloadFailures: queries.list,
+}));
+vi.mock("./download-recovery", () => ({
+  downloadRecovery: { dismissHeld: queries.dismissHeld },
+  downloadRecoveryKey: ({ id }: { id: number }) => `chapter:${id}`,
 }));
 
 import { ChapterMediaIncompleteError } from "../chapter-media/errors";
@@ -51,11 +56,31 @@ it("publishes refreshed failures and skips clearing chapters that have none", as
   expect(listener).toHaveBeenCalled();
   await forgetChapterDownloadFailures([8]);
   expect(queries.clear).not.toHaveBeenCalled();
+  expect(queries.dismissHeld).toHaveBeenCalledWith(["chapter:8"]);
   queries.clear.mockResolvedValueOnce(1);
   await forgetChapterDownloadFailures([7]);
   expect(queries.clear).toHaveBeenCalledWith([7]);
+  expect(queries.dismissHeld).toHaveBeenLastCalledWith(["chapter:7"]);
   expect(getChapterDownloadFailureSnapshot()).toEqual([]);
   unsubscribe();
+});
+
+it("keeps clearing DB failure records resilient even if dismissing held recovery throws", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  queries.list.mockResolvedValueOnce([{ chapterId: 9 }]).mockResolvedValueOnce([]);
+  await refreshChapterDownloadFailures();
+  queries.clear.mockResolvedValueOnce(1);
+  queries.dismissHeld.mockImplementationOnce(() => {
+    throw new Error("Storage unavailable");
+  });
+  try {
+    await expect(forgetChapterDownloadFailures([9])).resolves.toBeUndefined();
+    expect(queries.clear).toHaveBeenCalledWith([9]);
+    expect(getChapterDownloadFailureSnapshot()).toEqual([]);
+    expect(warn).toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 it("records the original source failure while preserving the target owner's durable job", async () => {
