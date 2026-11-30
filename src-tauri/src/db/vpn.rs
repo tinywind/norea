@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use reqwest::Url;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
-use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection};
+use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use tauri::State;
 
 use crate::database::AppDatabase;
@@ -1639,6 +1639,30 @@ pub async fn list_vpn_download_profile_issues(
     rows.into_iter().map(TryInto::try_into).collect()
 }
 
+/// Lists IPs currently excluded in at least one active (non-completed, non-cancelled) VPN download batch.
+pub(crate) async fn list_active_excluded_vpn_profile_ips(
+    pool: &SqlitePool,
+) -> Result<HashSet<String>, String> {
+    let ips: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT issue.ip
+         FROM vpn_download_profile_issue AS issue
+         INNER JOIN vpn_download_plan AS plan
+           ON json_valid(plan.payload)
+           AND json_extract(plan.payload, '$.batchId') = issue.batch_id
+           AND json_type(plan.payload, '$.ranges') = 'array'
+         WHERE issue.excluded = 1
+           AND EXISTS (
+             SELECT 1
+             FROM json_each(plan.payload, '$.ranges') AS range_item
+             WHERE json_extract(range_item.value, '$.phase') NOT IN ('completed', 'cancelled')
+           )",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|err| format!("list active excluded VPN profiles: {err}"))?;
+    Ok(ips.into_iter().collect())
+}
+
 pub async fn record_vpn_download_profile_issue(
     db: &AppDatabase,
     issue: VpnDownloadProfileIssueInput,
@@ -2300,6 +2324,108 @@ mod tests {
         assert!(committed_verdicts.is_empty());
 
         active_tx.rollback().await.unwrap();
+        test_db.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn lists_only_ips_excluded_in_active_vpn_download_batches() {
+        let test_db = open_test_db().await;
+        let db = &test_db.db;
+        seed_catalog(db).await;
+
+        let active_plan = sample_plan();
+        create_vpn_download_plan(db, active_plan.clone(), sample_jobs(&active_plan))
+            .await
+            .unwrap();
+
+        let mut finished_plan = sample_plan();
+        finished_plan.id = "finished-plan".to_string();
+        finished_plan.batch_id = "batch-finished".to_string();
+        finished_plan.ranges = vec![VpnDownloadRangeStateDto {
+            id: "lane-done".to_string(),
+            profile_id: Some("profile-a".to_string()),
+            profile_hash: Some("a".repeat(64)),
+            chapter_ids: vec![7],
+            selected_chapter_ids: vec![7],
+            start_chapter_id: 7,
+            end_chapter_id: 7,
+            checkpoint: 0,
+            phase: VpnDownloadRangePhaseDto::Paused,
+            user_paused: false,
+            pause_reason: None,
+            attempted_profile_ids: Vec::new(),
+            consumed_reallow_revisions: None,
+            attempt_profile_id: None,
+            generation: 2,
+            challenge: None,
+        }];
+        create_vpn_download_plan(db, finished_plan.clone(), sample_jobs(&finished_plan))
+            .await
+            .unwrap();
+
+        let excluded_active = record_vpn_download_profile_issue(
+            db,
+            VpnDownloadProfileIssueInput {
+                batch_id: active_plan.batch_id.clone(),
+                plan_id: active_plan.id.clone(),
+                range_id: "lane-a".to_string(),
+                generation: 2,
+                profile_id: "profile-a".to_string(),
+                profile_hash: "a".repeat(64),
+                ip: "198.51.100.1".to_string(),
+                cause: VpnDownloadProfileIssueCauseDto::Captcha,
+            },
+        )
+        .await
+        .unwrap()
+        .value;
+        let reallowed_active = record_vpn_download_profile_issue(
+            db,
+            VpnDownloadProfileIssueInput {
+                batch_id: active_plan.batch_id.clone(),
+                plan_id: active_plan.id.clone(),
+                range_id: "lane-a".to_string(),
+                generation: 2,
+                profile_id: "profile-a".to_string(),
+                profile_hash: "a".repeat(64),
+                ip: "198.51.100.2".to_string(),
+                cause: VpnDownloadProfileIssueCauseDto::ConnectionFailed,
+            },
+        )
+        .await
+        .unwrap()
+        .value;
+        reallow_vpn_download_profile(
+            db,
+            reallowed_active.batch_id,
+            reallowed_active.ip,
+            reallowed_active.revision,
+        )
+        .await
+        .unwrap();
+
+        record_vpn_download_profile_issue(
+            db,
+            VpnDownloadProfileIssueInput {
+                batch_id: finished_plan.batch_id.clone(),
+                plan_id: finished_plan.id.clone(),
+                range_id: "lane-done".to_string(),
+                generation: 2,
+                profile_id: "profile-a".to_string(),
+                profile_hash: "a".repeat(64),
+                ip: "198.51.100.3".to_string(),
+                cause: VpnDownloadProfileIssueCauseDto::Cloudflare,
+            },
+        )
+        .await
+        .unwrap();
+        cancel_vpn_download_range(db, finished_plan.id.clone(), "lane-done".to_string())
+            .await
+            .unwrap();
+
+        let excluded_ips = list_active_excluded_vpn_profile_ips(db.writer()).await.unwrap();
+        assert_eq!(excluded_ips, HashSet::from([excluded_active.ip]));
+
         test_db.db.close().await;
     }
 }

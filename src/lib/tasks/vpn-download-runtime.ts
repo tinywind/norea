@@ -150,12 +150,39 @@ function publish(update: Partial<VpnDownloadRuntimeSnapshot> = {}): void {
 
 function report(error: unknown): void { publish({ error: describeError(error) }); }
 
-/** VPN Gate list refreshes for discovery happen at most every 6 hours, or every 10 minutes while no server is eligible. */
+/**
+ * VPN Gate list refreshes for discovery happen at most every 6 hours, or every 10 minutes while no server is eligible.
+ * Failed candidates stay suppressed across refreshes until the full list has been scanned and their cooldown expires.
+ */
 const FINDER_REFRESH_MS = 6 * 60 * 60 * 1000;
 const EMPTY_POOL_REFRESH_MS = 10 * 60 * 1000;
+const FAILED_CANDIDATE_COOLDOWN_MS = 60 * 60 * 1000;
 const MAX_CANDIDATES_PER_DISCOVERY = 12;
 let finderRefreshedAt = 0;
-const testedCandidates = new Set<string>();
+const failedCandidateIds = new Map<string, number>();
+const failedCandidateEndpoints = new Map<string, number>();
+const inFlightCandidateIds = new Set<string>();
+
+function candidateEndpointKey(candidate: Pick<VpnDownloadProfileCandidate, "ip" | "protocol">): string {
+  return candidate.protocol ? `${candidate.ip}:${candidate.protocol}` : candidate.ip;
+}
+
+function pruneFailedCandidates(now: number): void {
+  for (const [id, failedAt] of failedCandidateIds) {
+    if (now - failedAt >= FINDER_REFRESH_MS) failedCandidateIds.delete(id);
+  }
+  for (const [endpoint, failedAt] of failedCandidateEndpoints) {
+    if (now - failedAt >= FINDER_REFRESH_MS) failedCandidateEndpoints.delete(endpoint);
+  }
+}
+
+function candidateFailureTimestamp(candidate: Pick<VpnDownloadProfileCandidate, "candidateId" | "ip" | "protocol">): number | undefined {
+  const byId = failedCandidateIds.get(candidate.candidateId);
+  const byEndpoint = failedCandidateEndpoints.get(candidateEndpointKey(candidate));
+  if (byId === undefined) return byEndpoint;
+  if (byEndpoint === undefined) return byId;
+  return Math.max(byId, byEndpoint);
+}
 
 async function availableProfiles(): Promise<readonly VpnDownloadProfile[]> {
   const automaticEnabled = useVpnDownloadStore.getState().useTestedServers;
@@ -176,30 +203,58 @@ async function availableProfiles(): Promise<readonly VpnDownloadProfile[]> {
   return profiles;
 }
 
-async function findProfileCandidates({ poolEmpty }: { poolEmpty: boolean }): Promise<readonly VpnDownloadProfileCandidate[]> {
+async function findProfileCandidates(
+  { poolEmpty, excludedIps }: { poolEmpty: boolean; excludedIps?: ReadonlySet<string> },
+): Promise<readonly VpnDownloadProfileCandidate[]> {
   if (!useVpnDownloadStore.getState().useTestedServers || !snapshot.capabilities.supported || !isNetworkOnline()) return [];
   const age = Date.now() - finderRefreshedAt;
   const refresh = age >= FINDER_REFRESH_MS || poolEmpty && age >= EMPTY_POOL_REFRESH_MS;
   try {
     const [servers, known] = await Promise.all([loadPluginVpnFinderServers(refresh), availableProfiles()]);
-    if (refresh) { finderRefreshedAt = Date.now(); testedCandidates.clear(); }
+    const now = Date.now();
+    if (refresh) finderRefreshedAt = now;
+    pruneFailedCandidates(now);
     const knownIps = new Set(known.map(profile => profile.ip));
-    return servers.filter(server => !testedCandidates.has(server.candidateId) && !knownIps.has(server.ip))
-      .sort((left, right) => right.score - left.score).slice(0, MAX_CANDIDATES_PER_DISCOVERY)
-      .map(({ candidateId, ip, score }) => ({ candidateId, ip, score }));
+    const eligible = servers
+      .filter(server => !inFlightCandidateIds.has(server.candidateId) && !knownIps.has(server.ip) && !excludedIps?.has(server.ip))
+      .sort((left, right) => right.score - left.score);
+    const untested = eligible.filter(server => candidateFailureTimestamp(server) === undefined);
+    const selected = untested.length > 0
+      ? untested.slice(0, MAX_CANDIDATES_PER_DISCOVERY)
+      : eligible
+        .filter(server => now - (candidateFailureTimestamp(server) ?? now) >= FAILED_CANDIDATE_COOLDOWN_MS)
+        .sort((left, right) => (candidateFailureTimestamp(left) ?? 0) - (candidateFailureTimestamp(right) ?? 0) || right.score - left.score)
+        .slice(0, MAX_CANDIDATES_PER_DISCOVERY);
+    return selected.map(({ candidateId, ip, score, protocol }) =>
+      protocol ? { candidateId, ip, score, protocol } : { candidateId, ip, score });
   } catch (error) { report(error); throw error; }
 }
 
 async function testProfileCandidate(candidate: VpnDownloadProfileCandidate, signal: AbortSignal): Promise<boolean> {
-  testedCandidates.add(candidate.candidateId);
-  try { return await testAutomaticPluginVpnCandidate(candidate.candidateId, signal); }
-  catch (error) {
+  inFlightCandidateIds.add(candidate.candidateId);
+  try {
+    const passed = await testAutomaticPluginVpnCandidate(candidate.candidateId, signal);
+    if (!signal.aborted) {
+      const endpoint = candidateEndpointKey(candidate);
+      if (passed) {
+        failedCandidateIds.delete(candidate.candidateId);
+        failedCandidateEndpoints.delete(endpoint);
+      } else {
+        const failedAt = Date.now();
+        failedCandidateIds.set(candidate.candidateId, failedAt);
+        failedCandidateEndpoints.set(endpoint, failedAt);
+      }
+    }
+    return passed;
+  } catch (error) {
     if (signal.aborted) {
       if (!isAbortError(error)) throw error;
       return false;
     }
     report(error);
     throw error;
+  } finally {
+    inFlightCandidateIds.delete(candidate.candidateId);
   }
 }
 

@@ -772,6 +772,9 @@ pub(crate) async fn plugin_vpn_test_automatic_candidate(
             .map_err(|error| format!("system clock is before the Unix epoch: {error}"))?.as_secs() as i64;
         let _operation = state.shared.operation.lock().await;
         let added = state.saved_profiles()?.lock().await.add_automatic(&pool, &ip, &bytes, score, tested_at, &test).await?;
+        if added.is_none() && !test.is_cancelled() {
+            log::info!("automatic VPN server {ip} passed test but was not retained in the automatic pool");
+        }
         Ok(added.is_some())
     }.await;
     test.finish(result)

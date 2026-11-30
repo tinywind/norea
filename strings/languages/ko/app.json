@@ -9,6 +9,7 @@
   "settings.data.pluginVpn.tested.details": "{protocol} · {date} 테스트",
   "settings.data.pluginVpn.tested.working": "정상",
   "settings.data.pluginVpn.tested.failing": "최근 연결 실패 {count}회",
+  "settings.data.pluginVpn.tested.reallowAll": "테스트한 서버 제외 모두 해제 ({count})",
   "settings.data.pluginVpn.saved.manage": "VPN 프로필 관리",
   "settings.data.pluginVpn.saved.connect": "{ip}에 연결",
   "settings.data.pluginVpn.saved.close": "VPN 프로필 관리 닫기",

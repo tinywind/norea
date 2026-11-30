@@ -115,7 +115,7 @@ class Runtime implements VpnDownloadRuntime {
     return copy(this.storedChapterFailures.get(job.id));
   }
 
-  async findProfileCandidates(options: { poolEmpty: boolean }): Promise<readonly VpnDownloadProfileCandidate[]> {
+  async findProfileCandidates(options: { poolEmpty: boolean; excludedIps?: ReadonlySet<string> }): Promise<readonly VpnDownloadProfileCandidate[]> {
     this.discoveries.push(options.poolEmpty);
     const found = this.candidates;
     this.candidates = [];
@@ -4045,6 +4045,165 @@ describe("source-wide stops and recovery policy refresh", () => {
     } finally {
       unsubscribe();
       setTimeoutSpy.mockRestore();
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("settles a large queue to profiles-exhausted after one discovery pass without chaining runs", async () => {
+    const runtime = new Runtime();
+    runtime.profiles = [];
+    runtime.candidates = [
+      { candidateId: "dead-1", ip: "203.0.113.1", score: 30 },
+      { candidateId: "dead-2", ip: "203.0.113.2", score: 20 },
+      { candidateId: "dead-3", ip: "203.0.113.3", score: 10 },
+    ];
+    let finderCalls = 0;
+    runtime.findProfileCandidates = async options => {
+      runtime.discoveries.push(options.poolEmpty);
+      finderCalls++;
+      return runtime.candidates;
+    };
+    const updateCalls: string[] = [];
+    const updatePlan = runtime.updatePlan.bind(runtime);
+    runtime.updatePlan = async (value, revision, options) => {
+      updateCalls.push(value.id);
+      return updatePlan(value, revision, options);
+    };
+
+    const planCount = 20;
+    const batchId = "large-batch";
+    let nextChapterId = 1;
+    for (let index = 0; index < planCount; index++) {
+      const planId = `bulk-disc-${index}`;
+      const r1 = range(`${planId}-r1`, "a", [nextChapterId++]);
+      const r2 = range(`${planId}-r2`, "a", [nextChapterId++]);
+      const p = { ...plan([r1, r2], planId), batchId, novelId: index + 1, createdAt: index + 1 };
+      runtime.seed(p);
+    }
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    await coordinator.restore();
+    try {
+      const allTargets = coordinator.getPlans().flatMap(p => p.ranges.map(r => ({ planId: p.id, rangeId: r.id })));
+      await coordinator.resumeRanges(allTargets);
+      updateCalls.length = 0;
+
+      await until(() => {
+        const reasons = coordinator.getPlans().flatMap(p => p.ranges.map(r => r.pauseReason));
+        expect(reasons).toHaveLength(planCount * 2);
+        expect(reasons.every(reason => reason === "profiles-exhausted")).toBe(true);
+      });
+
+      expect(finderCalls).toBe(1);
+      expect(runtime.discoveries).toEqual([true]);
+      expect(runtime.tested).toEqual(["dead-1", "dead-2", "dead-3"]);
+      // One batched update per plan for exhaustion (plus at most one initial pause write for the first range).
+      expect(updateCalls.length).toBeLessThanOrEqual(planCount + 1);
+      expect(runtime.notices.filter(notice => notice.reason === "profiles-exhausted")).toHaveLength(planCount * 2);
+    } finally {
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("covers ranges joining during an active empty-pool discovery without chaining a second run", async () => {
+    const runtime = new Runtime();
+    runtime.profiles = [];
+    runtime.candidates = [{ candidateId: "dead-1", ip: "203.0.113.10", score: 10 }];
+    const gate = deferred<boolean>();
+    runtime.test = async () => gate.promise;
+    let finderCalls = 0;
+    runtime.findProfileCandidates = async options => {
+      runtime.discoveries.push(options.poolEmpty);
+      finderCalls++;
+      return finderCalls === 1 ? runtime.candidates : [{ candidateId: "should-not-run", ip: "203.0.113.11", score: 5 }];
+    };
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    const first = { ...plan([range("r1", "a", [1])], "plan-1"), batchId: "batch-a", novelId: 1, createdAt: 1 };
+    const second = { ...plan([range("r2", "a", [2])], "plan-2"), batchId: "batch-b", novelId: 2, createdAt: 2 };
+    try {
+      await coordinator.start(first, jobsFor(first));
+      await until(() => expect(runtime.tested).toEqual(["dead-1"]));
+      await coordinator.start(second, jobsFor(second));
+      gate.resolve(false);
+
+      await until(() => {
+        expect(current(coordinator, "r1").pauseReason).toBe("profiles-exhausted");
+        expect(current(coordinator, "r2").pauseReason).toBe("profiles-exhausted");
+      });
+      expect(finderCalls).toBe(1);
+      expect(runtime.tested).toEqual(["dead-1"]);
+    } finally {
+      gate.resolve(false);
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("does not clear awaitingDiscovery or loop when a candidate probe returns true without yielding an eligible profile", async () => {
+    const runtime = new Runtime();
+    runtime.profiles = [];
+    runtime.candidates = [
+      { candidateId: "evicted-candidate", ip: "203.0.113.20", score: 10 },
+      { candidateId: "dead-candidate", ip: "203.0.113.21", score: 5 },
+    ];
+    // Simulate a probe returning true even though no eligible profile appears in listProfiles().
+    runtime.test = async candidate => candidate.candidateId === "evicted-candidate";
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    const value = plan([range("a", "a", [1]), range("b", "b", [2])]);
+    try {
+      await coordinator.start(value, jobsFor(value));
+      await until(() => expect(coordinator.getPlans()[0]!.ranges.map(item => item.pauseReason))
+        .toEqual(["profiles-exhausted", "profiles-exhausted"]));
+      expect(runtime.discoveries).toEqual([true]);
+      expect(runtime.tested).toEqual(["evicted-candidate", "dead-candidate"]);
+    } finally {
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("passes active batch-excluded IPs to discovery and lets an unaffected batch keep downloading", async () => {
+    const runtime = new Runtime();
+    runtime.profiles = [profile("a")];
+    const seenExcluded: string[][] = [];
+    const probeGate = deferred<boolean>();
+    runtime.findProfileCandidates = async options => {
+      runtime.discoveries.push(options.poolEmpty);
+      seenExcluded.push([...(options.excludedIps ?? [])]);
+      return [{ candidateId: "c1", ip: "203.0.113.30", score: 5 }];
+    };
+    runtime.test = async () => probeGate.promise;
+
+    const first = { ...plan([range("r1", "a", [1])], "plan-1"), batchId: "batch-1", novelId: 1, createdAt: 1 };
+    const second = { ...plan([range("r2", "a", [2])], "plan-2"), batchId: "batch-2", novelId: 2, createdAt: 2 };
+    runtime.issues.push({
+      batchId: "batch-1",
+      ip: profile("a").ip,
+      profileId: "a",
+      profileHash: profile("a").hash,
+      planId: "plan-1",
+      rangeId: "r1",
+      generation: 1,
+      cause: "captcha",
+      recordedAt: 100,
+      excluded: true,
+      revision: 1,
+    });
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    try {
+      await coordinator.start(first, jobsFor(first));
+      await until(() => expect(runtime.tested).toEqual(["c1"]));
+      expect(seenExcluded).toEqual([[profile("a").ip]]);
+
+      // Starting Batch 2 (where profile("a") is NOT excluded) lets Batch 2 download once probe finishes.
+      await coordinator.start(second, jobsFor(second));
+      probeGate.resolve(false);
+      await until(() => expect(runtime.task("r2")?.[1].job.id).toBe(2));
+      expect(current(coordinator, "r1").pauseReason).toBe("profiles-exhausted");
+      expect(current(coordinator, "r2").profileId).toBe("a");
+    } finally {
+      probeGate.resolve(false);
       await coordinator.stopAutomatic();
     }
   });

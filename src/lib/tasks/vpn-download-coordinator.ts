@@ -67,7 +67,7 @@ export interface VpnDownloadRuntime {
   networkRecovery?(job: ChapterDownloadJob, profile: VpnDownloadProfile): { action: "pause" | "retry" | "resetSite" | "nextProfile" | null; usedProfileIds: readonly string[] };
   connectWorker(worker: VpnDownloadWorkerRef, profile: VpnDownloadProfile, signal: AbortSignal, job?: ChapterDownloadJob): Promise<"connected" | "authentication-required">;
   /** Untested servers to try; empty when automatic servers are off or the list refresh is throttled. */
-  findProfileCandidates(options: { poolEmpty: boolean }): Promise<readonly VpnDownloadProfileCandidate[]>;
+  findProfileCandidates(options: { poolEmpty: boolean; excludedIps?: ReadonlySet<string> }): Promise<readonly VpnDownloadProfileCandidate[]>;
   /** Test-connects one candidate; true when it passed and joined the automatic pool. The runtime reports its own errors. */
   testProfileCandidate(candidate: VpnDownloadProfileCandidate, signal: AbortSignal): Promise<boolean>;
   /** Records a worker tunnel outcome so repeatedly failing automatic servers retire. */
@@ -144,6 +144,20 @@ interface HaltRangeTarget {
   userPaused: boolean;
   disconnect: boolean;
   intent: boolean;
+}
+
+interface ActiveDiscovery {
+  promise: Promise<void>;
+  abort: AbortController;
+  poolEmpty: boolean;
+  covered: Set<RangeRuntime>;
+  emptyBatches: Set<string>;
+}
+
+interface DiscoveryRequest {
+  range: RangeRuntime;
+  poolEmpty: boolean;
+  batchPoolEmpty: boolean;
 }
 
 const MAX_PROFILE_TESTS = 3;
@@ -225,8 +239,7 @@ export class VpnDownloadCoordinator {
   private automaticStopEpoch = 0;
   private workerLimit = 1;
   private readonly probes = new Set<number>();
-  private discovery?: Promise<void>;
-  private discoveryAbort?: AbortController;
+  private activeDiscovery?: ActiveDiscovery;
   private readonly connectedProfiles = new Map<string, number>();
   private successSequence = 0;
   private readonly failedProfiles = new Map<string, number>();
@@ -824,10 +837,15 @@ export class VpnDownloadCoordinator {
     const issue = await this.runtime.reallowProfile(batchId, ip, expectedRevision);
     const issues = this.profileIssues.get(batchId)!;
     if ((issues.get(ip)?.revision ?? 0) < issue.revision) issues.set(ip, clone(issue));
+    this.activeDiscovery?.emptyBatches.delete(batchId);
     const targets = [...this.ranges.values()]
       .filter(range => {
         const state = this.state(range);
         const plan = this.plans.get(range.planId)!;
+        if (plan.batchId === batchId) {
+          range.waitingProfiles = undefined;
+          range.discoveredEpoch = undefined;
+        }
         return epochs.get(range) === range.epoch && !range.userHeld && plan.batchId === batchId && !state.userPaused && !range.manual &&
           !this.cancellingPlans.has(range.planId) && !this.pausedWorks.has(JSON.stringify([plan.pluginId, plan.novelId])) &&
           state.pauseReason === "profiles-exhausted";
@@ -840,16 +858,29 @@ export class VpnDownloadCoordinator {
   async profilesChanged(): Promise<void> {
     const epochs = new Map([...this.ranges.values()].map(range => [range, range.epoch]));
     const profiles = await this.runtime.listProfiles();
+    if (this.activeDiscovery) {
+      for (const batchId of [...this.activeDiscovery.emptyBatches]) {
+        if (profiles.some(profile => !this.isIpExcludedInBatch(batchId, profile.ip))) {
+          this.activeDiscovery.emptyBatches.delete(batchId);
+        }
+      }
+    }
     const targets: VpnDownloadRangeTarget[] = [];
     for (const range of this.ranges.values()) {
-      range.waitingProfiles = undefined;
-      range.awaitingDiscovery = false;
+      const hasEligible = profiles.some(profile => this.profileEligibleForAttempt(range, profile));
+      if (hasEligible) {
+        range.waitingProfiles = undefined;
+        range.awaitingDiscovery = false;
+        range.discoveredEpoch = undefined;
+      } else if (range.waitingProfiles?.length) {
+        range.waitingProfiles = undefined;
+      }
       const state = this.state(range);
       const plan = this.plans.get(range.planId)!;
       if (epochs.get(range) !== range.epoch || range.userHeld || state.pauseReason !== "profiles-exhausted" ||
         state.userPaused || range.manual || this.cancellingPlans.has(range.planId) ||
         this.pausedWorks.has(JSON.stringify([plan.pluginId, plan.novelId]))) continue;
-      if (profiles.some(profile => this.profileEligibleForAttempt(range, profile))) {
+      if (hasEligible) {
         targets.push({ planId: range.planId, rangeId: range.rangeId });
       }
     }
@@ -859,7 +890,7 @@ export class VpnDownloadCoordinator {
 
   async stopAutomatic(): Promise<void> {
     this.automaticStopEpoch++;
-    this.discoveryAbort?.abort();
+    this.activeDiscovery?.abort.abort();
     const targets: HaltRangeTarget[] = [];
     for (const range of this.ranges.values()) {
       const state = this.state(range);
@@ -873,14 +904,14 @@ export class VpnDownloadCoordinator {
         intent: false,
       });
     }
-    const settled = await Promise.allSettled([this.haltRanges(targets), this.discovery]);
+    const settled = await Promise.allSettled([this.haltRanges(targets), this.activeDiscovery?.promise]);
     const failed = settled.find(result => result.status === "rejected");
     if (failed?.status === "rejected") throw failed.reason;
   }
 
   async stopForStorageFailure(): Promise<void> {
     this.automaticStopEpoch++;
-    this.discoveryAbort?.abort();
+    this.activeDiscovery?.abort.abort();
     const targets: HaltRangeTarget[] = [];
     for (const range of this.ranges.values()) {
       const state = this.state(range);
@@ -898,7 +929,7 @@ export class VpnDownloadCoordinator {
 
   async stopForRestore(): Promise<void> {
     await this.stopAutomatic();
-    await this.discovery;
+    await this.activeDiscovery?.promise;
     await Promise.all([...this.writes.values()]);
     await Promise.all(this.slots.filter((lease): lease is WorkerLease => lease !== undefined).map(lease => this.closeLease(lease)));
   }
@@ -1208,6 +1239,8 @@ export class VpnDownloadCoordinator {
           } else {
             if (this.runtime.canSwitchProfile?.() === false) continue;
             if (range.waitingProfiles?.every(id => this.profileReserved(range, id))) continue;
+            const plan = this.plans.get(range.planId);
+            if (plan && this.activeDiscovery?.emptyBatches.has(plan.batchId)) continue;
             if (budget <= 0 || !this.availableSlot(range)) continue;
           }
           budget--;
@@ -1291,42 +1324,143 @@ export class VpnDownloadCoordinator {
       (range.awaitingDiscovery || range.waitingProfiles !== undefined));
   }
 
-  /** A range that waits for discovery is covered by the run that started after it; a later waiter gets its own run. */
-  private requestDiscovery(): Promise<void> {
-    if (this.discovery) return this.discovery;
-    const covered = [...this.ranges.values()].filter(range => this.canWork(range, range.epoch) &&
-      (range.awaitingDiscovery || range.waitingProfiles !== undefined));
+  /** A range that waits for discovery is covered by the active empty-pool run; once exhausted, waiting ranges settle together. */
+  private requestDiscovery(request?: DiscoveryRequest): Promise<void> {
+    if (this.activeDiscovery) {
+      if (request && this.canWork(request.range, request.range.epoch) && !this.activeDiscovery.abort.signal.aborted) {
+        if (!request.poolEmpty || this.activeDiscovery.poolEmpty) {
+          this.activeDiscovery.covered.add(request.range);
+          if (request.batchPoolEmpty) {
+            const plan = this.plans.get(request.range.planId);
+            if (plan) this.activeDiscovery.emptyBatches.add(plan.batchId);
+          }
+        }
+      }
+      return this.activeDiscovery.promise;
+    }
+    const covered = new Set<RangeRuntime>();
+    for (const range of this.ranges.values()) {
+      if (this.canWork(range, range.epoch) && (range.awaitingDiscovery || range.waitingProfiles !== undefined)) {
+        covered.add(range);
+      }
+    }
+    if (request && this.canWork(request.range, request.range.epoch)) covered.add(request.range);
+    const poolEmpty = [...covered].some(range => range.awaitingDiscovery);
+    const emptyBatches = new Set<string>();
+    if (request?.batchPoolEmpty) {
+      const plan = this.plans.get(request.range.planId);
+      if (plan) emptyBatches.add(plan.batchId);
+    }
     const abort = new AbortController();
-    this.discoveryAbort = abort;
-    const discovery = this.runDiscovery(covered.some(range => range.awaitingDiscovery), abort.signal).catch(error => {
-      for (const range of covered) {
+    const active: ActiveDiscovery = { promise: Promise.resolve(), abort, poolEmpty, covered, emptyBatches };
+    const promise = (async () => {
+      const { exhausted } = await this.runDiscovery(active);
+      if (!exhausted || !active.poolEmpty || abort.signal.aborted || this.runtime.canSwitchProfile?.() === false) return;
+      const profiles = await this.runtime.listProfiles();
+      if (abort.signal.aborted || this.runtime.canSwitchProfile?.() === false) return;
+      const exhaustTargets: HaltRangeTarget[] = [];
+      for (const range of this.ranges.values()) {
+        if (!this.canWork(range, range.epoch) || range.worker) continue;
+        if (profiles.some(profile => this.profileEligibleForAttempt(range, profile))) continue;
+        const state = this.state(range);
+        if (!active.covered.has(range) && (this.needsServerCheck(range) || state.selectedChapterIds[state.checkpoint] === undefined)) {
+          range.discoveredEpoch = range.epoch;
+          continue;
+        }
+        range.awaitingDiscovery = false;
+        range.waitingProfiles = undefined;
+        range.discoveredEpoch = range.epoch;
+        exhaustTargets.push({ range, reason: "profiles-exhausted", userPaused: false, disconnect: true, intent: false });
+      }
+      if (!exhaustTargets.length) return;
+      for (const target of exhaustTargets) this.notice(target.range, "profiles-exhausted");
+      try {
+        await this.haltRanges(exhaustTargets, { waitForDiscovery: false });
+      } catch (error) {
+        if (classifyDownloadFailure(error).failureClass === "storage") {
+          const first = exhaustTargets[0]!.range;
+          const plan = this.plans.get(first.planId);
+          if (plan) this.runtime.reportFailure(error, plan.pluginId, first.worker?.ref);
+          if (this.activeDiscovery === active) this.activeDiscovery = undefined;
+          await this.stopForStorageFailure();
+        }
+        throw error;
+      }
+    })().catch(error => {
+      for (const range of active.covered) {
+        range.awaitingDiscovery = false;
+        range.waitingProfiles = undefined;
         if (!this.canWork(range, range.epoch)) continue;
         void this.fail(range, range.epoch, "download-failed", error).catch(failure => this.notice(range, "runtime-error", failure));
       }
       throw error;
     }).finally(() => {
-      this.discovery = undefined;
-      if (this.discoveryAbort === abort) this.discoveryAbort = undefined;
-      for (const range of covered) {
+      if (this.activeDiscovery === active) this.activeDiscovery = undefined;
+      const browserBlocked = this.runtime.canSwitchProfile?.() === false;
+      const aborted = abort.signal.aborted;
+      for (const range of active.covered) {
         if (!range.awaitingDiscovery) continue;
         range.awaitingDiscovery = false;
         range.waitingProfiles = undefined;
-        range.discoveredEpoch = this.runtime.canSwitchProfile?.() === false ? undefined : range.epoch;
+        range.discoveredEpoch = browserBlocked || aborted ? undefined : range.epoch;
       }
-      if ([...this.ranges.values()].some(range => range.awaitingDiscovery)) void this.requestDiscovery();
+      if (!browserBlocked && !aborted && [...this.ranges.values()].some(range => range.awaitingDiscovery && this.canWork(range, range.epoch))) {
+        void this.requestDiscovery();
+      }
       this.schedule();
     });
-    this.discovery = discovery;
-    void discovery.catch(() => undefined);
-    return discovery;
+    active.promise = promise;
+    this.activeDiscovery = active;
+    void promise.catch(() => undefined);
+    return promise;
   }
 
-  private async runDiscovery(poolEmpty: boolean, signal: AbortSignal): Promise<void> {
-    const candidates = [...await this.runtime.findProfileCandidates({ poolEmpty })];
-    const active = new Set<Promise<void>>();
+  private discoveryExcludedIps(covered: ReadonlySet<RangeRuntime>): ReadonlySet<string> {
+    const batchIds = new Set<string>();
+    for (const range of this.ranges.values()) {
+      if (!range.worker && this.canWork(range, range.epoch)) {
+        const plan = this.plans.get(range.planId);
+        if (plan) batchIds.add(plan.batchId);
+      }
+    }
+    if (!batchIds.size) {
+      for (const range of covered) {
+        const plan = this.plans.get(range.planId);
+        if (plan) batchIds.add(plan.batchId);
+      }
+    }
+    let intersection: Set<string> | undefined;
+    for (const batchId of batchIds) {
+      const batchExcluded = new Set<string>();
+      for (const [ip, issue] of this.profileIssues.get(batchId) ?? []) {
+        if (issue.excluded) batchExcluded.add(ip);
+      }
+      for (const pending of this.pendingExclusions.values()) {
+        if (pending.batchId === batchId) batchExcluded.add(pending.ip);
+      }
+      if (!intersection) {
+        intersection = batchExcluded;
+      } else {
+        for (const ip of intersection) {
+          if (!batchExcluded.has(ip)) intersection.delete(ip);
+        }
+      }
+      if (!intersection.size) break;
+    }
+    return intersection ?? new Set();
+  }
+
+  private async runDiscovery(active: ActiveDiscovery): Promise<{ exhausted: boolean }> {
+    const signal = active.abort.signal;
+    const excludedIps = this.discoveryExcludedIps(active.covered);
+    const candidates = [...await this.runtime.findProfileCandidates({
+      poolEmpty: active.poolEmpty,
+      ...(excludedIps.size ? { excludedIps } : {}),
+    })];
+    const inFlight = new Set<Promise<void>>();
     const failures: unknown[] = [];
-    while (candidates.length || active.size) {
-      while (!signal.aborted && this.runtime.canSwitchProfile?.() !== false && candidates.length && active.size < MAX_PROFILE_TESTS && this.freeSlots() > 0 && this.freeSlotIndex() >= 0 && this.profileDemand()) {
+    while (candidates.length || inFlight.size) {
+      while (!signal.aborted && this.runtime.canSwitchProfile?.() !== false && candidates.length && inFlight.size < MAX_PROFILE_TESTS && this.freeSlots() > 0 && this.freeSlotIndex() >= 0 && this.profileDemand()) {
         const slot = this.freeSlotIndex();
         const candidate = candidates.shift()!;
         this.probes.add(slot);
@@ -1335,15 +1469,16 @@ export class VpnDownloadCoordinator {
           .catch(error => {
             if (signal.aborted && isAbortError(error)) return;
             failures.push(error);
-            this.discoveryAbort?.abort();
+            active.abort.abort();
           })
-          .finally(() => { this.probes.delete(slot); active.delete(test); this.schedule(); });
-        active.add(test);
+          .finally(() => { this.probes.delete(slot); inFlight.delete(test); this.schedule(); });
+        inFlight.add(test);
       }
-      if (!active.size) break;
-      await Promise.race(active);
+      if (!inFlight.size) break;
+      await Promise.race(inFlight);
     }
     if (failures.length) throw failures[0];
+    return { exhausted: candidates.length === 0 };
   }
 
   private loadProfileIssues(batchId: string): Promise<void> {
@@ -1365,9 +1500,13 @@ export class VpnDownloadCoordinator {
     return this.generationSeed;
   }
 
+  private isIpExcludedInBatch(batchId: string, ip: string): boolean {
+    return this.pendingExclusions.has(key(batchId, ip)) || this.profileIssues.get(batchId)?.get(ip)?.excluded === true;
+  }
+
   private profileExcluded(range: RangeRuntime, profile: VpnDownloadProfile): boolean {
     const batchId = this.plans.get(range.planId)!.batchId;
-    return this.pendingExclusions.has(key(batchId, profile.ip)) || this.profileIssues.get(batchId)?.get(profile.ip)?.excluded === true;
+    return this.isIpExcludedInBatch(batchId, profile.ip);
   }
 
   private profileEligibleForAttempt(range: RangeRuntime, profile: VpnDownloadProfile): boolean {
@@ -1640,11 +1779,13 @@ export class VpnDownloadCoordinator {
           await this.fail(range, epoch, "profiles-exhausted");
           return;
         }
+        const batchPoolEmpty = profiles.every(profile => this.profileExcluded(range, profile));
         range.awaitingDiscovery = true;
         range.waitingProfiles = [];
         range.dispatching = false;
         await this.updateRange(range, next => { next.phase = "paused"; next.pauseReason = null; }, epoch);
-        void this.requestDiscovery();
+        if (!this.canWork(range, epoch)) return;
+        void this.requestDiscovery({ range, poolEmpty: true, batchPoolEmpty });
         return;
       }
       const selected = candidates.find(profile => !this.profileReserved(range, profile.id));
@@ -1653,7 +1794,8 @@ export class VpnDownloadCoordinator {
         range.waitingProfiles = candidates.map(profile => profile.id);
         range.dispatching = false;
         await this.updateRange(range, next => { next.phase = "paused"; next.pauseReason = null; }, epoch);
-        if (this.freeSlots() > 0) void this.requestDiscovery();
+        if (!this.canWork(range, epoch)) return;
+        if (this.freeSlots() > 0) void this.requestDiscovery({ range, poolEmpty: false, batchPoolEmpty: false });
         return;
       }
       if (!this.availableSlot(range)) return;
@@ -1781,7 +1923,14 @@ export class VpnDownloadCoordinator {
     return task.cancellation;
   }
 
-  private halt(range: RangeRuntime, reason: string, userPaused: boolean, disconnect: boolean, intent: boolean): Promise<void> {
+  private halt(
+    range: RangeRuntime,
+    reason: string,
+    userPaused: boolean,
+    disconnect: boolean,
+    intent: boolean,
+    options: { waitForDiscovery?: boolean } = {},
+  ): Promise<void> {
     const state = this.state(range);
     const pauseReason = ["automatic-off", "work-paused", "user-paused"].includes(reason) && (range.failureReason || isVpnDownloadFailureHeld(state))
       ? range.failureReason ?? (isVpnDownloadForbiddenHeld(state)
@@ -1807,10 +1956,10 @@ export class VpnDownloadCoordinator {
       if (disconnect && lease) await this.closeLease(lease);
     })();
     range.transition = operation;
-    const discovery = this.profileDemand() ? undefined : this.discovery;
+    const discovery = options.waitForDiscovery === false || this.profileDemand() ? undefined : this.activeDiscovery;
     if (!discovery) return operation;
-    this.discoveryAbort?.abort();
-    return Promise.allSettled([operation, discovery]).then(settled => {
+    discovery.abort.abort();
+    return Promise.allSettled([operation, discovery.promise]).then(settled => {
       const failed = settled.find(result => result.status === "rejected");
       if (failed?.status === "rejected") throw failed.reason;
     });
@@ -1850,11 +1999,14 @@ export class VpnDownloadCoordinator {
     await stopped;
   }
 
-  private haltRanges(targets: readonly HaltRangeTarget[]): Promise<void> {
+  private haltRanges(
+    targets: readonly HaltRangeTarget[],
+    options: { waitForDiscovery?: boolean } = {},
+  ): Promise<void> {
     if (!targets.length) return Promise.resolve();
     if (targets.length === 1) {
       const target = targets[0]!;
-      return this.halt(target.range, target.reason, target.userPaused, target.disconnect, target.intent);
+      return this.halt(target.range, target.reason, target.userPaused, target.disconnect, target.intent, options);
     }
 
     interface PreparedHalt {
@@ -1964,10 +2116,10 @@ export class VpnDownloadCoordinator {
       if (failed?.status === "rejected") throw failed.reason;
     })();
 
-    const discovery = this.profileDemand() ? undefined : this.discovery;
+    const discovery = options.waitForDiscovery === false || this.profileDemand() ? undefined : this.activeDiscovery;
     if (!discovery) return operation;
-    this.discoveryAbort?.abort();
-    return Promise.allSettled([operation, discovery]).then(settled => {
+    discovery.abort.abort();
+    return Promise.allSettled([operation, discovery.promise]).then(settled => {
       const failed = settled.find(result => result.status === "rejected");
       if (failed?.status === "rejected") throw failed.reason;
     });
