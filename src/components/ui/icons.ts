@@ -155,6 +155,7 @@ export const PlusIcon = withAppDefaults(IconPlus);
 export const MinusIcon = withAppDefaults(IconMinus);
 export const PlayIcon = withAppDefaults(IconPlayerPlay);
 export const FromStartIcon = withAppDefaults(IconPlayerSkipForward);
+export const SkipIcon = withAppDefaults(IconPlayerSkipForward);
 export const PauseIcon = withAppDefaults(IconPlayerPause);
 export const RestartIcon = withAppDefaults(IconRotateClockwise);
 export const ResetIcon = withAppDefaults(IconRotate);

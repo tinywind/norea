@@ -2675,4 +2675,114 @@ describe("cancelled recovery cleanup", () => {
       await runtime.cancelVpnDownloadRun().catch(() => undefined);
     }
   });
+
+  it("skips a content-not-found chapter end-to-end, clears its held recovery banner, and continues the VPN range", async () => {
+    const recovery = await import("./download-recovery");
+    const runtime = await import("./vpn-download-runtime");
+    const { useDownloadRecoveryStore } = await import("../../store/download-recovery");
+    useDownloadRecoveryStore.getState().setPolicy({
+      notFoundAction: "skip",
+      transientAction: "nextProfile",
+      forbiddenAction: "resetSite",
+      rateLimitAction: "pause",
+      maxRetries: 3,
+      maxProfileChanges: 3,
+      retryDelaySeconds: 5,
+    });
+
+    const downloaded: number[] = [];
+    boundary.enqueue.mockImplementation((job: ChapterDownloadJob, _worker: VpnDownloadWorkerRef, _complete: unknown, recoveryProfile?: { id: string; hash: string }) => {
+      const controller = new AbortController();
+      const promise = recovery.downloadRecovery.run(
+        {
+          job,
+          url: `https://example.test/chapter/${job.id}`,
+          vpn: true,
+          profileId: () => recoveryProfile?.id ?? null,
+          profileHash: () => recoveryProfile?.hash ?? null,
+        },
+        { signal: controller.signal, taskId: `task:${job.id}`, setDetail: () => undefined, setProgress: () => undefined },
+        async () => {
+          if (job.id === 8) {
+            throw new Error("content-not-found: Chapter content selector did not match.");
+          }
+          downloaded.push(job.id);
+        },
+      );
+      return { id: `task:${job.id}`, promise };
+    });
+
+    try {
+      await runtime.startVpnDownloadRun({ workerCount: 1, captchaPolicy: "pause", cloudflarePolicy: "pause" });
+      const batch = interceptChapterDownloadBatch({ jobs: [jobs[0]!, jobs[1]!], title: "Empty placeholder work" })!;
+      await batch.materialized;
+
+      await vi.waitFor(() => {
+        const plan = runtime.getVpnDownloadRuntimeSnapshot().plans[0];
+        expect(plan?.ranges[0]).toMatchObject({ phase: "paused", pauseReason: "chapter-failed", checkpoint: 0 });
+      });
+      expect(recovery.getDownloadRecoverySnapshot()).toMatchObject([{
+        key: "chapter:8",
+        status: "held",
+        action: "pause",
+        error: "content-not-found: Chapter content selector did not match.",
+      }]);
+      expect(boundary.chapterFailures.has(8)).toBe(true);
+
+      const plan = runtime.getVpnDownloadRuntimeSnapshot().plans[0]!;
+      const rangeId = plan.ranges[0]!.id;
+      await runtime.skipFailedVpnDownloadRange(plan.id, rangeId);
+
+      await expect(batch.promise).resolves.toMatchObject({ total: 2, succeeded: 2, failed: 0, cancelled: 0 });
+      expect(downloaded).toEqual([2]);
+      expect(boundary.chapterFailures.has(8)).toBe(false);
+      expect(recovery.getDownloadRecoverySnapshot()).toEqual([]);
+      expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]?.ranges[0]).toMatchObject({
+        phase: "completed",
+        checkpoint: 2,
+        pauseReason: null,
+      });
+
+      // Precondition checks hold on skipFailedVpnDownloadRanges.
+      useVpnDownloadStore.getState().setMode("off");
+      await expect(runtime.skipFailedVpnDownloadRanges([{ planId: plan.id, rangeId }])).rejects.toThrow(/disabled or unsupported/i);
+    } finally {
+      useVpnDownloadStore.getState().setMode("parallel");
+      await runtime.cancelVpnDownloadRun().catch(() => undefined);
+    }
+  });
+
+  it("prunes held content-not-found recovery episodes when cancelling a chapter-failed VPN range", async () => {
+    const recovery = await import("./download-recovery");
+    const runtime = await import("./vpn-download-runtime");
+
+    boundary.enqueue.mockImplementation((job: ChapterDownloadJob) => {
+      const controller = new AbortController();
+      const promise = recovery.downloadRecovery.run(
+        { job, url: `https://example.test/chapter/${job.id}`, vpn: true },
+        { signal: controller.signal, taskId: `task:${job.id}`, setDetail: () => undefined, setProgress: () => undefined },
+        async () => {
+          throw new Error("content-not-found: Chapter content selector did not match.");
+        },
+      );
+      return { id: `task:${job.id}`, promise };
+    });
+
+    try {
+      await runtime.startVpnDownloadRun({ workerCount: 1, captchaPolicy: "pause", cloudflarePolicy: "pause" });
+      const batch = interceptChapterDownloadBatch({ jobs: [jobs[0]!, jobs[1]!], title: "Cancelled failed range" })!;
+      await batch.materialized;
+
+      await vi.waitFor(() => {
+        expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]?.ranges[0]?.pauseReason).toBe("chapter-failed");
+      });
+      expect(recovery.getDownloadRecoverySnapshot()).toMatchObject([{ key: "chapter:8", status: "held" }]);
+
+      const plan = runtime.getVpnDownloadRuntimeSnapshot().plans[0]!;
+      await runtime.cancelVpnDownloadRange(plan.id, plan.ranges[0]!.id);
+      expect(recovery.getDownloadRecoverySnapshot()).toEqual([]);
+    } finally {
+      await runtime.cancelVpnDownloadRun().catch(() => undefined);
+    }
+  });
 });

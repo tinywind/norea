@@ -35,8 +35,8 @@ async function retryGroup(group: ChapterDownloadFailureGroup): Promise<void> {
   await retryFailedChapterDownloads(group.chapterIds);
   if (group.vpnRanges.length === 0) return;
   // A fresh pass of the range retries its paused chapter with a new budget.
-  await forgetChapterDownloadFailures(group.chapterIds);
   await resumeVpnDownloadRanges(group.vpnRanges);
+  await forgetChapterDownloadFailures(group.chapterIds);
 }
 
 async function verifyGroup(group: ChapterDownloadFailureGroup, title: string): Promise<void> {

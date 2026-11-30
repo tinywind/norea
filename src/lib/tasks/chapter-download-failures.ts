@@ -6,6 +6,7 @@ import {
 } from "../../db/queries/chapter-download-failure";
 import type { ChapterDownloadJob } from "./chapter-download";
 import { automaticRetryDelayMs, classifyDownloadFailure, isIncompleteMediaFailure } from "./download-failure";
+import { downloadRecovery, downloadRecoveryKey } from "./download-recovery";
 
 let snapshot: readonly StoredChapterDownloadFailure[] = [];
 let loaded = false;
@@ -63,12 +64,20 @@ export async function recordFailedChapterDownloadAttempt(
   return stored;
 }
 
-/** Clears failures after a success, an explicit cancel or a manual retry. */
+/** Clears failures after a success, an explicit cancel or a manual retry, and prunes held recovery episodes. */
 export async function forgetChapterDownloadFailures(chapterIds: readonly number[]): Promise<void> {
   if (chapterIds.length === 0) return;
+  let shouldClearDb = true;
   if (loaded) {
     const targetIds = new Set(chapterIds);
-    if (!snapshot.some((row) => targetIds.has(row.chapterId))) return;
+    shouldClearDb = snapshot.some((row) => targetIds.has(row.chapterId));
   }
-  if (await clearChapterDownloadFailures(chapterIds) > 0 || !loaded) await refreshChapterDownloadFailures();
+  if (shouldClearDb && (await clearChapterDownloadFailures(chapterIds) > 0 || !loaded)) {
+    await refreshChapterDownloadFailures();
+  }
+  try {
+    downloadRecovery.dismissHeld(chapterIds.map((id) => downloadRecoveryKey({ id })));
+  } catch (error) {
+    console.warn("[chapter-download] failed to dismiss held download recovery episodes:", error);
+  }
 }

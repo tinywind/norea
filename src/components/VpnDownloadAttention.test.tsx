@@ -5,7 +5,7 @@ import type { VpnDownloadPlan, VpnDownloadRangeState } from "../lib/tasks/vpn-do
 
 const mocks = vi.hoisted(() => ({
   states: [] as unknown[], refs: [] as { current: unknown }[], index: 0, refIndex: 0,
-  navigate: vi.fn(), resumeRun: vi.fn(), resumeRange: vi.fn(), resumeRanges: vi.fn(), verify: vi.fn(),
+  navigate: vi.fn(), resumeRun: vi.fn(), resumeRange: vi.fn(), resumeRanges: vi.fn(), skipRanges: vi.fn(), verify: vi.fn(),
 }));
 vi.mock("react", async original => ({
   ...await original<typeof import("react")>(),
@@ -22,11 +22,12 @@ vi.mock("../lib/tasks/vpn-download-runtime", () => ({
   resumeVpnDownloadRange: mocks.resumeRange,
   resumeVpnDownloadRanges: mocks.resumeRanges,
   resumeVpnDownloadRun: mocks.resumeRun,
+  skipFailedVpnDownloadRanges: mocks.skipRanges,
 }));
 vi.mock("../i18n", () => ({ useTranslation: () => ({ t: (key: string, values?: Record<string, unknown>) => `${key}${values ? JSON.stringify(values) : ""}` }) }));
 import { VpnDownloadAttention } from "./VpnDownloadAttention";
 
-interface Props { children?: ReactNode; onClick?: () => unknown; "data-vpn-attention"?: string }
+interface Props { children?: ReactNode; label?: string; disabled?: boolean; onClick?: () => unknown; "data-vpn-attention"?: string }
 function controls(node: ReactNode): ReactElement<Props>[] {
   if (Array.isArray(node)) return node.flatMap(controls);
   if (!node || typeof node !== "object" || !("props" in node)) return [];
@@ -53,7 +54,7 @@ function render(value: VpnDownloadRuntimeSnapshot) {
 const press = (view: ReactElement<Props>[]) => view.find(element => element.props.onClick)!.props.onClick!();
 beforeEach(() => {
   vi.clearAllMocks(); mocks.states = []; mocks.refs = [];
-  for (const action of [mocks.resumeRun, mocks.resumeRange, mocks.resumeRanges, mocks.verify]) action.mockResolvedValue(undefined);
+  for (const action of [mocks.resumeRun, mocks.resumeRange, mocks.resumeRanges, mocks.skipRanges, mocks.verify]) action.mockResolvedValue(undefined);
 });
 
 it("renders nothing while VPN downloads only wait for the network, a busy server or the restart resume", () => {
@@ -128,4 +129,31 @@ it("keeps a failed action visible on the line and recovers after batched retry e
   await press(render(failed));
   expect(mocks.resumeRanges).toHaveBeenCalledTimes(2);
   expect(render(failed).some(element => element.props.children === "Resume the paused work before resuming its ranges.")).toBe(false);
+});
+
+it("offers bulk Skip failed chapters only for non-user-paused chapter-failed ranges and prevents duplicate invocations", async () => {
+  const noSkippable = render(snapshot([range("a", { pauseReason: "download-failed" }), range("b", { userPaused: true, pauseReason: "chapter-failed" })]));
+  expect(noSkippable.filter(element => element.props.onClick)).toHaveLength(1);
+
+  let release!: () => void;
+  mocks.skipRanges.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+  const mixed = snapshot([
+    range("a", { pauseReason: "download-failed" }),
+    range("b", { pauseReason: "chapter-failed" }),
+    range("c", { pauseReason: "chapter-failed" }),
+    range("d", { userPaused: true, pauseReason: "chapter-failed" }),
+  ]);
+  const view = render(mixed);
+  const skipButton = view.find(element => element.props.label?.includes("vpnDownload.attention.skipFailedChapters"))!;
+  expect(skipButton).toBeDefined();
+  expect(skipButton.props.label).toBe('vpnDownload.attention.skipFailedChapters{"count":2}');
+
+  const first = skipButton.props.onClick!();
+  const duplicate = skipButton.props.onClick!();
+  expect(mocks.skipRanges).toHaveBeenCalledExactlyOnceWith([
+    { planId: "plan", rangeId: "b" },
+    { planId: "plan", rangeId: "c" },
+  ]);
+  release();
+  await Promise.all([first, duplicate]);
 });

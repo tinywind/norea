@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { VpnDownloadPlan, VpnDownloadRangeState } from "./vpn-download-types";
-import { hasActiveVpnDownloads, isVpnDownloadVerificationCurrent, VPN_DOWNLOAD_ATTENTION_NOTIFICATION_ID, vpnDownloadAttention, vpnDownloadNotifications } from "./vpn-download-notifications";
+import { hasActiveVpnDownloads, isVpnDownloadVerificationCurrent, VPN_DOWNLOAD_ATTENTION_NOTIFICATION_ID, vpnDownloadAttention, vpnDownloadNotifications, vpnDownloadSkippableFailedRanges } from "./vpn-download-notifications";
 import type { TaskNotificationTranslate } from "./task-notification-model";
 
 const t = ((key: string, params?: Record<string, string | number>) =>
@@ -152,4 +152,17 @@ it.each([
   expect(vpnDownloadAttention([current], "running")).toMatchObject({
     kind: "failed", ranges: [{ planId: "plan-a", rangeId: "stopped" }],
   });
+});
+
+it("selects only non-user-paused chapter-failed ranges with remaining chapters for bulk skip", () => {
+  const current = plan([
+    range("ch-failed", { pauseReason: "chapter-failed", challenge: null, checkpoint: 1 }),
+    range("dl-failed", { pauseReason: "download-failed", challenge: null }),
+    range("user-paused", { pauseReason: "chapter-failed", userPaused: true, challenge: null }),
+    range("at-end", { pauseReason: "chapter-failed", checkpoint: 2, challenge: null }),
+    range("completed", { phase: "completed", pauseReason: null, checkpoint: 2, challenge: null }),
+  ]);
+  expect(vpnDownloadSkippableFailedRanges([current], "running")).toEqual([{ planId: "plan-a", rangeId: "ch-failed" }]);
+  expect(vpnDownloadSkippableFailedRanges([current], "paused")).toEqual([]);
+  expect(vpnDownloadSkippableFailedRanges([current], "interrupted")).toEqual([]);
 });

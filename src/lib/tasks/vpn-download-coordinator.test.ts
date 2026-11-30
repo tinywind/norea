@@ -80,6 +80,7 @@ class Runtime implements VpnDownloadRuntime {
   recoveryProfile?: VpnDownloadRuntime["recoveryProfile"];
   allowsConnectionProfileFailover?: VpnDownloadRuntime["allowsConnectionProfileFailover"];
   resumeRecovery?: VpnDownloadRuntime["resumeRecovery"];
+  forgetRecovery?: VpnDownloadRuntime["forgetRecovery"];
   networkRecovery?: VpnDownloadRuntime["networkRecovery"];
   tryServerChapter?: (job: ChapterDownloadJob, signal: AbortSignal) => Promise<boolean>;
   nativeGeneration = 0;
@@ -3871,6 +3872,179 @@ describe("source-wide stops and recovery policy refresh", () => {
       expect(resumeRecoverySpy).not.toHaveBeenCalled();
       await exhaustedCoordinator.stopAutomatic();
     } finally {
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("skips a content-not-found chapter at checkpoint, clears its failure/recovery state, and downloads remaining chapters", async () => {
+    const runtime = new Runtime();
+    const forgetRecoverySpy = vi.fn();
+    const resumeRecoverySpy = vi.fn();
+    runtime.forgetRecovery = forgetRecoverySpy;
+    runtime.resumeRecovery = resumeRecoverySpy;
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    const value = plan([range("a", "a", [9, 2, 7])]);
+    try {
+      await coordinator.start(value, jobsFor(value));
+      await until(() => expect(runtime.tasks.size).toBe(1));
+      const [, first] = runtime.task("a");
+      first.result.reject(new Error("content-not-found: Chapter content selector did not match."));
+      first.cleanup.resolve(undefined);
+
+      await until(() => expect(current(coordinator, "a").pauseReason).toBe("chapter-failed"));
+      expect(current(coordinator, "a")).toMatchObject({ phase: "paused", checkpoint: 0, pauseReason: "chapter-failed" });
+      expect(runtime.storedChapterFailures.has(9)).toBe(true);
+
+      await coordinator.skipFailedChapter(value.id, "a");
+      expect(forgetRecoverySpy).toHaveBeenCalledExactlyOnceWith([9]);
+      expect(resumeRecoverySpy).toHaveBeenCalledExactlyOnceWith([
+        { id: 2, pluginId: "source" },
+        { id: 7, pluginId: "source" },
+      ]);
+      expect(runtime.storedChapterFailures.has(9)).toBe(false);
+      expect(runtime.events).toContain("settle:a:9");
+
+      // Idempotent if called again while already continuing on chapter 2.
+      await coordinator.skipFailedChapter(value.id, "a");
+
+      await until(() => expect(runtime.tasks.size).toBe(2));
+      const [, second] = runtime.task("a", 1);
+      expect(second.job.id).toBe(2);
+      second.result.resolve(undefined);
+      second.cleanup.resolve(undefined);
+
+      await until(() => expect(runtime.tasks.size).toBe(3));
+      const [, third] = runtime.task("a", 2);
+      expect(third.job.id).toBe(7);
+      third.result.resolve(undefined);
+      third.cleanup.resolve(undefined);
+
+      await until(() => expect(current(coordinator, "a").phase).toBe("completed"));
+      expect(current(coordinator, "a")).toMatchObject({ checkpoint: 3, phase: "completed", pauseReason: null });
+    } finally {
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("completes the range and clears pauseReason when skipping the last failing chapter", async () => {
+    const runtime = new Runtime();
+    const forgetRecoverySpy = vi.fn();
+    const resumeRecoverySpy = vi.fn();
+    runtime.forgetRecovery = forgetRecoverySpy;
+    runtime.resumeRecovery = resumeRecoverySpy;
+    const value = plan([{ ...range("a", "a", [9]), phase: "paused", pauseReason: "chapter-failed", generation: 2 }]);
+    runtime.storedChapterFailures.set(9, { failureClass: "content", nextRetryAt: null });
+    runtime.seed(value);
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    await coordinator.restore();
+
+    await coordinator.skipFailedChapter(value.id, "a");
+    expect(current(coordinator, "a")).toMatchObject({
+      checkpoint: 1,
+      phase: "completed",
+      userPaused: false,
+      pauseReason: null,
+    });
+    expect(forgetRecoverySpy).toHaveBeenCalledExactlyOnceWith([9]);
+    expect(resumeRecoverySpy).not.toHaveBeenCalled();
+    expect(runtime.storedChapterFailures.size).toBe(0);
+    expect(runtime.tasks.size).toBe(0);
+  });
+
+  it("skips a cold-restored mid-range chapter-failed checkpoint and loads remaining jobs from storage", async () => {
+    const runtime = new Runtime();
+    const value = plan([{ ...range("a", "a", [9, 2, 7]), checkpoint: 1, phase: "paused", pauseReason: "chapter-failed", generation: 4 }]);
+    runtime.storedChapterFailures.set(2, { failureClass: "content", nextRetryAt: null });
+    runtime.seed(value);
+    runtime.jobs.set(value.id, jobsFor(value).filter(job => job.id !== 9));
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    await coordinator.restore();
+
+    try {
+      await coordinator.skipFailedChapter(value.id, "a");
+      await until(() => expect(runtime.tasks.size).toBe(1));
+      const [, nextTask] = runtime.task("a");
+      expect(nextTask.job.id).toBe(7);
+      nextTask.result.resolve(undefined);
+      nextTask.cleanup.resolve(undefined);
+      await until(() => expect(current(coordinator, "a").phase).toBe("completed"));
+      expect(runtime.storedChapterFailures.has(2)).toBe(false);
+    } finally {
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("batches skipFailedChapters across many plans with sequential writes, single publish, yields, and precondition handling", async () => {
+    const runtime = new Runtime();
+    runtime.online = false;
+    const clearBatchSpy = vi.fn(async (chapterIds: readonly number[]) => {
+      for (const id of chapterIds) runtime.storedChapterFailures.delete(id);
+    });
+    runtime.clearChapterFailures = clearBatchSpy;
+    const forgetRecoverySpy = vi.fn();
+    const resumeRecoverySpy = vi.fn();
+    runtime.forgetRecovery = forgetRecoverySpy;
+    runtime.resumeRecovery = resumeRecoverySpy;
+
+    const planCount = 40;
+    const targets: { planId: string; rangeId: string }[] = [];
+    let nextChapterId = 1;
+    for (let planIndex = 0; planIndex < planCount; planIndex++) {
+      const planId = `skip-plan-${planIndex}`;
+      const failedCh = nextChapterId++;
+      const nextCh = nextChapterId++;
+      const dlFailedCh = nextChapterId++;
+      const ranges: VpnDownloadRangeState[] = [
+        { ...range(`${planId}-ch`, "a", [failedCh, nextCh]), phase: "paused", pauseReason: "chapter-failed", generation: 1 },
+        { ...range(`${planId}-dl`, "a", [dlFailedCh]), phase: "paused", pauseReason: "download-failed", generation: 1 },
+      ];
+      runtime.storedChapterFailures.set(failedCh, { failureClass: "content", nextRetryAt: null });
+      runtime.storedChapterFailures.set(dlFailedCh, { failureClass: "transient", nextRetryAt: null });
+      runtime.seed({ ...plan(ranges, planId), novelId: planIndex + 1, createdAt: planIndex + 1 });
+      targets.push({ planId, rangeId: `${planId}-ch` }, { planId, rangeId: `${planId}-dl` });
+    }
+
+    const pausedWorkPlan = {
+      ...plan([
+        { ...range("pw-paused", "a", [nextChapterId++]), userPaused: true, pauseReason: "work-paused" },
+        { ...range("pw-failed", "a", [nextChapterId++]), userPaused: false, pauseReason: "chapter-failed" },
+      ], "plan-paused"),
+      novelId: 999,
+      createdAt: 999,
+    };
+    runtime.seed(pausedWorkPlan);
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    await coordinator.restore();
+
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    let publishCount = 0;
+    const unsubscribe = coordinator.subscribe(() => { publishCount++; });
+    try {
+      await expect(coordinator.skipFailedChapters([
+        ...targets,
+        targets[0]!,
+        { planId: "plan-paused", rangeId: "pw-failed" },
+      ])).rejects.toThrow("Resume the paused work before resuming its ranges.");
+
+      expect(publishCount).toBe(1);
+      expect(setTimeoutSpy).toHaveBeenCalled();
+      expect(forgetRecoverySpy).toHaveBeenCalledTimes(1);
+      expect(forgetRecoverySpy.mock.calls[0]![0]).toHaveLength(planCount);
+      expect(resumeRecoverySpy).toHaveBeenCalledTimes(1);
+      expect(resumeRecoverySpy.mock.calls[0]![0]).toHaveLength(planCount);
+      expect(clearBatchSpy).toHaveBeenCalledTimes(1);
+      expect(clearBatchSpy.mock.calls[0]![0]).toHaveLength(planCount);
+
+      // Every chapter-failed range advanced checkpoint to 1 and resumed (waiting offline); download-failed ranges stayed at checkpoint 0.
+      for (let planIndex = 0; planIndex < planCount; planIndex++) {
+        expect(current(coordinator, `skip-plan-${planIndex}-ch`)).toMatchObject({ checkpoint: 1, phase: "paused", pauseReason: "offline" });
+        expect(current(coordinator, `skip-plan-${planIndex}-dl`)).toMatchObject({ checkpoint: 0, phase: "paused", pauseReason: "download-failed" });
+      }
+      expect(current(coordinator, "pw-failed")).toMatchObject({ checkpoint: 0, pauseReason: "chapter-failed" });
+    } finally {
+      unsubscribe();
+      setTimeoutSpy.mockRestore();
       await coordinator.stopAutomatic();
     }
   });
