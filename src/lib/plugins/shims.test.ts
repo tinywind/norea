@@ -422,6 +422,25 @@ describe("createShimResolver", () => {
     }
   });
 
+  it("@libs/fetch fetchFile rejects non-2xx HTTP responses instead of returning an empty string", async () => {
+    invokeMock.mockResolvedValueOnce({
+      body: "",
+      bodyBase64: true,
+      headers: [],
+      status: 404,
+      statusText: "Not Found",
+      url: "https://files.test/missing.pdf?token=secret",
+    });
+    const lib = resolve("@libs/fetch") as {
+      fetchFile: (url: string) => Promise<string>;
+    };
+
+    await expect(
+      lib.fetchFile("https://files.test/missing.pdf?token=secret"),
+    ).rejects.toThrow("HTTP 404 Not Found on https://files.test");
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
   it("@libs/webView uses the configured source request timeout by default", async () => {
     invokeMock.mockResolvedValueOnce("html");
     useBrowseStore.setState({ sourceRequestTimeoutSeconds: 45 });
@@ -614,7 +633,7 @@ describe("createShimResolver", () => {
         interactions: [{ type: "click", selector: ".more", timeoutMs: 200 }],
       }),
     ).rejects.toThrow(
-      'Interaction step 1 (click ".more") timed out after 200ms.',
+      'interaction-failed: Interaction step 1 (click ".more") timed out after 200ms.',
     );
   });
 
@@ -652,7 +671,7 @@ describe("createShimResolver", () => {
         timeoutMs: 3_000,
       }),
     ).rejects.toThrow(
-      'contentSelector ".chapters" did not match before the timeout.',
+      'content-not-found: contentSelector ".chapters" did not match before the timeout.',
     );
   });
 

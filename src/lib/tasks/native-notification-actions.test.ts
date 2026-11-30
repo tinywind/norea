@@ -14,6 +14,12 @@ describe("VPN notification action validation", () => {
       .toEqual([rangeAction]);
   });
 
+  it("rejects malformed or non-array top-level action payloads", () => {
+    expect(() => parseTaskNotificationActions("{not json")).toThrow(SyntaxError);
+    expect(() => parseTaskNotificationActions("{}")).toThrow(TypeError);
+    expect(() => parseTaskNotificationActions("null")).toThrow(TypeError);
+  });
+
   it.each(["planId", "sourceId", "rangeId", "profileId"])("rejects missing, oversized or control-bearing %s", key => {
     for (const value of [undefined, "", " ", "a".repeat(513), "bad\u0000id", 42]) {
       expect(parseTaskNotificationAction({ ...rangeAction, [key]: value })).toBeNull();

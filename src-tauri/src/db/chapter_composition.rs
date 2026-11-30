@@ -118,7 +118,7 @@ fn expect_object(value: &JsonValue) -> Result<&serde_json::Map<String, JsonValue
         .ok_or_else(|| "Chapter composition: expected an object".to_string())
 }
 
-fn validate_text_utf16_len_le(text: &str, max_units: usize) -> bool {
+fn is_text_utf16_len_le(text: &str, max_units: usize) -> bool {
     text.encode_utf16().count() <= max_units
 }
 
@@ -126,7 +126,7 @@ fn parse_text(value: Option<&JsonValue>, nullable: bool) -> Result<Option<String
     match value {
         Some(JsonValue::Null) if nullable => Ok(None),
         Some(JsonValue::String(text))
-            if !text.trim().is_empty() && validate_text_utf16_len_le(text, 4096) =>
+            if !text.trim().is_empty() && is_text_utf16_len_le(text, 4096) =>
         {
             Ok(Some(text.clone()))
         }

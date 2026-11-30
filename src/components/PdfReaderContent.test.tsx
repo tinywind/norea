@@ -133,7 +133,12 @@ describe("PDF progress readiness", () => {
     vi.clearAllMocks();
   });
 
-  function mountReader({ initialProgress = 0, pageReader = false, onToggleChrome = vi.fn() } = {}) {
+  function mountReader({
+    dataUrl = "data:application/pdf,%25PDF-1.4",
+    initialProgress = 0,
+    pageReader = false,
+    onToggleChrome = vi.fn(),
+  } = {}) {
     let resolveDocument!: (document: { numPages: number }) => void;
     let rejectDocument!: (error: Error) => void;
     const documentPromise = new Promise<{ numPages: number }>((resolve, reject) => {
@@ -166,7 +171,7 @@ describe("PDF progress readiness", () => {
     const ref = { current: null as ReaderContentHandle | null };
     const onProgressChange = vi.fn();
     const props: ComponentProps<typeof PdfReaderContent> = {
-      dataUrl: "data:application/pdf,%25PDF-1.4",
+      dataUrl,
       generalSettings: { ...READER_GENERAL_DEFAULTS, pageReader },
       initialProgress,
       onProgressChange,
@@ -214,6 +219,9 @@ describe("PDF progress readiness", () => {
       settle,
       page: (number = 1) => findNode(tree, (node) => node.pageNumber === number)!.props,
       retry: () => findNode(tree, (node) => node.action?.label === "common.retry")?.props.action,
+      stateView: () =>
+        findNode(tree, (node) => (node as { title?: string }).title === "reader.loadFailed")
+          ?.props as { message?: string; title?: string } | undefined,
       seekbar: () => findNode(tree, (node) => typeof node.onSeek === "function")!.props,
       button: (label: string) => findNode(tree, (node) => node.label === label || (node as { "aria-label"?: string })["aria-label"] === label)?.props as { disabled?: boolean; onClick: () => void } | undefined,
       viewportNode: () => findNode(tree, (node) => node.className?.startsWith("norea-pdf-reader-viewport") === true)!.props as Record<string, unknown>,
@@ -422,6 +430,22 @@ describe("PDF progress readiness", () => {
     reader.render();
     expect(reader.ref.current!.completeIfAtEnd({ force: true })).toBe(false);
     expect(reader.onProgressChange).not.toHaveBeenCalled();
+  });
+
+  it("localizes missing PDF content and invalid PDF data URLs", async () => {
+    const missing = mountReader({ dataUrl: "" });
+    await missing.settle();
+    expect(missing.stateView()?.message).toBe("reader.pdfContentUnavailable");
+    dispose?.();
+
+    hooks.cursor = 0;
+    hooks.dirty = false;
+    hooks.values = [];
+    hooks.pendingEffects = [];
+
+    const invalid = mountReader({ dataUrl: "data:application/pdf-without-comma" });
+    await invalid.settle();
+    expect(invalid.stateView()?.message).toBe("reader.pdfInvalidData");
   });
 });
 

@@ -293,7 +293,7 @@ pub async fn cache_server_chapters_in_tx(
     conn: &mut SqliteConnection,
     novel_id: i64,
     chapters: &[ServerChapterSummaryInputDto],
-) -> Result<bool, String> {
+) -> Result<u64, String> {
     let novel_row = sqlx::query("SELECT plugin_id, path FROM novel WHERE id = ?1")
         .bind(novel_id)
         .fetch_optional(&mut *conn)
@@ -343,7 +343,7 @@ pub async fn cache_server_chapters_in_tx(
 
     let mut incoming: Vec<IncomingRow> = Vec::new();
     let is_local_plugin = novel_plugin_id.as_deref() == Some(LOCAL_PLUGIN_ID);
-    let mut changed = false;
+    let mut rows_affected: u64 = 0;
 
     for chapter in chapters {
         if let Some(ref inc) = included {
@@ -390,7 +390,7 @@ pub async fn cache_server_chapters_in_tx(
                         .await
                         .map_err(|err| format!("db content sync: upgrade placeholder chapter path: {err}"))?;
                         if res.rows_affected() > 0 {
-                            changed = true;
+                            rows_affected = rows_affected.saturating_add(res.rows_affected());
                             if let (Some(ref plugin_id), Some(ref n_path)) =
                                 (&novel_plugin_id, &novel_path)
                             {
@@ -510,10 +510,10 @@ pub async fn cache_server_chapters_in_tx(
             .execute(&mut *conn)
             .await
             .map_err(|err| format!("db content sync: insert cached server chapters: {err}"))?;
-        changed |= res.rows_affected() > 0;
+        rows_affected = rows_affected.saturating_add(res.rows_affected());
     }
 
-    if changed && composition.is_none() && !is_local_plugin {
+    if rows_affected > 0 && composition.is_none() && !is_local_plugin {
         let ordered_rows = sqlx::query(
             "SELECT id, chapter_number, position FROM chapter WHERE novel_id = ?1 ORDER BY position ASC, id ASC",
         )
@@ -548,7 +548,7 @@ pub async fn cache_server_chapters_in_tx(
         }
     }
 
-    Ok(changed)
+    Ok(rows_affected)
 }
 
 pub async fn select_content_sync_chapters_in_conn(
@@ -1886,7 +1886,7 @@ pub async fn db_content_sync_cache_server_chapters(
     db: State<'_, AppDatabase>,
     novel_id: i64,
     chapters: Vec<ServerChapterSummaryInputDto>,
-) -> Result<DbMutationEnvelope<bool>, String> {
+) -> Result<DbMutationEnvelope<u64>, String> {
     with_write_tx(
         db.writer(),
         TxOptions {
@@ -1896,12 +1896,12 @@ pub async fn db_content_sync_cache_server_chapters(
         },
         move |conn, ctx| {
             Box::pin(async move {
-                let inserted = cache_server_chapters_in_tx(conn, novel_id, &chapters).await?;
-                if inserted {
+                let rows_affected = cache_server_chapters_in_tx(conn, novel_id, &chapters).await?;
+                if rows_affected > 0 {
                     super::user_state::defer_user_state_for_novel_in_tx(conn, ctx, novel_id)
                         .await?;
                 }
-                Ok(inserted)
+                Ok(rows_affected)
             })
         },
     )
@@ -2253,7 +2253,7 @@ const SOURCE_DOWNLOAD_JOURNAL_PREFIX: &str = "source-download:";
 async fn record_source_download_in_tx(
     conn: &mut SqliteConnection,
     chapter_id: i64,
-) -> Result<bool, String> {
+) -> Result<u64, String> {
     let result = sqlx::query(
         "INSERT INTO content_sync_journal(state_key) \
          SELECT ?1 || json_array(n.plugin_id, n.path, c.path) \
@@ -2265,7 +2265,7 @@ async fn record_source_download_in_tx(
     .execute(&mut *conn)
     .await
     .map_err(|err| format!("db content sync: record source download: {err}"))?;
-    Ok(result.rows_affected() > 0)
+    Ok(result.rows_affected())
 }
 
 /// Records that the chapter's stored content came from its source rather than the content server.
@@ -2273,7 +2273,7 @@ async fn record_source_download_in_tx(
 pub async fn db_content_sync_record_source_download(
     db: State<'_, AppDatabase>,
     chapter_id: i64,
-) -> Result<DbMutationEnvelope<bool>, String> {
+) -> Result<DbMutationEnvelope<u64>, String> {
     with_write_tx(db.writer(), TxOptions::default(), move |conn, _ctx| {
         Box::pin(async move { record_source_download_in_tx(conn, chapter_id).await })
     })
@@ -2770,7 +2770,7 @@ mod tests {
         .await
         .unwrap();
 
-        let changed = cache_server_chapters_in_tx(
+        let rows_affected = cache_server_chapters_in_tx(
             &mut conn,
             1,
             &[ServerChapterSummaryInputDto {
@@ -2784,7 +2784,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(changed);
+        assert_eq!(rows_affected, 1);
 
         let mismatch = cache_server_chapters_in_tx(
             &mut conn,
@@ -2871,8 +2871,8 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(record_source_download_in_tx(&mut conn, 7).await.unwrap());
-        assert!(!record_source_download_in_tx(&mut conn, 8).await.unwrap());
+        assert_eq!(record_source_download_in_tx(&mut conn, 7).await.unwrap(), 1);
+        assert_eq!(record_source_download_in_tx(&mut conn, 8).await.unwrap(), 0);
         let key: String = sqlx::query_scalar(
             "SELECT state_key FROM content_sync_journal ORDER BY sequence DESC LIMIT 1",
         )
@@ -3115,7 +3115,7 @@ mod tests {
             page: "1".to_string(),
         };
 
-        let changed = cache_server_chapters_in_tx(
+        let rows_affected = cache_server_chapters_in_tx(
             &mut conn,
             1,
             &[
@@ -3126,7 +3126,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(changed);
+        assert_eq!(rows_affected, 3);
 
         let rows = sqlx::query(
             "SELECT path, chapter_number, position, is_downloaded FROM chapter WHERE novel_id = 1 ORDER BY position, id",

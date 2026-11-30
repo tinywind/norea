@@ -325,31 +325,42 @@ async function exchangeWorkOverrides(server: string, token: string, upload: bool
   }
 }
 
-/** Reads one work's override from the server into the local work. Resolves true when local values changed. */
-export async function pullWorkOverride(server: string, token: string, novelId: number, workId: string, signal?: AbortSignal): Promise<boolean> {
+export interface PullWorkOverrideResult {
+  changed: boolean;
+}
+
+/** Reads one work's override from the server into the local work. */
+export async function pullWorkOverride(
+  server: string,
+  token: string,
+  novelId: number,
+  workId: string,
+  signal?: AbortSignal,
+): Promise<PullWorkOverrideResult> {
   const capabilities = await readWorkOverrideCapabilities(server, signal);
-  if (!capabilities.workOverride) return false;
+  if (!capabilities.workOverride) return { changed: false };
   let stored: ServerWorkOverride;
   try {
     stored = await contentServerRequest<ServerWorkOverride>(server, `/works/${workId}/override`, token, "GET", undefined, signal);
   } catch (error) {
-    if (isMissingOnServer(error)) return false;
+    if (isMissingOnServer(error)) return { changed: false };
     throw error;
   }
   const remote = parseWorkOverride(stored.override);
   if (await contentWorkId(remote.identity) !== workId) throw new Error("Server work override identity does not match its work.");
-  return (await mergeRemoteWorkOverride(server, token, workId, novelId, remote, capabilities.workOverrideCover, signal)).changed;
+  const merged = await mergeRemoteWorkOverride(server, token, workId, novelId, remote, capabilities.workOverrideCover, signal);
+  return { changed: merged.changed };
 }
 
 /** Opening a work reads its override from its content server, within the server lookup deadline. */
-export async function pullWorkOverrideOnOpen(novelId: number, signal?: AbortSignal): Promise<boolean> {
+export async function pullWorkOverrideOnOpen(novelId: number, signal?: AbortSignal): Promise<PullWorkOverrideResult> {
   signal?.throwIfAborted();
   const settings = useContentSyncStore.getState();
   const source = await readServerNovelSource(novelId);
   const server = source?.serverUrl ?? settings.serverUrl;
-  if (!server) return false;
+  if (!server) return { changed: false };
   const novel = await getNovelById(novelId);
-  if (!novel || novel.isLocal || novel.pluginId === LOCAL_PLUGIN_ID || !novel.sourceNovelId) return false;
+  if (!novel || novel.isLocal || novel.pluginId === LOCAL_PLUGIN_ID || !novel.sourceNovelId) return { changed: false };
   const workId = source?.workId ?? await contentWorkId({ pluginId: novel.pluginId, novelPath: novel.path });
   return withContentServerLookup(async deadline => {
     const token = await registerContentDevice(server, settings.deviceName, deadline);

@@ -2,8 +2,8 @@
 
 use super::chapter_media_blocking;
 use super::media::{
-    chapter_media_body_from_src_with_context, chapter_media_path_from_src_with_context,
-    open_archive_reader, parse_media_src, ArchiveReaderOpenError, MAX_CHAPTER_MEDIA_ARCHIVE_BYTES,
+    chapter_media_body_from_src_with_context, open_archive_reader, parse_media_src,
+    ArchiveReaderOpenError, MAX_CHAPTER_MEDIA_ARCHIVE_BYTES,
 };
 use super::paths::{
     media_root, safe_media_relative_path, safe_relative_storage_path, CONTENTS_ROOT_DIR,
@@ -692,37 +692,6 @@ fn media_mime_type(path: &Path, body: &[u8]) -> &'static str {
         Some("webm") => "video/webm",
         _ => "application/octet-stream",
     }
-}
-
-#[tauri::command]
-pub fn chapter_media_path(
-    app: AppHandle,
-    media_src: String,
-    chapter_id: Option<i64>,
-    novel_id: Option<i64>,
-    source_id: Option<String>,
-    novel_name: Option<String>,
-    source_novel_id: Option<String>,
-    chapter_number: Option<String>,
-    chapter_name: Option<String>,
-    chapter_position: Option<i64>,
-) -> Result<String, String> {
-    let path = chapter_media_path_from_src_with_context(
-        &app,
-        &media_src,
-        chapter_id,
-        novel_id,
-        source_id.as_deref(),
-        source_novel_id.as_deref(),
-        novel_name.as_deref(),
-        chapter_number.as_deref(),
-        chapter_name.as_deref(),
-        chapter_position,
-    )?;
-    if !path.is_file() {
-        return Err("chapter media: file not found".to_string());
-    }
-    Ok(path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]

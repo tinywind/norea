@@ -18,10 +18,13 @@ export {
   resolveLocalChapterMediaPatches,
 } from "./chapter-media/reader";
 export {
+  ChapterMediaNotFoundError,
   clearAllChapterMedia,
   clearChapterMedia,
   getStoredChapterMediaBytes,
+  isChapterMediaNotFoundError,
   pruneChapterMedia,
+  requireLocalChapterMediaSrc,
   resolveLocalChapterMediaSrc,
 } from "./chapter-media/storage";
 export {

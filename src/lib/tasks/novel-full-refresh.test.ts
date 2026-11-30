@@ -48,7 +48,7 @@ beforeEach(() => {
   mocks.loadPlugins.mockResolvedValue(undefined);
   mocks.serverSource.mockResolvedValue(null);
   mocks.refreshServerSource.mockResolvedValue(true);
-  mocks.syncServer.mockResolvedValue(true);
+  mocks.syncServer.mockResolvedValue({ changed: true, metadataInstalled: false, chaptersAffected: 1 });
   mocks.plugin.mockReturnValue({ id: "source", name: "Source" });
   mocks.syncNovel.mockResolvedValue({ duplicateChapters: [] });
   mocks.getNovel.mockImplementation(async (id: number) => ({
@@ -70,7 +70,7 @@ beforeEach(() => {
       setProgress: vi.fn(),
     }),
   }));
-  mocks.enqueueSource.mockImplementation((spec: SourceTaskSpec<boolean>) => ({
+  mocks.enqueueSource.mockImplementation((spec: SourceTaskSpec<unknown>) => ({
     id: `srv-${Math.random().toString(36).slice(2)}`,
     promise: spec.run({
       signal: new AbortController().signal,

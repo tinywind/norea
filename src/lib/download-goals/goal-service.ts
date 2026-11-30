@@ -238,7 +238,7 @@ function submitGoalWork(
 export async function resumeStoppedDownloadGoals(novelIds: readonly number[]): Promise<number> {
   const resumed: number[] = [];
   for (const novelId of new Set(novelIds.filter(Number.isSafeInteger))) {
-    if (await resumeStoppedNovelDownloadGoal(novelId)) resumed.push(novelId);
+    if ((await resumeStoppedNovelDownloadGoal(novelId)) > 0) resumed.push(novelId);
   }
   if (resumed.length > 0) reconcileDownloadGoals(resumed);
   return resumed.length;

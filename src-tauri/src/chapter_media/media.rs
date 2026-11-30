@@ -47,13 +47,6 @@ pub(super) fn media_path_in_chapter_dir(chapter_dir: &Path, file_name: &str) -> 
     None
 }
 
-fn media_path_from_chapter_dir(
-    chapter_dir: &Path,
-    file_name: &str,
-) -> Result<Option<PathBuf>, String> {
-    Ok(media_path_in_chapter_dir(chapter_dir, file_name))
-}
-
 fn media_body_from_archive(
     archive_path: &Path,
     file_name: &str,
@@ -117,43 +110,6 @@ fn media_body_from_chapter_dir(
         chapter_dir.display()
     );
     Ok(None)
-}
-
-pub(super) fn chapter_media_path_from_src_with_context(
-    app: &AppHandle,
-    media_src: &str,
-    context_chapter_id: Option<i64>,
-    novel_id: Option<i64>,
-    source_id: Option<&str>,
-    source_novel_id: Option<&str>,
-    novel_name: Option<&str>,
-    chapter_number: Option<&str>,
-    chapter_name: Option<&str>,
-    chapter_position: Option<i64>,
-) -> Result<PathBuf, String> {
-    let parsed = parse_media_src(media_src)?;
-    let chapter_id = media_src_chapter_id(context_chapter_id)?;
-    let file_name = parsed.file_name;
-    let roots = media_roots_for_lookup(app)?;
-    for root in &roots {
-        if let Some(chapter_dir) = content_chapter_dir_from_context(
-            root,
-            novel_id,
-            source_id,
-            source_novel_id,
-            novel_name,
-            chapter_id,
-            chapter_number,
-            chapter_name,
-            chapter_position,
-        )? {
-            if let Some(path) = media_path_from_chapter_dir(&chapter_dir, &file_name)? {
-                return Ok(path);
-            }
-        }
-    }
-
-    Err("chapter media: file not found".to_string())
 }
 
 pub(crate) fn chapter_media_body_from_src_with_context(

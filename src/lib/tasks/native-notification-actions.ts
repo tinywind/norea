@@ -55,12 +55,17 @@ export function parseTaskNotificationAction(value: unknown): TaskNotificationAct
   return null;
 }
 
+/**
+ * Parses a JSON array of native notification actions, filtering out unknown or
+ * malformed action entries while rejecting invalid or non-array top-level JSON.
+ */
 export function parseTaskNotificationActions(value: string): TaskNotificationAction[] {
-  let actions: unknown;
-  try { actions = JSON.parse(value); } catch { return []; }
-  if (!Array.isArray(actions)) return [];
-  return actions.flatMap(value => {
-    const action = parseTaskNotificationAction(value);
+  const actions: unknown = JSON.parse(value);
+  if (!Array.isArray(actions)) {
+    throw new TypeError("Task notification actions payload must be a JSON array.");
+  }
+  return actions.flatMap((entry) => {
+    const action = parseTaskNotificationAction(entry);
     return action ? [action] : [];
   });
 }

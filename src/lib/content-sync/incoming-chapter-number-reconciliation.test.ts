@@ -254,7 +254,7 @@ describe("production incoming metadata paths", () => {
   it.each(["changes", "open", "browse"] as const)("renumbers through %s before catalog union and keeps every local identity and payload", async route => {
     const before = personalState();
     if (route === "changes") await pull();
-    else if (route === "open") expect(await syncServerNovelOnOpen(7)).toBe(true);
+    else if (route === "open") expect(await syncServerNovelOnOpen(7)).toMatchObject({ changed: true, metadataInstalled: true });
     else expect(await refreshServerNovel({ serverUrl: server, workId: remote.id })).toBe(7);
     expectCanonical(before);
     expect(proofReads).toBe(2);
@@ -395,7 +395,11 @@ describe("production incoming metadata paths", () => {
 
   it("skips chapter caching when on-open loses installation permission after proof lookup", async () => {
     const permit = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValue(false);
-    expect(await syncServerNovelOnOpen(7, undefined, permit)).toBe(false);
+    expect(await syncServerNovelOnOpen(7, undefined, permit)).toEqual({
+      changed: false,
+      metadataInstalled: false,
+      chaptersAffected: 0,
+    });
     expect(prepareChapterStorageTransfer).not.toHaveBeenCalled();
     expect(metadata().chapters).toEqual(originalCatalog);
     expect(sqlite.prepare("SELECT COUNT(*) AS count FROM chapter").get()).toEqual({ count: 3 });

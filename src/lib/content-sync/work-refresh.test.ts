@@ -43,7 +43,7 @@ const local: NovelMetadataV1 = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.chapters.mockResolvedValue([chapter]);
-  mocks.cache.mockResolvedValue(true);
+  mocks.cache.mockResolvedValue(1);
   mocks.settings.serverUrl = "http://server";
   mocks.novel.mockResolvedValue({ id: 42, ...local.novel, pluginId: "source", sourceNovelId: "book", path: "/book" });
   mocks.source.mockResolvedValue(null);
@@ -75,7 +75,7 @@ it.each(["response", "install"])("keeps local metadata and chapter availability 
     mocks.commit(metadata);
     return { metadata };
   });
-  expect(await syncServerNovelOnOpen(42)).toBe(false);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: false, metadataInstalled: false, chaptersAffected: 0 });
   expect(mocks.commit).not.toHaveBeenCalled();
   expect(mocks.cache).not.toHaveBeenCalled();
 });
@@ -84,7 +84,7 @@ it("refreshes only the opened work and retains locally known chapters", async ()
   const metadata = { ...local, novel: { ...local.novel, summary: "Updated" } };
   const id = await contentWorkId(local.identity);
   vi.mocked(contentServerRequest).mockResolvedValue({ id, metadata, hasCover: false });
-  expect(await syncServerNovelOnOpen(42)).toBe(true);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: true, metadataInstalled: true, chaptersAffected: 1 });
   expect(mocks.cache).toHaveBeenCalledWith(42, [chapter], undefined);
   expect(contentServerRequest).toHaveBeenCalledOnce();
   expect(vi.mocked(contentServerRequest).mock.calls[0]![1]).toBe(`/works/${id}`);
@@ -94,7 +94,7 @@ it("refreshes only the opened work and retains locally known chapters", async ()
 
 it("skips metadata and cover transfers on 304 while refreshing chapter availability", async () => {
   vi.mocked(contentServerRequest).mockResolvedValue(undefined);
-  expect(await syncServerNovelOnOpen(42)).toBe(true);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: true, metadataInstalled: false, chaptersAffected: 1 });
   expect(vi.mocked(contentServerRequest).mock.calls[0]?.[7]).toEqual({
     headers: { "If-None-Match": expect.stringMatching(/^"[a-f0-9]{64}"$/) }, acceptNotModified: true,
   });
@@ -116,7 +116,7 @@ it("retains known metadata when an opened work receives empty server fields", as
   };
   mocks.read.mockResolvedValue({ directory: "contents/source/Book-book", metadata: stored });
   vi.mocked(contentServerRequest).mockResolvedValue({ id: await contentWorkId(local.identity), metadata: incoming, hasCover: false });
-  expect(await syncServerNovelOnOpen(42)).toBe(true);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: true, metadataInstalled: true, chaptersAffected: 1 });
   expect(mocks.commit).toHaveBeenCalledWith({
     ...stored, novel: { ...stored.novel, name: "Updated title" },
     chapters: { "1": "Opening", "2": "New chapter" },
@@ -131,8 +131,8 @@ it("skips installation when a sparse server document contributes no metadata cha
     metadata: { ...local, novel: { ...local.novel, author: null, summary: " \t " } },
     hasCover: false,
   });
-  mocks.cache.mockResolvedValue(false);
-  expect(await syncServerNovelOnOpen(42)).toBe(false);
+  mocks.cache.mockResolvedValue(0);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: false, metadataInstalled: false, chaptersAffected: 0 });
   expect(mocks.install).not.toHaveBeenCalled();
 });
 
@@ -140,8 +140,8 @@ it("does not reinstall unchanged metadata when the server catalog omits locally 
   const chapters = { "1": "Opening", "2": "Second" };
   mocks.read.mockResolvedValue({ directory: "contents/source/Book-book", metadata: { ...local, chapters } });
   vi.mocked(contentServerRequest).mockResolvedValue({ id: await contentWorkId(local.identity), metadata: { ...local, chapters: { "1": "Opening" } }, hasCover: false });
-  mocks.cache.mockResolvedValue(false);
-  expect(await syncServerNovelOnOpen(42)).toBe(false);
+  mocks.cache.mockResolvedValue(0);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: false, metadataInstalled: false, chaptersAffected: 0 });
   expect(mocks.commit).not.toHaveBeenCalled();
 });
 
@@ -150,7 +150,7 @@ it("installs a server work's metadata again when its files were removed from thi
   mocks.source.mockResolvedValue(source);
   mocks.read.mockResolvedValue(null);
   mocks.refresh.mockResolvedValue(42);
-  expect(await syncServerNovelOnOpen(42)).toBe(true);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: true, metadataInstalled: true, chaptersAffected: 0 });
   expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith(source);
   expect(contentServerRequest).not.toHaveBeenCalled();
 
@@ -161,7 +161,7 @@ it("installs a server work's metadata again when its files were removed from thi
 
 it("does not try a folder-name work identity after an exact identity misses", async () => {
   vi.mocked(contentServerRequest).mockRejectedValueOnce(new ContentServerError(404));
-  expect(await syncServerNovelOnOpen(42)).toBe(false);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: false, metadataInstalled: false, chaptersAffected: 0 });
   expect(contentServerRequest).toHaveBeenCalledOnce();
   expect(mocks.install).not.toHaveBeenCalled();
 });
@@ -171,7 +171,7 @@ it("does not replace edits made while the server request was in flight", async (
     mocks.read.mockResolvedValue({ directory: "contents/source/Book-book", metadata: { ...local, novel: { ...local.novel, name: "Edited locally" } } });
     return { id: await contentWorkId(local.identity), metadata: { ...local, novel: { ...local.novel, summary: "Server summary" } }, hasCover: false };
   });
-  await expect(syncServerNovelOnOpen(42)).resolves.toBe(true);
+  await expect(syncServerNovelOnOpen(42)).resolves.toEqual({ changed: true, metadataInstalled: false, chaptersAffected: 1 });
   expect(mocks.commit).not.toHaveBeenCalled();
   expect(mocks.cache).toHaveBeenCalledWith(42, [chapter], undefined);
 });
@@ -180,7 +180,7 @@ it("preserves metadata awaiting upload before an ordinary source work is opened"
   mocks.read.mockResolvedValue({ directory: "contents/source/Book-book", metadata: { ...local, novel: { ...local.novel, summary: "Refreshed source summary" } } });
   mocks.canPull.mockResolvedValue(false);
   vi.mocked(contentServerRequest).mockResolvedValue({ id: await contentWorkId(local.identity), metadata: local, hasCover: false });
-  expect(await syncServerNovelOnOpen(42)).toBe(true);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: true, metadataInstalled: false, chaptersAffected: 1 });
   expect(mocks.install).not.toHaveBeenCalled();
   expect(mocks.commit).not.toHaveBeenCalled();
   expect(mocks.cache).toHaveBeenCalledWith(42, [chapter], undefined);
@@ -190,7 +190,7 @@ it("preserves an unchanged source refresh completed while server metadata was lo
   const originalFile = await mocks.syncFile();
   mocks.syncFile.mockResolvedValueOnce(originalFile).mockResolvedValue({ ...originalFile, revision: 2 });
   vi.mocked(contentServerRequest).mockResolvedValue({ id: await contentWorkId(local.identity), metadata: { ...local, novel: { ...local.novel, summary: "Server summary" } }, hasCover: false });
-  expect(await syncServerNovelOnOpen(42)).toBe(true);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: true, metadataInstalled: false, chaptersAffected: 1 });
   expect(mocks.install).toHaveBeenCalledOnce();
   expect(mocks.commit).not.toHaveBeenCalled();
   expect(mocks.cache).toHaveBeenCalledWith(42, [chapter], undefined);
@@ -198,27 +198,27 @@ it("preserves an unchanged source refresh completed while server metadata was lo
 
 it("keeps unchanged work metadata out of the installation path while refreshing chapter availability", async () => {
   vi.mocked(contentServerRequest).mockResolvedValue({ id: await contentWorkId(local.identity), metadata: structuredClone(local), hasCover: false });
-  expect(await syncServerNovelOnOpen(42)).toBe(true);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: true, metadataInstalled: false, chaptersAffected: 1 });
   expect(mocks.install).not.toHaveBeenCalled();
   expect(mocks.cache).toHaveBeenCalledWith(42, [chapter], undefined);
 });
 
 it("does not report a local change when metadata and cached chapters are unchanged", async () => {
-  mocks.cache.mockResolvedValue(false);
+  mocks.cache.mockResolvedValue(0);
   vi.mocked(contentServerRequest).mockResolvedValue({ id: await contentWorkId(local.identity), metadata: structuredClone(local), hasCover: false });
-  expect(await syncServerNovelOnOpen(42)).toBe(false);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: false, metadataInstalled: false, chaptersAffected: 0 });
   expect(mocks.install).not.toHaveBeenCalled();
 });
 
 it("skips conflicting server metadata without failing the installation transaction", async () => {
   let guardResult: unknown = "not called";
-  mocks.cache.mockResolvedValue(false);
+  mocks.cache.mockResolvedValue(0);
   mocks.install.mockImplementation(async (_metadata, _cover, guard) => {
     guardResult = await guard({ directory: "contents/source/Book-book", metadata: { ...local, novel: { ...local.novel, name: "Edited locally" } } });
     return null;
   });
   vi.mocked(contentServerRequest).mockResolvedValue({ id: await contentWorkId(local.identity), metadata: { ...local, novel: { ...local.novel, summary: "Server summary" } }, hasCover: false });
-  expect(await syncServerNovelOnOpen(42)).toBe(false);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: false, metadataInstalled: false, chaptersAffected: 0 });
   expect(guardResult).toBe(false);
 });
 
@@ -228,7 +228,7 @@ it("does not reinstall an identical cover when the work is opened again", async 
   mocks.storedCover.mockResolvedValue(new Uint8Array([1, 2, 3]));
   mocks.cover.mockResolvedValue({ bytes: new Uint8Array([1, 2, 3]), contentType: "image/jpeg" });
   vi.mocked(contentServerRequest).mockResolvedValue({ id: await contentWorkId(local.identity), metadata, hasCover: true });
-  expect(await syncServerNovelOnOpen(42)).toBe(true);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: true, metadataInstalled: false, chaptersAffected: 1 });
   expect(mocks.install).not.toHaveBeenCalled();
 });
 
@@ -238,7 +238,7 @@ it("installs changed cover bytes even when their metadata is unchanged", async (
   mocks.storedCover.mockResolvedValue(new Uint8Array([1]));
   mocks.cover.mockResolvedValue({ bytes: new Uint8Array([2]), contentType: "image/jpeg" });
   vi.mocked(contentServerRequest).mockResolvedValue({ id: await contentWorkId(local.identity), metadata, hasCover: true });
-  expect(await syncServerNovelOnOpen(42)).toBe(true);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: true, metadataInstalled: true, chaptersAffected: 1 });
   expect(mocks.install).toHaveBeenCalledWith(metadata, new Uint8Array([2]), expect.any(Function));
   expect(mocks.commit).toHaveBeenCalledOnce();
 });
@@ -249,13 +249,13 @@ it("retains source cover bytes changed while a server refresh was pending", asyn
   mocks.storedCover.mockResolvedValueOnce(new Uint8Array([1])).mockResolvedValue(new Uint8Array([3]));
   mocks.cover.mockResolvedValue({ bytes: new Uint8Array([2]), contentType: "image/jpeg" });
   vi.mocked(contentServerRequest).mockResolvedValue({ id: await contentWorkId(local.identity), metadata, hasCover: true });
-  expect(await syncServerNovelOnOpen(42)).toBe(true);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: true, metadataInstalled: false, chaptersAffected: 1 });
   expect(mocks.commit).not.toHaveBeenCalled();
 });
 
 it("keeps server chapters without applying metadata after the source has refreshed", async () => {
   vi.mocked(contentServerRequest).mockResolvedValue({ id: await contentWorkId(local.identity), metadata: { ...local, novel: { ...local.novel, summary: "Server summary" } }, hasCover: false });
-  expect(await syncServerNovelOnOpen(42, undefined, () => false)).toBe(true);
+  expect(await syncServerNovelOnOpen(42, undefined, () => false)).toEqual({ changed: true, metadataInstalled: false, chaptersAffected: 1 });
   expect(mocks.install).not.toHaveBeenCalled();
   expect(mocks.cache).toHaveBeenCalledWith(42, [chapter], undefined);
 });
@@ -269,7 +269,7 @@ it("rechecks source precedence inside the metadata installation guard", async ()
     mocks.commit(metadata);
     return { metadata };
   });
-  expect(await syncServerNovelOnOpen(42, undefined, () => !sourceRefreshed)).toBe(true);
+  expect(await syncServerNovelOnOpen(42, undefined, () => !sourceRefreshed)).toEqual({ changed: true, metadataInstalled: false, chaptersAffected: 1 });
   expect(mocks.commit).not.toHaveBeenCalled();
   expect(mocks.cache).toHaveBeenCalledWith(42, [chapter], undefined);
 });
@@ -289,7 +289,7 @@ it("times out without installing a late server response", async () => {
 
 it("skips disconnected work refresh without making a server request", async () => {
   mocks.settings.serverUrl = "";
-  expect(await syncServerNovelOnOpen(42)).toBe(false);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: false, metadataInstalled: false, chaptersAffected: 0 });
   expect(contentServerRequest).not.toHaveBeenCalled();
 });
 
@@ -336,7 +336,7 @@ it("leaves server metadata intact when the original site rejects the request", a
 
 it("skips server refresh when the opened work is held for pending migration or renumber reconciliation", async () => {
   vi.mocked(isNovelMigrationSourceHeld).mockResolvedValueOnce(true);
-  expect(await syncServerNovelOnOpen(42)).toBe(false);
+  expect(await syncServerNovelOnOpen(42)).toEqual({ changed: false, metadataInstalled: false, chaptersAffected: 0 });
   expect(contentServerRequest).not.toHaveBeenCalled();
   expect(mocks.cache).not.toHaveBeenCalled();
 });

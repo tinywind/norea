@@ -32,14 +32,14 @@ export async function listNovelDownloadGoals(): Promise<
 
 /**
  * Stores the novel's goal, or removes it when `goal` is null so the default applies again.
- * Returns false when the novel row no longer exists.
+ * Returns the number of affected goal rows (`0` when the novel row does not exist or no goal row was cleared).
  */
 export async function setNovelDownloadGoal(
   novelId: number,
   goal: NovelDownloadGoal | null,
   now = Date.now(),
-): Promise<boolean> {
-  return invokeDbMutation<boolean>("db_novel_goal_set", {
+): Promise<number> {
+  return invokeDbMutation<number>("db_novel_goal_set", {
     novelId,
     goal,
     now,
@@ -121,11 +121,11 @@ export async function listDownloadGoalExcludedChapterIds(
   });
 }
 
-/** Clears only an explicit per-novel pause; legacy positive goals, queues, failures and chapter exclusions stay intact. */
+/** Clears only an explicit per-novel pause; legacy positive goals, queues, failures and chapter exclusions stay intact. Returns the affected row count. */
 export async function resumeStoppedNovelDownloadGoal(
   novelId: number,
-): Promise<boolean> {
-  return invokeDbMutation<boolean>("db_novel_goal_resume_stopped", { novelId });
+): Promise<number> {
+  return invokeDbMutation<number>("db_novel_goal_resume_stopped", { novelId });
 }
 
 /** Library source novels without their own goal, which follow the default keep-ahead. */

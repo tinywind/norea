@@ -903,64 +903,6 @@ fn chapter_media_prepare_workspace_sync(
 }
 
 #[tauri::command]
-pub async fn chapter_media_cleanup_workspace(
-    app: AppHandle,
-    chapter_id: i64,
-    novel_id: Option<i64>,
-    source_id: Option<String>,
-    novel_name: Option<String>,
-    source_novel_id: Option<String>,
-    chapter_number: Option<String>,
-    chapter_name: Option<String>,
-    chapter_position: Option<i64>,
-) -> Result<(), String> {
-    chapter_media_blocking("cleanup workspace", move || {
-        chapter_media_cleanup_workspace_sync(
-            app,
-            chapter_id,
-            novel_id,
-            source_id,
-            novel_name,
-            source_novel_id,
-            chapter_number,
-            chapter_name,
-            chapter_position,
-        )
-    })
-    .await
-}
-
-fn chapter_media_cleanup_workspace_sync(
-    app: AppHandle,
-    chapter_id: i64,
-    novel_id: Option<i64>,
-    source_id: Option<String>,
-    novel_name: Option<String>,
-    source_novel_id: Option<String>,
-    chapter_number: Option<String>,
-    chapter_name: Option<String>,
-    chapter_position: Option<i64>,
-) -> Result<(), String> {
-    let chapter_dir = required_content_chapter_dir(
-        &app,
-        chapter_id,
-        novel_id,
-        source_id.as_deref(),
-        source_novel_id.as_deref(),
-        novel_name.as_deref(),
-        chapter_number.as_deref(),
-        chapter_name.as_deref(),
-        chapter_position,
-    )?;
-    let media_dir = chapter_dir.join(MEDIA_DOWNLOAD_DIR);
-    if media_dir.exists() {
-        fs::remove_dir_all(&media_dir)
-            .map_err(|err| format!("chapter media: remove media dir: {err}"))?;
-    }
-    Ok(())
-}
-
-#[tauri::command]
 pub async fn chapter_media_write_manifest(
     app: AppHandle,
     chapter_id: i64,

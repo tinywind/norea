@@ -384,6 +384,21 @@ describe("server chapter availability", () => {
     expect(describedText(failed)).toContain("Not on server");
     expect(describedText(failed)).not.toContain("Download failed");
     expect(siblingButtons(failed).attr("aria-label")).toBe("Download from the original site");
+    const failedMeta = failed(`#${openButton(failed).attr("aria-describedby")}`);
+    expect(failedMeta.attr("title")).toBe(
+      "This chapter is not on the content server. Retry to download it from the original site.",
+    );
+
+    const noSource = renderRow(
+      { serverAvailable: false },
+      {
+        kind: "failed",
+        error: "This chapter is not on the content server, and no original source is available.",
+      },
+    );
+    expect(describedText(noSource)).toContain("Not on server");
+    expect(describedText(noSource)).not.toContain("Download failed");
+    expect(siblingButtons(noSource).attr("aria-label")).toBe("Retry download");
   });
 });
 

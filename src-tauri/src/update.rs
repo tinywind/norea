@@ -108,28 +108,6 @@ pub async fn download_and_open_update(
     result
 }
 
-#[tauri::command]
-#[cfg(not(target_os = "android"))]
-pub fn open_downloaded_update() -> Result<String, String> {
-    Err("renderer-supplied update bytes are disabled on desktop; use native download".to_string())
-}
-
-#[tauri::command]
-#[cfg(target_os = "android")]
-pub fn open_downloaded_update(
-    app: AppHandle,
-    url: String,
-    file_name: String,
-    bytes: Vec<u8>,
-    metadata: UpdateInstallMetadata,
-) -> Result<String, String> {
-    if !is_allowed_update_url(&url) {
-        return Err("unsupported update host".to_string());
-    }
-
-    save_and_open_update(app, &file_name, bytes, &metadata)
-}
-
 #[cfg(not(target_os = "android"))]
 async fn download_update_to_temp_file(
     url: &str,
@@ -201,23 +179,6 @@ pub fn open_downloaded_update_handle(
     let result = save_and_open_update_file(app, &file_name, &source_path, &metadata);
     let _ = fs::remove_file(source_path);
     result
-}
-
-#[cfg(target_os = "android")]
-fn save_and_open_update(
-    app: AppHandle,
-    file_name: &str,
-    bytes: Vec<u8>,
-    metadata: &UpdateInstallMetadata,
-) -> Result<String, String> {
-    verify_update_bytes(&bytes, metadata)?;
-    let updates_dir = update_download_dir(&app)?;
-    fs::create_dir_all(&updates_dir)
-        .map_err(|err| format!("update directory unavailable: {err}"))?;
-
-    let archive_path = updates_dir.join(sanitize_file_name(file_name));
-    fs::write(&archive_path, &bytes).map_err(|err| format!("download save failed: {err}"))?;
-    open_update_artifact(&app, file_name, &archive_path, &updates_dir)
 }
 
 fn save_and_open_update_file(
@@ -501,16 +462,6 @@ fn validate_update_metadata(metadata: &UpdateInstallMetadata) -> Result<(), Stri
     Ok(())
 }
 
-#[cfg(target_os = "android")]
-fn verify_update_bytes(bytes: &[u8], metadata: &UpdateInstallMetadata) -> Result<(), String> {
-    validate_update_metadata(metadata)?;
-    let size = u64::try_from(bytes.len()).map_err(|_| "update size is too large".to_string())?;
-    validate_update_size(size)?;
-    validate_expected_size(size, metadata.size)?;
-    let actual_sha256 = sha256_hex(bytes);
-    validate_expected_sha256(&actual_sha256, &metadata.sha256)
-}
-
 fn verify_update_file(path: &Path, metadata: &UpdateInstallMetadata) -> Result<(), String> {
     validate_update_metadata(metadata)?;
     let file_size = fs::metadata(path)
@@ -617,14 +568,6 @@ fn normalize_sha256(value: &str) -> Result<String, String> {
         return Err("update metadata SHA-256 is invalid".to_string());
     }
     Ok(normalized)
-}
-
-#[cfg(target_os = "android")]
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 #[cfg(not(target_os = "android"))]
@@ -864,16 +807,6 @@ mod tests {
         zip.finish().expect("finish zip");
     }
 
-    #[cfg(target_os = "android")]
-    fn metadata_for(bytes: &[u8]) -> UpdateInstallMetadata {
-        UpdateInstallMetadata {
-            sha256: sha256_hex(bytes),
-            signature: None,
-            signing_key_id: None,
-            size: u64::try_from(bytes.len()).expect("test size"),
-        }
-    }
-
     fn installer_fixture_names() -> (&'static str, &'static str) {
         ("norea.exe", "norea.msi")
     }
@@ -921,30 +854,6 @@ mod tests {
         let err = result.unwrap_err();
         assert!(err.contains("limit"), "error was: {err}");
         assert!(output.is_empty());
-    }
-
-    #[cfg(target_os = "android")]
-    #[test]
-    fn verify_update_bytes_rejects_size_mismatch() {
-        let bytes = b"norea";
-        let mut metadata = metadata_for(bytes);
-        metadata.size += 1;
-
-        let error = verify_update_bytes(bytes, &metadata).unwrap_err();
-
-        assert!(error.contains("size does not match metadata"));
-    }
-
-    #[cfg(target_os = "android")]
-    #[test]
-    fn verify_update_bytes_rejects_digest_mismatch() {
-        let bytes = b"norea";
-        let mut metadata = metadata_for(bytes);
-        metadata.sha256 = "0".repeat(64);
-
-        let error = verify_update_bytes(bytes, &metadata).unwrap_err();
-
-        assert!(error.contains("SHA-256 does not match metadata"));
     }
 
     #[test]

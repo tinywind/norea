@@ -2730,14 +2730,14 @@ pub async fn set_novel_download_goal_in_tx(
     novel_id: i64,
     goal: Option<&NovelDownloadGoalDto>,
     now: i64,
-) -> Result<bool, String> {
+) -> Result<u64, String> {
     let Some(goal) = goal else {
-        sqlx::query("DELETE FROM novel_download_goal WHERE novel_id = ?1")
+        let res = sqlx::query("DELETE FROM novel_download_goal WHERE novel_id = ?1")
             .bind(novel_id)
             .execute(&mut *conn)
             .await
             .map_err(|err| format!("db novel goal: delete: {err}"))?;
-        return Ok(true);
+        return Ok(res.rows_affected());
     };
 
     let (kind, count) = goal_kind_and_count(goal);
@@ -2757,7 +2757,7 @@ pub async fn set_novel_download_goal_in_tx(
     .await
     .map_err(|err| format!("db novel goal: upsert: {err}"))?;
 
-    Ok(res.rows_affected() == 1)
+    Ok(res.rows_affected())
 }
 
 pub async fn list_download_goal_novels_in_conn(
@@ -3023,7 +3023,7 @@ pub async fn list_download_goal_excluded_chapter_ids_in_conn(
 pub async fn resume_stopped_novel_download_goal_in_tx(
     conn: &mut SqliteConnection,
     novel_id: i64,
-) -> Result<bool, String> {
+) -> Result<u64, String> {
     let res = sqlx::query(
         "DELETE FROM novel_download_goal WHERE novel_id = ?1 AND kind = 'none'",
     )
@@ -3031,7 +3031,7 @@ pub async fn resume_stopped_novel_download_goal_in_tx(
     .execute(&mut *conn)
     .await
     .map_err(|err| format!("db novel goal: resume stopped goal: {err}"))?;
-    Ok(res.rows_affected() > 0)
+    Ok(res.rows_affected())
 }
 
 pub async fn list_library_novels_without_download_goal_in_conn(
@@ -3375,14 +3375,14 @@ pub async fn db_novel_persist_chapter_directories(
     chapters: Vec<WorkChapterDirectoryInputDto>,
 ) -> Result<DbMutationEnvelope<()>, String> {
     let pairs: Vec<(i64, String)> = chapters.into_iter().map(|c| (c.id, c.directory)).collect();
-    let root = crate::chapter_media::media_root(&app).ok();
+    let root = crate::chapter_media::media_root(&app)?;
     with_write_tx(
         db.pool_for(ReadMode::Queued),
         TxOptions::with_app_metadata(app),
         move |conn, ctx| {
             Box::pin(async move {
                 persist_work_chapter_directories_in_tx(
-                    root.as_deref(),
+                    Some(root.as_path()),
                     conn,
                     ctx,
                     novel_id,
@@ -3523,7 +3523,7 @@ pub async fn db_novel_goal_set(
     novel_id: i64,
     goal: Option<NovelDownloadGoalDto>,
     now: i64,
-) -> Result<DbMutationEnvelope<bool>, String> {
+) -> Result<DbMutationEnvelope<u64>, String> {
     with_write_tx(
         db.pool_for(ReadMode::Queued),
         non_content_tx_options(),
@@ -3603,7 +3603,7 @@ pub async fn db_novel_goal_list_excluded_chapter_ids(
 pub async fn db_novel_goal_resume_stopped(
     db: State<'_, AppDatabase>,
     novel_id: i64,
-) -> Result<DbMutationEnvelope<bool>, String> {
+) -> Result<DbMutationEnvelope<u64>, String> {
     with_write_tx(
         db.pool_for(ReadMode::Queued),
         non_content_tx_options(),
@@ -3945,6 +3945,63 @@ mod tests {
                 .await
                 .unwrap(),
             vec![500]
+        );
+        assert_eq!(
+            set_novel_download_goal_in_tx(
+                &mut conn,
+                999,
+                Some(&NovelDownloadGoalDto::KeepAhead { count: 2 }),
+                3200,
+            )
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            resume_stopped_novel_download_goal_in_tx(&mut conn, 50)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            set_novel_download_goal_in_tx(
+                &mut conn,
+                50,
+                Some(&NovelDownloadGoalDto::None),
+                3300,
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            resume_stopped_novel_download_goal_in_tx(&mut conn, 50)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            set_novel_download_goal_in_tx(&mut conn, 50, None, 3400)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            set_novel_download_goal_in_tx(
+                &mut conn,
+                50,
+                Some(&NovelDownloadGoalDto::KeepAhead { count: 5 }),
+                3500,
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            set_novel_download_goal_in_tx(&mut conn, 50, None, 3600)
+                .await
+                .unwrap(),
+            1
         );
     }
 

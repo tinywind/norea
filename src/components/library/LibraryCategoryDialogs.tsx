@@ -13,10 +13,12 @@ import {
 import {
   deleteCategory,
   insertCategory,
+  NovelCategoryError,
   updateCategory,
   type LibraryCategory,
 } from "../../db/queries/category";
 import { useTranslation } from "../../i18n";
+import { describeError } from "../../lib/errors";
 import { useLibraryStore } from "../../store/library";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { getFocusReturnTarget } from "../ui/OverflowMenu";
@@ -80,6 +82,9 @@ export const LibraryCategoryDialogs = forwardRef<
       invalidateLibraryCategories();
       setCategoryEditor(null);
       setCategoryName("");
+    },
+    onError: () => {
+      invalidateLibraryCategories();
     },
   });
 
@@ -170,6 +175,13 @@ export const LibraryCategoryDialogs = forwardRef<
       : t("categories.add");
   const categoryMutationError =
     createCategoryMutation.error ?? renameCategoryMutation.error;
+  const categoryMutationErrorMessage =
+    categoryMutationError instanceof NovelCategoryError &&
+    categoryMutationError.code === "category-not-found"
+      ? t("categories.notFound")
+      : categoryMutationError
+        ? describeError(categoryMutationError)
+        : null;
 
   useImperativeHandle(
     ref,
@@ -220,11 +232,9 @@ export const LibraryCategoryDialogs = forwardRef<
             onChange={(event) => setCategoryName(event.currentTarget.value)}
             value={categoryName}
           />
-          {categoryMutationError ? (
+          {categoryMutationErrorMessage ? (
             <Text c="danger" role="alert" size="sm">
-              {categoryMutationError instanceof Error
-                ? categoryMutationError.message
-                : String(categoryMutationError)}
+              {categoryMutationErrorMessage}
             </Text>
           ) : null}
         </Stack>

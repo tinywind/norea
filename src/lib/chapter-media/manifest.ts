@@ -15,55 +15,64 @@ export function emptyChapterMediaManifest(): ChapterMediaManifest {
 }
 
 export function parseChapterMediaManifest(
-  raw: string | null,
-  strict = false,
+  raw: string | null | undefined,
 ): ChapterMediaManifest {
-  if (!raw) return emptyChapterMediaManifest();
+  if (raw == null) return emptyChapterMediaManifest();
   try {
-    const parsed = JSON.parse(raw) as Partial<ChapterMediaManifest>;
-    const files = Array.isArray(parsed.media?.files) ? parsed.media.files : [];
-    if (strict) {
-      const names = new Set<string>();
-      const urls = new Set<string>();
-      if (parsed.version !== 1 || typeof parsed.complete !== "boolean" ||
-        !Number.isSafeInteger(parsed.updatedAt) || (parsed.updatedAt ?? -1) < 0 || !Array.isArray(parsed.media?.files) ||
-        files.some((file) => {
-          if (!file || !Number.isSafeInteger(file.bytes) || file.bytes < 0 ||
-            typeof file.fileName !== "string" || !/^[a-zA-Z0-9._-]+$/.test(file.fileName) ||
-            file.fileName.startsWith(".") || file.fileName.toLowerCase().endsWith(".part") ||
-            file.path !== `media/${file.fileName}` || typeof file.sourceUrl !== "string" ||
-            (file.status !== "remote" && file.status !== "stored") ||
-            !Number.isSafeInteger(file.updatedAt) || file.updatedAt < 0 ||
-            names.has(file.fileName) || urls.has(file.sourceUrl)) return true;
-          names.add(file.fileName);
-          urls.add(file.sourceUrl);
-          return false;
-        })) {
-        throw new Error("Chapter media manifest is invalid.");
-      }
+    const parsed = JSON.parse(raw) as Partial<ChapterMediaManifest> | null;
+    const files =
+      parsed !== null &&
+      typeof parsed === "object" &&
+      Array.isArray(parsed.media?.files)
+        ? parsed.media.files
+        : null;
+    const names = new Set<string>();
+    const urls = new Set<string>();
+    if (
+      parsed === null ||
+      typeof parsed !== "object" ||
+      parsed.version !== 1 ||
+      typeof parsed.complete !== "boolean" ||
+      !Number.isSafeInteger(parsed.updatedAt) ||
+      (parsed.updatedAt ?? -1) < 0 ||
+      files === null ||
+      files.some((file) => {
+        if (
+          !file ||
+          typeof file !== "object" ||
+          !Number.isSafeInteger(file.bytes) ||
+          file.bytes < 0 ||
+          typeof file.fileName !== "string" ||
+          !/^[a-zA-Z0-9._-]+$/.test(file.fileName) ||
+          file.fileName.startsWith(".") ||
+          file.fileName.toLowerCase().endsWith(".part") ||
+          file.path !== `media/${file.fileName}` ||
+          typeof file.sourceUrl !== "string" ||
+          (file.status !== "remote" && file.status !== "stored") ||
+          !Number.isSafeInteger(file.updatedAt) ||
+          file.updatedAt < 0 ||
+          names.has(file.fileName) ||
+          urls.has(file.sourceUrl)
+        ) {
+          return true;
+        }
+        names.add(file.fileName);
+        urls.add(file.sourceUrl);
+        return false;
+      })
+    ) {
+      throw new Error("Chapter media manifest is invalid.");
     }
     return {
-      complete: parsed.complete === true,
+      complete: parsed.complete,
       media: {
-        files: files.filter(
-          (file): file is ChapterMediaManifestFile =>
-            typeof file === "object" &&
-            file !== null &&
-            typeof file.bytes === "number" &&
-            typeof file.fileName === "string" &&
-            typeof file.path === "string" &&
-            typeof file.sourceUrl === "string" &&
-            (file.status === "remote" || file.status === "stored") &&
-            typeof file.updatedAt === "number",
-        ),
+        files,
       },
-      updatedAt:
-        typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
+      updatedAt: parsed.updatedAt as number,
       version: 1,
     };
   } catch (error) {
-    if (strict) throw new Error("Cannot read chapter media manifest.", { cause: error });
-    return emptyChapterMediaManifest();
+    throw new Error("Cannot read chapter media manifest.", { cause: error });
   }
 }
 

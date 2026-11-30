@@ -14,7 +14,7 @@ import {
   withServerWorkDeletionExclusions,
 } from "./deletion-exclusions";
 
-vi.mock("../../db/queries/content-sync", () => ({ listNovelMigrations: vi.fn(async () => []), isNovelMigrationSourceHeld: vi.fn(async () => false), readContentSyncCache: vi.fn(), writeContentSyncCache: vi.fn(), recordContentSourceDownload: vi.fn(async () => true) }));
+vi.mock("../../db/queries/content-sync", () => ({ listNovelMigrations: vi.fn(async () => []), isNovelMigrationSourceHeld: vi.fn(async () => false), readContentSyncCache: vi.fn(), writeContentSyncCache: vi.fn(), recordContentSourceDownload: vi.fn(async () => 1) }));
 const memory = new Map<string, string>();
 beforeEach(() => {
   memory.clear(); vi.clearAllMocks();
@@ -100,11 +100,11 @@ it("persists an explicit deletion without copying unrelated received holds", asy
 it("clears an explicit work deletion only when a newer server sequence confirms restoration", async () => {
   const work = { pluginId: "source", novelId: "book" };
   await recordServerWorkDeletionExclusion("http://server", work, 10);
-  expect(await clearServerWorkDeletionExclusion("http://server", work, { ifSequenceBelow: 10 })).toBe(false);
-  expect(await clearServerWorkDeletionExclusion("http://server", work, { ifSequenceBelow: 9 })).toBe(false);
+  expect(await clearServerWorkDeletionExclusion("http://server", work, { ifSequenceBelow: 10 })).toEqual({ cleared: false });
+  expect(await clearServerWorkDeletionExclusion("http://server", work, { ifSequenceBelow: 9 })).toEqual({ cleared: false });
   expect(await readServerWorkDeletionExclusions("http://server")).toEqual(new Set(["contents/source/book"]));
 
-  expect(await clearServerWorkDeletionExclusion("http://server", work, { ifSequenceBelow: 11 })).toBe(true);
+  expect(await clearServerWorkDeletionExclusion("http://server", work, { ifSequenceBelow: 11 })).toEqual({ cleared: true });
   expect(await readServerWorkDeletionExclusions("http://server")).toEqual(new Set());
   expect(JSON.parse(memory.get("norea-content-work-deletions:http://server")!)).toEqual({});
 });
@@ -118,9 +118,9 @@ it("clears legacy array-format explicit deletions on restore while keeping migra
   await withServerWorkDeletionExclusions("http://server", async (excluded, scope) => {
     expect(excluded.has("contents/source/restored")).toBe(true);
     expect(excluded.has("contents/source/migrated")).toBe(true);
-    expect(await scope.clearRestoredWorkExclusion(migrated, 5)).toBe(false);
+    expect(await scope.clearRestoredWorkExclusion(migrated, 5)).toEqual({ cleared: false });
     expect(excluded.has("contents/source/migrated")).toBe(true);
-    expect(await scope.clearRestoredWorkExclusion(restored, 5)).toBe(true);
+    expect(await scope.clearRestoredWorkExclusion(restored, 5)).toEqual({ cleared: true });
     expect(excluded.has("contents/source/restored")).toBe(false);
   });
 
@@ -133,8 +133,8 @@ it("does not clear a work exclusion recorded concurrently inside an active scope
   await withServerWorkDeletionExclusions("http://server", async (excluded, scope) => {
     await recordServerWorkDeletionExclusion("http://server", work, 1);
     publishNovelMigrationSourceHold("http://server", held);
-    expect(await scope.clearRestoredWorkExclusion(work, 2)).toBe(false);
-    expect(await scope.clearRestoredWorkExclusion(held, 2)).toBe(false);
+    expect(await scope.clearRestoredWorkExclusion(work, 2)).toEqual({ cleared: false });
+    expect(await scope.clearRestoredWorkExclusion(held, 2)).toEqual({ cleared: false });
     expect(excluded.has("contents/source/book")).toBe(true);
     expect(excluded.has("contents/source/held")).toBe(true);
   });

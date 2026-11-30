@@ -58,7 +58,14 @@ export function startAndroidTaskNotifications(
   const drainActions = () => {
     const raw = window.__NoreaAndroidTasks?.drainActions?.();
     if (!raw) return;
-    for (const action of parseTaskNotificationActions(raw)) onAction(action);
+    let actions: TaskNotificationAction[];
+    try {
+      actions = parseTaskNotificationActions(raw);
+    } catch (error) {
+      console.warn("[android-notifications] failed to parse native task actions", error);
+      return;
+    }
+    for (const action of actions) onAction(action);
   };
   const suspendExecution = () => {
     if (executionSuspended) return;

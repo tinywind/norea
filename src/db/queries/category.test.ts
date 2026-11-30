@@ -94,6 +94,19 @@ describe("updateCategory", () => {
       input: { name: "New Name" },
     });
   });
+
+  it("maps category-not-found errors to NovelCategoryError", async () => {
+    mockedInvoke.mockRejectedValueOnce(
+      new Error("novel-category:category-not-found"),
+    );
+
+    await expect(updateCategory(99, { name: "Renamed" })).rejects.toEqual(
+      expect.objectContaining({
+        name: "NovelCategoryError",
+        code: "category-not-found",
+      }),
+    );
+  });
 });
 
 describe("reorderCategories", () => {

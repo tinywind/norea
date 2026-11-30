@@ -17,20 +17,37 @@ import { canPullWorkMetadata, contentWorkId, recordInstalledWorkMetadata, runWor
 import { cacheServerChapters, isNovelMigrationSourceHeld } from "../../db/queries/content-sync";
 import { fetchServerChapters } from "./chapters";
 
-export async function syncServerNovelOnOpen(novelId: number, signal?: AbortSignal, canApplyMetadata: () => boolean = () => true, timeoutSeconds?: number): Promise<boolean> {
+export interface SyncServerNovelResult {
+  changed: boolean;
+  metadataInstalled: boolean;
+  chaptersAffected: number;
+}
+
+const UNCHANGED_SYNC_SERVER_NOVEL_RESULT: SyncServerNovelResult = {
+  changed: false,
+  metadataInstalled: false,
+  chaptersAffected: 0,
+};
+
+export async function syncServerNovelOnOpen(
+  novelId: number,
+  signal?: AbortSignal,
+  canApplyMetadata: () => boolean = () => true,
+  timeoutSeconds?: number,
+): Promise<SyncServerNovelResult> {
   signal?.throwIfAborted();
   const settings = useContentSyncStore.getState();
   const source = await readServerNovelSource(novelId);
   const server = source?.serverUrl ?? settings.serverUrl;
-  if (!server) return false;
+  if (!server) return UNCHANGED_SYNC_SERVER_NOVEL_RESULT;
   const refreshed = await runWorkMetadataSyncOperation(server, () => withServerWorkDeletionExclusions(server, async excluded => {
     signal?.throwIfAborted();
     const novel = await getNovelById(novelId);
-    if (!novel) return false;
+    if (!novel) return UNCHANGED_SYNC_SERVER_NOVEL_RESULT;
     const identity = { pluginId: novel.pluginId, novelId: novel.sourceNovelId!, novelPath: novel.path };
     const isDeleted = () => excluded.has(serverWorkDeletionKey(identity));
-    if (isDeleted()) return false;
-    if (await isNovelMigrationSourceHeld(server, identity)) return false;
+    if (isDeleted()) return UNCHANGED_SYNC_SERVER_NOVEL_RESULT;
+    if (await isNovelMigrationSourceHeld(server, identity)) return UNCHANGED_SYNC_SERVER_NOVEL_RESULT;
     const directory = knownNovelMetadataDirectory(identity) ?? await availableNovelMetadataDirectory({ identity, novel });
     const stored = await readStoredNovelMetadata(directory);
     // Removing a work's files from this device also removes its metadata and cover; the server still has them.
@@ -65,9 +82,16 @@ export async function syncServerNovelOnOpen(novelId: number, signal?: AbortSigna
       return { entry, metadata, cover, chapters, token };
     }, timeoutSeconds ?? settings.lookupTimeoutSeconds, signal);
     await waitForServerWorkDeletion(server, workId);
-    if (!result || isDeleted()) return false;
+    if (!result || isDeleted()) return UNCHANGED_SYNC_SERVER_NOVEL_RESULT;
     signal?.throwIfAborted();
-    if (!result.entry) return cacheServerChapters(novelId, result.chapters, signal);
+    if (!result.entry) {
+      const chaptersAffected = await cacheServerChapters(novelId, result.chapters, signal);
+      return {
+        changed: chaptersAffected > 0,
+        metadataInstalled: false,
+        chaptersAffected,
+      };
+    }
     const local = stored.metadata;
     const remote = result.metadata;
     const reconciliation = Object.keys(local.chapters).some(number => !Object.hasOwn(remote.chapters, number))
@@ -102,15 +126,23 @@ export async function syncServerNovelOnOpen(novelId: number, signal?: AbortSigna
       }
     }
     signal?.throwIfAborted();
-    if (isDeleted()) return false;
-    if (reconciliation && !installed) return false;
-    const chaptersChanged = await cacheServerChapters(novelId, result.chapters, signal);
-    return installed || chaptersChanged;
+    if (isDeleted()) return UNCHANGED_SYNC_SERVER_NOVEL_RESULT;
+    if (reconciliation && !installed) return UNCHANGED_SYNC_SERVER_NOVEL_RESULT;
+    const chaptersAffected = await cacheServerChapters(novelId, result.chapters, signal);
+    return {
+      changed: installed || chaptersAffected > 0,
+      metadataInstalled: installed,
+      chaptersAffected,
+    };
   }), signal);
   if (refreshed !== "metadata-missing") return refreshed;
   signal?.throwIfAborted();
   await refreshServerNovel(source!);
-  return true;
+  return {
+    changed: true,
+    metadataInstalled: true,
+    chaptersAffected: 0,
+  };
 }
 
 interface ServerNovelSourceRefreshOptions {

@@ -25,7 +25,7 @@ beforeEach(() => {
 
 it("stores, reads, lists, and clears novel download goals via Rust IPC", async () => {
   invokeMock
-    .mockResolvedValueOnce({ value: true, effects: {} })
+    .mockResolvedValueOnce({ value: 1, effects: {} })
     .mockResolvedValueOnce({
       novelId: 1,
       goal: { kind: "keep_ahead", count: 3 },
@@ -34,18 +34,18 @@ it("stores, reads, lists, and clears novel download goals via Rust IPC", async (
     .mockResolvedValueOnce([
       { novelId: 1, goal: { kind: "keep_ahead", count: 3 }, updatedAt: 10 },
     ])
-    .mockResolvedValueOnce({ value: true, effects: {} });
+    .mockResolvedValueOnce({ value: 1, effects: {} });
 
   await expect(
     setNovelDownloadGoal(1, { kind: "keep_ahead", count: 3 }, 10),
-  ).resolves.toBe(true);
+  ).resolves.toBe(1);
   await expect(getNovelDownloadGoal(1)).resolves.toEqual({
     novelId: 1,
     goal: { kind: "keep_ahead", count: 3 },
     updatedAt: 10,
   });
   await expect(listNovelDownloadGoals()).resolves.toHaveLength(1);
-  await expect(setNovelDownloadGoal(1, null, 20)).resolves.toBe(true);
+  await expect(setNovelDownloadGoal(1, null, 20)).resolves.toBe(1);
 
   expect(invokeMock).toHaveBeenNthCalledWith(1, "db_novel_goal_set", {
     novelId: 1,
@@ -116,12 +116,12 @@ it("routes exclusions, resumeStoppedNovelDownloadGoal, and novels without goals"
   invokeMock
     .mockResolvedValueOnce({ value: null, effects: {} })
     .mockResolvedValueOnce([10, 11])
-    .mockResolvedValueOnce({ value: true, effects: {} })
+    .mockResolvedValueOnce({ value: 1, effects: {} })
     .mockResolvedValueOnce([{ id: 1, pluginId: "source" }]);
 
   await excludeChaptersFromDownloadGoals([11, 10, 11], 5);
   await expect(listDownloadGoalExcludedChapterIds(1)).resolves.toEqual([10, 11]);
-  await expect(resumeStoppedNovelDownloadGoal(1)).resolves.toBe(true);
+  await expect(resumeStoppedNovelDownloadGoal(1)).resolves.toBe(1);
   await expect(listLibraryNovelsWithoutDownloadGoal()).resolves.toEqual([
     { id: 1, pluginId: "source" },
   ]);

@@ -159,8 +159,13 @@ function parseWebViewEnvelope(
   }
   const parsed = asRecord(value);
   if (parsed.ok === false) {
-    if (parsed.code === "manual-action-required") {
-      throw sourceAccessErrorFromEnvelope(parsed, fallbackUrl);
+    if (typeof parsed.code === "string" && parsed.code.trim() !== "") {
+      throw sourceAccessErrorFromEnvelope(
+        typeof parsed.error === "string"
+          ? parsed
+          : { ...parsed, error: `${operation} failed` },
+        fallbackUrl,
+      );
     }
     throw new Error(
       typeof parsed.error === "string" ? parsed.error : `${operation} failed`,

@@ -145,7 +145,7 @@ export async function cacheHtmlChapterMedia({
   };
   const template = document.createElement("template");
   template.innerHTML = html;
-  let previousManifest = repair ? await readChapterMediaManifest(storageContext, true) : undefined;
+  let previousManifest = repair ? await readChapterMediaManifest(storageContext) : undefined;
   if (previousManifest) normalizeStoredMediaReferences(template.content, previousManifest.media.files);
   const { srcTargets, srcsetTargets, styleTargets, urls } = collectMediaTargets(
     template.content,
@@ -163,7 +163,7 @@ export async function cacheHtmlChapterMedia({
 
   const mediaContextUrl = contextUrl ?? baseUrl ?? undefined;
   const mediaFailures: ChapterMediaFailure[] = [];
-  previousManifest ??= await readChapterMediaManifest(storageContext, true);
+  previousManifest ??= await readChapterMediaManifest(storageContext);
   let storedFileBytes: Map<string, number> | null = repair
     ? await withChapterDownloadWrite(chapterId, signal, () => prepareChapterMediaWorkspace(storageContext, true))
     : null;

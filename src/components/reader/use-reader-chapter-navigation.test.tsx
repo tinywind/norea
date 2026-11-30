@@ -291,3 +291,18 @@ it("runs onBeforeBack on reader back and pops or replaces cleanly when returning
   expect(historyGo).toHaveBeenCalledWith(-1);
   expect(navigation.navigate).not.toHaveBeenCalled();
 });
+
+it("transitions to a not-found state instead of awaiting download when the parent novel is missing", async () => {
+  mount();
+  Object.assign(window, { history: { go: vi.fn(), length: 1, back: vi.fn() } });
+  vi.mocked(getNovelById).mockResolvedValueOnce(null);
+  await render({ ...chapter, contentBytes: 0 });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(enqueueChapterDownload).not.toHaveBeenCalled();
+  expect(current.chapterUnavailable).toEqual({ reason: "not-found" });
+  expect(current.awaitingChapterDownload).toBe(false);
+  expect(current.autoDownloadingChapterId).toBeNull();
+
+  await act(async () => { current.handleReaderBack(); });
+  expect(navigation.navigate).toHaveBeenCalledWith({ to: "/" });
+});

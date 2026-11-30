@@ -22,9 +22,11 @@ import {
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.mjs?url";
 import { useTranslation } from "../i18n";
 import {
-  resolveLocalChapterMediaSrc,
+  isChapterMediaNotFoundError,
+  requireLocalChapterMediaSrc,
   type ChapterMediaStorageContext,
 } from "../lib/chapter-media";
+import { describeError } from "../lib/errors";
 import {
   useReaderStore,
   type ReaderAppearanceSettings,
@@ -301,10 +303,25 @@ function decodePercentPayload(payload: string): Uint8Array {
   return new Uint8Array(bytes);
 }
 
+class PdfContentError extends Error {
+  constructor(
+    readonly code: "unavailable" | "invalid-data-url",
+    cause?: unknown,
+  ) {
+    super(
+      code === "invalid-data-url"
+        ? "Invalid PDF data URL."
+        : "PDF content is not available.",
+      cause !== undefined ? { cause } : undefined,
+    );
+    this.name = "PdfContentError";
+  }
+}
+
 function dataUrlToBytes(dataUrl: string): Uint8Array {
   const commaIndex = dataUrl.indexOf(",");
   if (!dataUrl.startsWith("data:") || commaIndex < 0) {
-    throw new Error("Invalid PDF data URL.");
+    throw new PdfContentError("invalid-data-url");
   }
 
   const header = dataUrl.slice(0, commaIndex).toLowerCase();
@@ -318,11 +335,24 @@ async function pdfDocumentSourceFromContent(
   content: string,
   localMediaContext: ChapterMediaStorageContext | undefined,
 ) {
-  const resolved = content.startsWith("data:")
-    ? content
-    : await resolveLocalChapterMediaSrc(content, localMediaContext);
+  if (!content.trim()) {
+    throw new PdfContentError("unavailable");
+  }
+  let resolved: string;
+  if (content.startsWith("data:")) {
+    resolved = content;
+  } else {
+    try {
+      resolved = await requireLocalChapterMediaSrc(content, localMediaContext);
+    } catch (error) {
+      if (isChapterMediaNotFoundError(error)) {
+        throw new PdfContentError("unavailable", error);
+      }
+      throw error;
+    }
+  }
   if (!resolved) {
-    throw new Error("PDF content is not available.");
+    throw new PdfContentError("unavailable");
   }
   return resolved.startsWith("data:")
     ? { data: dataUrlToBytes(resolved) }
@@ -1002,6 +1032,8 @@ function PdfReaderContentInner(
     ],
   );
 
+  const tRef = useRef(t);
+  tRef.current = t;
   const handleRenderError = useCallback((nextError: unknown) => {
     hasPdfErrorRef.current = true;
     if (progressTimerRef.current !== null) {
@@ -1010,7 +1042,17 @@ function PdfReaderContentInner(
     }
     latestProgressRef.current = lastSavedProgressRef.current;
     setProgress(lastSavedProgressRef.current);
-    setError(nextError instanceof Error ? nextError.message : String(nextError));
+    if (nextError instanceof PdfContentError) {
+      setError(
+        tRef.current(
+          nextError.code === "invalid-data-url"
+            ? "reader.pdfInvalidData"
+            : "reader.pdfContentUnavailable",
+        ),
+      );
+      return;
+    }
+    setError(describeError(nextError));
   }, []);
 
   useEffect(() => {

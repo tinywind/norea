@@ -551,6 +551,25 @@ async function mergeNovelStorageAndRecords(
   return { ...databaseResult, cleanupWarnings, ...(contentSyncServerUrl ? { contentSyncPending: true } : {}) };
 }
 
+export type NovelMergeResourceNotFoundCode =
+  | "source-novel-not-found"
+  | "target-plugin-not-installed";
+
+export class NovelMergeResourceNotFoundError extends Error {
+  constructor(
+    readonly code: NovelMergeResourceNotFoundCode,
+    message?: string,
+  ) {
+    super(
+      message ??
+        (code === "source-novel-not-found"
+          ? "Source novel no longer exists."
+          : "Target source plugin is not installed."),
+    );
+    this.name = "NovelMergeResourceNotFoundError";
+  }
+}
+
 async function executeNovelMergeWithPlugin(
   input: ExecuteNovelMergeInput,
   targetPlugin: Plugin,
@@ -558,7 +577,9 @@ async function executeNovelMergeWithPlugin(
 ): Promise<NovelMergeResult> {
   throwIfNovelMergeAborted(signal);
   const sourceNovel = await getNovelById(input.sourceNovelId);
-  if (!sourceNovel) throw new Error("Source novel no longer exists.");
+  if (!sourceNovel) {
+    throw new NovelMergeResourceNotFoundError("source-novel-not-found");
+  }
   if (sourceNovel.isLocal) {
     throw new Error("Novel merge supports remote novels only.");
   }
@@ -632,7 +653,9 @@ export async function executeNovelMerge(
 ): Promise<NovelMergeResult> {
   await pluginManager.loadInstalledFromDb();
   const plugin = pluginManager.getPlugin(input.target.pluginId);
-  if (!plugin) throw new Error("Target source plugin is not installed.");
+  if (!plugin) {
+    throw new NovelMergeResourceNotFoundError("target-plugin-not-installed");
+  }
 
   const handle = enqueueSourceTask<NovelMergeResult>({
     plugin,

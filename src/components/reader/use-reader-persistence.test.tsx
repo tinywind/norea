@@ -192,3 +192,32 @@ it("drains a progress mutation triggered during before-suspend flush and holds t
     unregisterFlush();
   }
 });
+
+it("rolls back optimistic progress caches, reports resume failure, and preserves toast meta when saving fails", async () => {
+  const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  await render();
+  await vi.waitFor(() => expect(recordUserResume).toHaveBeenCalled());
+  vi.mocked(updateChapterProgress).mockRejectedValueOnce(new Error("SQLITE_IOERR: disk write failed"));
+  queryClient.setQueryData(["chapter", 71], { id: 71, novelId: 7, progress: 20, readAt: 500 });
+  queryClient.setQueryData(["chapter-list", 7], [{ id: 71, novelId: 7, progress: 20, readAt: 500 }]);
+  queryClient.setQueryData(["novel-chapters", 7], [{ id: 71, novelId: 7, progress: 20, readAt: 500 }]);
+
+  try {
+    await act(async () => current.persistProgress({ chapterId: 71, novelId: 7, progress: 65 }));
+    await vi.waitFor(() => {
+      expect(useUserStateStore.getState().runtimeByServer["http://server"]).toMatchObject({
+        error: "SQLITE_IOERR: disk write failed",
+        phase: "error",
+      });
+    });
+
+    expect((queryClient.getQueryData(["chapter", 71]) as { progress: number }).progress).toBe(20);
+    expect((queryClient.getQueryData(["chapter-list", 7]) as Array<{ progress: number }>)[0]?.progress).toBe(20);
+    expect((queryClient.getQueryData(["novel-chapters", 7]) as Array<{ progress: number }>)[0]?.progress).toBe(20);
+    const [mutation] = queryClient.getMutationCache().getAll();
+    expect(mutation?.meta).toEqual({ errorPresentation: "toast" });
+    expect(warnSpy).toHaveBeenCalled();
+  } finally {
+    warnSpy.mockRestore();
+  }
+});

@@ -164,7 +164,6 @@ export function WindowsTaskNotificationBridge({
 
       const cancelledCompletions = [...pendingCancelledCompletions];
       const payload = {
-        quiet: taskProgressMode !== "progress",
         groups: presentedGroups.map(group => ({
           key: group.key, title: group.title,
           body: group.paused ? `${t("tasks.notification.paused")} · ${group.body}` : group.body,
@@ -270,7 +269,7 @@ export function WindowsTaskNotificationBridge({
       unsubscribeSync();
       actionUnlisten?.();
       void invoke("task_notification_reconcile", {
-        payload: { groups: [], challenges: [], completions: [], quiet: true },
+        payload: { groups: [], challenges: [], completions: [] },
       }).catch(error => console.warn("[task-notifications] cleanup failed", error));
     };
   }, [navigate, onAction, t, taskProgressMode]);

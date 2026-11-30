@@ -1,11 +1,11 @@
 import { beforeEach, expect, it, vi } from "vitest";
 vi.mock("./migration-feed-state", () => ({ listIncomingMigrationSummaries: vi.fn(async () => []) }));
 vi.mock("./chapters", () => ({ fetchServerChapters: vi.fn(async () => []) }));
-vi.mock("../../db/queries/content-sync", () => ({ listNovelMigrations: vi.fn(async () => []), isNovelMigrationSourceHeld: vi.fn(async () => false), cacheServerChapters: vi.fn(), readContentSyncCache: vi.fn(async () => null), writeContentSyncCache: vi.fn() }));
+vi.mock("../../db/queries/content-sync", () => ({ listNovelMigrations: vi.fn(async () => []), isNovelMigrationSourceHeld: vi.fn(async () => false), cacheServerChapters: vi.fn(async () => 0), readContentSyncCache: vi.fn(async () => null), writeContentSyncCache: vi.fn() }));
 vi.mock("./client", async original => ({ ...await original<typeof import("./client")>(), contentServerRequest: vi.fn() }));
 vi.mock("./device", () => ({ registerContentDevice: vi.fn(async () => "device") }));
 vi.mock("./novel-source", () => ({ rememberServerNovelSource: vi.fn() }));
-vi.mock("./work-overrides", () => ({ pullWorkOverride: vi.fn(async () => false) }));
+vi.mock("./work-overrides", () => ({ pullWorkOverride: vi.fn(async () => ({ changed: false })) }));
 vi.mock("../work-metadata", async original => ({ ...await original<typeof import("../work-metadata")>(), installStoredNovelMetadata: vi.fn(),
   availableNovelMetadataDirectory: vi.fn(async () => "contents/source/book"), readStoredNovelMetadata: vi.fn(async () => null),
   listStoredNovelChapters: vi.fn(async () => []),

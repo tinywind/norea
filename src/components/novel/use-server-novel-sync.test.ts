@@ -23,17 +23,21 @@ vi.mock("../../lib/content-sync/work-refresh", () => ({ syncServerNovelOnOpen: m
 vi.mock("../../lib/content-sync/novel-source", () => ({ readServerNovelSource: mocks.binding }));
 vi.mock("../../lib/updates/freshness-scheduler", () => ({ checkNovelIfStale: mocks.source }));
 vi.mock("./novel-detail-model", () => ({ novelKey: (id: number) => ["novel", id], chaptersKey: (id: number) => ["novel", id, "chapters"] }));
+import type { SyncServerNovelResult } from "../../lib/content-sync/work-refresh";
 import { useServerNovelSync } from "./use-server-novel-sync";
+
+const syncedChanged: SyncServerNovelResult = { changed: true, metadataInstalled: false, chaptersAffected: 1 };
+const syncedUnchanged: SyncServerNovelResult = { changed: false, metadataInstalled: false, chaptersAffected: 0 };
 
 beforeEach(() => {
   vi.clearAllMocks(); mocks.effects.length = 0; mocks.deps.length = 0; mocks.attempt = 0;
-  mocks.server.mockReset().mockResolvedValue(true);
+  mocks.server.mockReset().mockResolvedValue(syncedChanged);
   mocks.source.mockReset().mockResolvedValue(true);
   mocks.binding.mockReset().mockResolvedValue(null);
 });
 
 it("keeps rendering independent of pending work refresh, cancels the server lookup on exit and lets the source check finish", async () => {
-  let complete!: (value: boolean) => void;
+  let complete!: (value: SyncServerNovelResult) => void;
   mocks.server.mockImplementation(() => new Promise(resolve => { complete = resolve; }));
   mocks.source.mockImplementation(() => new Promise(() => undefined));
   expect(useServerNovelSync(42, true, "Book")).toEqual({ checking: null, serverError: null, sourceError: null, retry: expect.any(Function) });
@@ -42,7 +46,7 @@ it("keeps rendering independent of pending work refresh, cancels the server look
   expect(signal.aborted).toBe(false);
   expect(mocks.invalidateQueries).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(mocks.source).toHaveBeenCalledOnce());
-  cleanup(); complete(true);
+  cleanup(); complete(syncedChanged);
   await vi.waitFor(() => expect(signal.aborted).toBe(true));
   expect(mocks.source).toHaveBeenCalledWith(42, "tasks.task.checkUpdates", expect.any(AbortSignal), { onStart: expect.any(Function) });
   const sourceSignal = mocks.source.mock.calls[0]![2] as AbortSignal;
@@ -52,7 +56,7 @@ it("keeps rendering independent of pending work refresh, cancels the server look
 });
 
 it("checks a stale source and refreshes the visible cache while the server is still pending", async () => {
-  let complete!: (value: boolean) => void;
+  let complete!: (value: SyncServerNovelResult) => void;
   mocks.server.mockImplementation(() => new Promise(resolve => { complete = resolve; }));
   useServerNovelSync(42, true, "Book");
   const cleanup = mocks.effects[0]!()!;
@@ -62,7 +66,7 @@ it("checks a stale source and refreshes the visible cache while the server is st
   expect(mocks.source).toHaveBeenCalledOnce();
   expect(canApplyServerMetadata()).toBe(false);
   cleanup();
-  complete(false);
+  complete(syncedUnchanged);
 });
 
 it("refreshes again on entry but does not refresh an inactive cached page", async () => {

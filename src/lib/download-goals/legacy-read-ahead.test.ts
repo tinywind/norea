@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ novels: [] as { id: number; pluginId: string }[], goals: new Map<number, unknown>() }));
 vi.mock("../../db/queries/novel-download-goal", () => ({
   listLibraryNovelsWithoutDownloadGoal: vi.fn(async () => mocks.novels),
-  setNovelDownloadGoal: vi.fn(async (id: number, goal: unknown) => { mocks.goals.set(id, goal); return true; }),
+  setNovelDownloadGoal: vi.fn(async (id: number, goal: unknown) => { mocks.goals.set(id, goal); return 1; }),
 }));
 
 import { listLibraryNovelsWithoutDownloadGoal } from "../../db/queries/novel-download-goal";

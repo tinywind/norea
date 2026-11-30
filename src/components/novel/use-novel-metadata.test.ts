@@ -25,7 +25,11 @@ vi.mock("../../lib/updates/update-index-events", () => ({ markUpdatesIndexDirty:
 vi.mock("../../lib/updates/check-library-updates", () => ({ checkNovelForNewChapters: mocks.check }));
 vi.mock("../../store/content-deletion", () => ({ confirmContentDeletion: mocks.confirmDeletion }));
 
+import type { SyncServerNovelResult } from "../../lib/content-sync/work-refresh";
 import { useNovelMetadata } from "./use-novel-metadata";
+
+const syncedChanged: SyncServerNovelResult = { changed: true, metadataInstalled: false, chaptersAffected: 1 };
+const syncedUnchanged: SyncServerNovelResult = { changed: false, metadataInstalled: false, chaptersAffected: 0 };
 
 const novel = { id: 3, name: "Novel", path: "/novel", pluginId: "source-a", sourceNovelId: "novel-a", cover: "https://source/cover.jpg", isLocal: false, inLibrary: false };
 beforeEach(() => {
@@ -33,7 +37,7 @@ beforeEach(() => {
   mocks.mutations.length = 0;
   mocks.isTauri = false;
   mocks.source.mockResolvedValue({ serverUrl: "http://original", workId: "work-a" });
-  mocks.refresh.mockReset().mockResolvedValue(true);
+  mocks.refresh.mockReset().mockResolvedValue(syncedChanged);
   mocks.refreshSource.mockReset().mockResolvedValue(false);
   mocks.cover.mockResolvedValue(undefined);
   mocks.plugin.mockReturnValue(undefined);
@@ -118,7 +122,7 @@ it("attempts source metadata even when the server refresh fails", async () => {
 });
 
 it("finishes a source refresh before a delayed optional server refresh", async () => {
-  let complete!: (value: boolean) => void;
+  let complete!: (value: SyncServerNovelResult) => void;
   mocks.refresh.mockImplementation(() => new Promise(resolve => { complete = resolve; }));
   mocks.plugin.mockReturnValue({ id: "source-a" });
   useNovelMetadata(3, novel);
@@ -127,13 +131,13 @@ it("finishes a source refresh before a delayed optional server refresh", async (
   await vi.waitFor(() => expect(finished).toHaveBeenCalledWith({ duplicateChapters: [] }));
   expect(mocks.check).toHaveBeenCalledOnce();
   expect((mocks.refresh.mock.calls[0]![2] as () => boolean)()).toBe(false);
-  complete(true);
+  complete(syncedChanged);
   await pending;
   await vi.waitFor(() => expect(mocks.queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["novel", "detail", 3] }));
 });
 
 it("reports a source failure before a delayed optional server refresh", async () => {
-  let complete!: (value: boolean) => void;
+  let complete!: (value: SyncServerNovelResult) => void;
   const failure = new Error("Source unavailable");
   mocks.refresh.mockImplementation(() => new Promise(resolve => { complete = resolve; }));
   mocks.plugin.mockReturnValue({ id: "source-a" });
@@ -142,7 +146,7 @@ it("reports a source failure before a delayed optional server refresh", async ()
   const rejected = vi.fn();
   const pending = mocks.mutations[1]!.mutationFn().catch(rejected);
   await vi.waitFor(() => expect(rejected).toHaveBeenCalledWith(failure));
-  complete(false);
+  complete(syncedUnchanged);
   await pending;
 });
 

@@ -299,7 +299,7 @@ async fn select_target_chapters(
         .collect()
 }
 
-async fn mark_work_running(pool: &SqlitePool, work_id: &str, total: i64) -> Result<bool, String> {
+async fn mark_work_running(pool: &SqlitePool, work_id: &str, total: i64) -> Result<u64, String> {
     let now = now_ms();
     sqlx::query(
         r#"
@@ -324,7 +324,7 @@ async fn mark_work_running(pool: &SqlitePool, work_id: &str, total: i64) -> Resu
     .bind(now)
     .execute(pool)
     .await
-    .map(|result| result.rows_affected() > 0)
+    .map(|result| result.rows_affected())
     .map_err(|err| format!("download cache: mark work running: {err}"))
 }
 
@@ -655,7 +655,7 @@ async fn run_download_cache_delete_work<R: Runtime>(
 
     let rows = select_target_chapters(&pool, &work).await?;
     let total = rows.len().min(i64::MAX as usize) as i64;
-    if !mark_work_running(&pool, &work.id, total).await? {
+    if mark_work_running(&pool, &work.id, total).await? == 0 {
         let current = get_work(&pool, &work.id).await?;
         if current.status == "cancelled" || current.cancel_requested {
             return Ok(DbMutationEnvelope {

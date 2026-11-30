@@ -80,7 +80,7 @@ it("keeps overrides on this device when the server does not advertise them", asy
   await syncWorkOverrides("http://server", "token");
   expect(await serverSupportsWorkOverrides("http://server")).toBe(false);
   expect(requests()).toEqual(["GET /capabilities"]);
-  expect(await pullWorkOverride("http://server", "token", 1, "id:plugin:/a")).toBe(false);
+  expect(await pullWorkOverride("http://server", "token", 1, "id:plugin:/a")).toEqual({ changed: false });
 });
 
 it("reads changed overrides into the works it has, then sends only what the server has not seen", async () => {
@@ -198,14 +198,14 @@ it("reads one work's override when it is opened, through its bound server", asyn
   const works = await import("./works");
   vi.mocked(works.contentWorkId).mockResolvedValueOnce("bound-work");
   mocks.merge.mockResolvedValue({ document: remote, changed: true });
-  expect(await pullWorkOverrideOnOpen(row.id)).toBe(true);
+  expect(await pullWorkOverrideOnOpen(row.id)).toEqual({ changed: true });
   expect(mocks.request.mock.calls.at(-1)!.slice(0, 2)).toEqual(["http://bound", "/works/bound-work/override"]);
 
   mocks.request.mockImplementation(async (_server: string, path: string) => {
     if (path === "/capabilities") return { workOverrideVersion: 1 };
     throw new ContentServerError(404);
   });
-  expect(await pullWorkOverrideOnOpen(row.id)).toBe(false);
+  expect(await pullWorkOverrideOnOpen(row.id)).toEqual({ changed: false });
 });
 
 it("dispatches norea-content-state-changed when remote overrides apply and reports override cursor support", async () => {

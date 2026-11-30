@@ -23,21 +23,21 @@ export interface AddRepositoryInput {
 }
 
 /**
- * Appends a repository after the others, enabled. Resolves false when the
- * URL is already in the list, which is left unchanged.
+ * Appends a repository after the others, enabled. Returns the affected row count
+ * (`1` when inserted, `0` when the URL is already in the list).
  */
 export async function addRepository(
   input: AddRepositoryInput,
-): Promise<boolean> {
+): Promise<number> {
   debugRepositoryQuery("add start", { url: input.url });
-  const added = await invokeDbMutation<boolean>("db_repo_add", {
+  const rowsAffected = await invokeDbMutation<number>("db_repo_add", {
     input: {
       url: input.url,
       name: input.name ?? null,
     },
   });
-  debugRepositoryQuery("add complete", { url: input.url, added });
-  return added;
+  debugRepositoryQuery("add complete", { url: input.url, rowsAffected });
+  return rowsAffected;
 }
 
 export async function setRepositoryEnabled(

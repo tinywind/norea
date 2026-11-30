@@ -55,7 +55,7 @@ fn store_chapter_media_file_consumes_source_path() {
 }
 
 #[test]
-fn media_path_from_chapter_dir_does_not_extract_archived_media() {
+fn media_path_in_chapter_dir_does_not_extract_archived_media() {
     let dir = tempfile::tempdir().expect("tempdir");
     let chapter_dir = dir.path().join("chapter");
     fs::create_dir_all(&chapter_dir).expect("create chapter dir");
@@ -70,8 +70,7 @@ fn media_path_from_chapter_dir_does_not_extract_archived_media() {
         archive.finish().expect("finish archive");
     }
 
-    let path =
-        media_path_from_chapter_dir(&chapter_dir, "page.png").expect("resolve archived media");
+    let path = media_path_in_chapter_dir(&chapter_dir, "page.png");
     let body = media_body_from_chapter_dir(&chapter_dir, "page.png")
         .expect("read archived media")
         .expect("archived media body");

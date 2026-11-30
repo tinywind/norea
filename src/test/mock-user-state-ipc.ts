@@ -17,7 +17,6 @@ import {
   chapterReference,
   chapterWork,
   hasUserStateSchema,
-  namespaceFor,
   recordCategoryInDb,
   recordChaptersInDb,
   recordClearedReadingProgressInDb,
@@ -448,42 +447,6 @@ export function createUserStateIpcHandler(options: UserStateIpcBridgeOptions) {
         };
       }
 
-      if (command === "db_user_state_bind_current_workspace") {
-        const binding = args.binding as UserStateBinding;
-        await options.runTransaction(async db => {
-          await assertUserStateAvailableInDb(db);
-          if (!binding.serverUrl || !binding.workspaceId || !binding.epoch) {
-            throw new Error(
-              "A complete personal state workspace is required.",
-            );
-          }
-          const [existing] = await db.select<{ namespace: string }[]>(
-            "SELECT namespace FROM user_state_workspace WHERE server_url=$1",
-            [binding.serverUrl],
-          );
-          if (existing) {
-            await requireBinding(db, binding);
-            return;
-          }
-          await db.execute(
-            "INSERT INTO user_state_workspace(server_url,namespace,workspace_id,epoch) VALUES($1,$2,$3,$4)",
-            [
-              binding.serverUrl,
-              namespaceFor(binding),
-              binding.workspaceId,
-              binding.epoch,
-            ],
-          );
-        });
-        return {
-          handled: true,
-          result: {
-            value: null,
-            effects: { userStateLedgerChanged: true },
-          } satisfies DbMutationEnvelope<null>,
-        };
-      }
-
       if (command === "db_category_insert") {
         const input = args.input as { name: string; sort?: number | null };
         await options.runTransaction(async db => {
@@ -518,10 +481,13 @@ export function createUserStateIpcHandler(options: UserStateIpcBridgeOptions) {
         const input = args.input as { name: string };
         await options.runTransaction(async db => {
           await stableCategoryIdInDb(db, id);
-          await db.execute(
+          const result = await db.execute(
             "UPDATE category SET name = $2 WHERE id = $1 AND is_system = 0",
             [id, input.name],
           );
+          if (result.rowsAffected === 0) {
+            throw new Error("novel-category:category-not-found");
+          }
           await recordCategoryInDb(db, id);
         });
         return {

@@ -4,8 +4,14 @@ vi.mock("../components/PdfReaderContent", () => ({
   PdfReaderContent: vi.fn(),
 }));
 
+import { NovelMergeResourceNotFoundError } from "../lib/novel-merge";
+import {
+  NovelMergePluginNotInstalledError,
+  NovelMergePreviewValidationError,
+} from "../lib/plugins/novel-merge-preview";
 import {
   filterMergeTargetSearchResult,
+  formatNovelMergeError,
   validateNovelMergeDecisions,
   type NovelMergeChapterDecision,
   type NovelMergeDecisionSourceChapter,
@@ -112,5 +118,27 @@ describe("validateNovelMergeDecisions", () => {
     expect(result.unknownSourceChapterIds).toEqual([99]);
     expect(result.unknownTargetPathSourceChapterIds).toEqual([12]);
     expect(result.undecidedSourceChapterIds).toEqual([13]);
+  });
+});
+
+describe("formatNovelMergeError", () => {
+  const t = (key: string) => key;
+
+  it("maps missing novel, uninstalled plugin, and preview validation errors to locale keys", () => {
+    expect(
+      formatNovelMergeError(new NovelMergePreviewValidationError("bad preview"), t),
+    ).toBe("novelMerge.findTarget.previewInvalid");
+    expect(
+      formatNovelMergeError(new NovelMergePluginNotInstalledError("missing-plugin"), t),
+    ).toBe("novelMerge.error.targetPluginNotInstalled");
+    expect(
+      formatNovelMergeError(new NovelMergeResourceNotFoundError("source-novel-not-found"), t),
+    ).toBe("novelMerge.error.sourceNotFound");
+    expect(
+      formatNovelMergeError(new NovelMergeResourceNotFoundError("target-plugin-not-installed"), t),
+    ).toBe("novelMerge.error.targetPluginNotInstalled");
+    expect(formatNovelMergeError(new Error("Unexpected error"), t)).toBe(
+      "Unexpected error",
+    );
   });
 });

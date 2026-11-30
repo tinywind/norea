@@ -37,7 +37,8 @@ export function readerChapterQueryOptions(chapterId: number) {
       signal.throwIfAborted();
       const reconciledChapter = await getChapterById(chapterId, "committed");
       signal.throwIfAborted();
-      return { ...(reconciledChapter ?? chapter), content };
+      if (!reconciledChapter) return null;
+      return { ...reconciledChapter, content };
     },
   });
 }

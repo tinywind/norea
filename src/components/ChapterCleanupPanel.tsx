@@ -9,6 +9,7 @@ import {
   type ChapterCleanupFilters, type ChapterCleanupPreview, type ChapterCleanupServerMode, type ChapterCleanupSkipReason,
 } from "../lib/chapter-cleanup";
 import { listGoalProtectedChapterIds } from "../lib/download-goals/goal-protection";
+import { describeError } from "../lib/errors";
 import { enqueueChapterCleanup, type ChapterCleanupResult } from "../lib/tasks/chapter-cleanup";
 import { taskScheduler } from "../lib/tasks/scheduler";
 import { useContentSyncStore } from "../store/content-sync";
@@ -89,6 +90,11 @@ export function ChapterCleanupPanel({ opened, onClose }: { opened: boolean; onCl
   }, [serverSetting]);
   useEffect(() => () => { inspection.current?.abort(); }, []);
   const changeFilters = (next: ChapterCleanupFilters) => { clearPreview(); setResult(null); setError(null); setFilters(next); };
+  const reportCleanupError = (phase: "preview" | "execute", cause: unknown) => {
+    const detail = cleanupFailureDetail(describeError(cause)).trim();
+    console.warn(`[chapter-cleanup] ${phase} failed`, detail || cause);
+    setError(detail ? `${t("chapterCleanup.failed")} (${detail})` : t("chapterCleanup.failed"));
+  };
   const createPreview = async () => {
     clearPreview(); setResult(null); setError(null); setChecked(0);
     const controller = new AbortController(); inspection.current = controller; setInspecting(true);
@@ -96,7 +102,7 @@ export function ChapterCleanupPanel({ opened, onClose }: { opened: boolean; onCl
       const next = await previewChapterCleanup(filters, controller.signal, setChecked);
       const kept = await listGoalProtectedChapterIds([...new Set(next.targets.map(target => target.candidate.identity.novel.id))]);
       if (!controller.signal.aborted) { setGoalKeptIds(kept); setPreview(next); }
-    } catch { if (!controller.signal.aborted) setError(t("chapterCleanup.failed")); }
+    } catch (cause) { if (!controller.signal.aborted) reportCleanupError("preview", cause); }
     finally { if (inspection.current === controller) { inspection.current = null; setInspecting(false); } }
   };
   const approved = preview ? approveChapterCleanupTargets(preview, goalKeptIds, approval) : null;
@@ -113,7 +119,7 @@ export function ChapterCleanupPanel({ opened, onClose }: { opened: boolean; onCl
       for (const key of ["novel", "chapter", "category", "download-cache", "content-server"]) void queryClient.invalidateQueries({ queryKey: [key] });
       const deleted = finished.results.filter(item => item.status === "deleted").map(item => item.chapterId);
       if (deleted.length) await offerToStopDownloadGoals(deleted);
-    } catch { setError(t("chapterCleanup.failed")); }
+    } catch (cause) { reportCleanupError("execute", cause); }
     finally { taskId.current = null; setRunning(false); setPreview(null); }
   };
   const groups = useMemo(() => {

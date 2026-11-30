@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ChapterStorageError, isChapterStorageError } from "../chapter-storage-error";
+import { describeError } from "../errors";
 import { isMediaAbortError } from "./errors";
 import {
   type NativeStreamInfo,
@@ -76,14 +77,13 @@ export async function writeChapterMediaManifest({
 
 export async function readChapterMediaManifest(
   context: ChapterMediaStorageContext,
-  strict = false,
 ): Promise<ChapterMediaManifest> {
   try {
     const raw = await invoke<string | null>("chapter_media_read_manifest", {
       chapterId: context.chapterId,
       ...chapterMediaContextArgs(context),
     });
-    return parseChapterMediaManifest(raw, strict);
+    return parseChapterMediaManifest(raw);
   } catch (error) {
     if (isMediaAbortError(error) || isChapterStorageError(error)) throw error;
     throw new ChapterStorageError("read media manifest", error);
@@ -317,15 +317,51 @@ export async function prepareLocalChapterMediaSources(
   return resolved;
 }
 
-export async function resolveLocalChapterMediaSrc(
+const CHAPTER_MEDIA_NOT_FOUND_ERROR =
+  /chapter media: (?:file not found|reader media source not found)/i;
+
+export class ChapterMediaNotFoundError extends Error {
+  readonly code = "chapter-media-not-found" as const;
+
+  constructor(src: string, cause?: unknown) {
+    super(
+      `Local chapter media not found: ${src}`,
+      cause !== undefined ? { cause } : undefined,
+    );
+    this.name = "ChapterMediaNotFoundError";
+  }
+}
+
+export function isChapterMediaNotFoundError(
+  value: unknown,
+): value is ChapterMediaNotFoundError {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    (value as { code?: unknown }).code === "chapter-media-not-found"
+  );
+}
+
+/**
+ * Resolves a local chapter media reference or throws explicitly, distinguishing
+ * missing media (`ChapterMediaNotFoundError`) from storage and IPC failures.
+ */
+export async function requireLocalChapterMediaSrc(
   src: string,
   context?: ChapterMediaStorageContext,
-): Promise<string | null> {
+): Promise<string> {
   const fileName = localChapterMediaFileName(src, context);
-  if (!fileName) return src.startsWith(LOCAL_MEDIA_SRC_PREFIX) ? null : src;
+  if (!fileName) {
+    if (src.startsWith(LOCAL_MEDIA_SRC_PREFIX) || src.trim() === "") {
+      throw new ChapterMediaNotFoundError(src);
+    }
+    return src;
+  }
   if (!isTauriRuntime()) return src;
   if (isAndroidRuntime()) {
-    if (!hasStorageContext(context)) return null;
+    if (!hasStorageContext(context)) {
+      throw new ChapterMediaNotFoundError(src);
+    }
     const archivePath = androidChapterMediaArchiveRelativePathForContext(context);
     try {
       await invoke("chapter_media_prepare_reader_cache", {
@@ -334,8 +370,11 @@ export async function resolveLocalChapterMediaSrc(
         mediaRelativePath: androidChapterMediaRelativePathForContext(context),
       });
       return androidReaderLocalChapterMediaSrc(fileName, archivePath);
-    } catch {
-      return null;
+    } catch (error) {
+      if (CHAPTER_MEDIA_NOT_FOUND_ERROR.test(describeError(error))) {
+        throw new ChapterMediaNotFoundError(src, error);
+      }
+      throw error instanceof Error ? error : new Error(describeError(error));
     }
   }
   try {
@@ -346,7 +385,29 @@ export async function resolveLocalChapterMediaSrc(
         context,
       ),
     );
-  } catch {
+  } catch (error) {
+    if (CHAPTER_MEDIA_NOT_FOUND_ERROR.test(describeError(error))) {
+      throw new ChapterMediaNotFoundError(src, error);
+    }
+    throw error instanceof Error ? error : new Error(describeError(error));
+  }
+}
+
+export async function resolveLocalChapterMediaSrc(
+  src: string,
+  context?: ChapterMediaStorageContext,
+): Promise<string | null> {
+  const fileName = localChapterMediaFileName(src, context);
+  if (!fileName) return src.startsWith(LOCAL_MEDIA_SRC_PREFIX) ? null : src;
+  try {
+    return await requireLocalChapterMediaSrc(src, context);
+  } catch (error) {
+    if (!isChapterMediaNotFoundError(error)) {
+      console.warn("[chapter-media] failed to resolve local chapter media", {
+        error: describeError(error),
+        fileName,
+      });
+    }
     return null;
   }
 }

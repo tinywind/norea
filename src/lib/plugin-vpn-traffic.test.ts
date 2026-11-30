@@ -12,7 +12,6 @@ import { checkPluginVpnHealth, getPluginVpnStatus, type PluginVpnStatus } from "
 import { requestPluginVpnRecovery } from "./plugin-vpn-lifecycle";
 import { useNetworkStore, NetworkUnavailableError } from "./network";
 import {
-  isPluginVpnUnavailableError,
   PLUGIN_VPN_READY_TIMEOUT_MS,
   waitForPluginVpnReady,
 } from "./plugin-vpn-traffic";
@@ -62,7 +61,26 @@ describe("plugin VPN traffic readiness", () => {
 
   it("treats authentication errors as requiring user action", async () => {
     statusMock.mockResolvedValue({ ...CONNECTED, phase: "error", error: "AUTH_FAILED" });
-    await expect(waitForPluginVpnReady()).rejects.toMatchObject({ retryable: false });
+    await expect(waitForPluginVpnReady()).rejects.toMatchObject({
+      code: "plugin-vpn-unavailable",
+      retryable: false,
+      message: expect.stringContaining("AUTH_FAILED"),
+    });
+    expect(recoveryMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves non-retryable VPN health-check error details", async () => {
+    statusMock.mockResolvedValue(CONNECTED);
+    healthMock.mockResolvedValueOnce({
+      ...CONNECTED,
+      phase: "error",
+      error: "AUTH_FAILED: invalid credentials",
+    });
+    await expect(waitForPluginVpnReady()).rejects.toMatchObject({
+      code: "plugin-vpn-unavailable",
+      retryable: false,
+      message: expect.stringContaining("AUTH_FAILED: invalid credentials"),
+    });
     expect(recoveryMock).not.toHaveBeenCalled();
   });
   it("leaves explicitly disabled traffic alone without native IPC", async () => {
@@ -213,7 +231,11 @@ describe("plugin VPN traffic readiness", () => {
 
   it("does not treat a failed status lookup as permission to fetch directly", async () => {
     statusMock.mockRejectedValue(new Error("bridge unavailable"));
-    await expect(waitForPluginVpnReady()).rejects.toSatisfy(isPluginVpnUnavailableError);
+    await expect(waitForPluginVpnReady()).rejects.toMatchObject({
+      code: "plugin-vpn-unavailable",
+      retryable: true,
+      message: expect.stringContaining("bridge unavailable"),
+    });
     expect(vi.getTimerCount()).toBe(0);
   });
 });

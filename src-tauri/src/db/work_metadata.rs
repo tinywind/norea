@@ -2390,14 +2390,6 @@ pub async fn list_sync_files_from_pool(
         .collect())
 }
 
-fn optional_media_root(app: &AppHandle) -> Result<Option<PathBuf>, String> {
-    #[cfg(target_os = "android")]
-    if crate::chapter_media::configured_storage_root_value(app)?.is_none() {
-        return Ok(None);
-    }
-    crate::chapter_media::media_root(app).map(Some)
-}
-
 #[tauri::command]
 pub async fn db_work_metadata_restore_directories(
     app: AppHandle,
@@ -2406,7 +2398,7 @@ pub async fn db_work_metadata_restore_directories(
 ) -> Result<RestoredWorkMetadataDirectoriesDto, String> {
     let register = register_native.unwrap_or(true);
     let root = if register {
-        optional_media_root(&app)?
+        crate::chapter_media::optional_media_root(&app)?
     } else {
         None
     };
@@ -2472,47 +2464,6 @@ pub async fn db_work_metadata_apply_scanned_downloads(
                 .await
             })
         },
-    )
-    .await
-}
-
-#[tauri::command]
-pub async fn db_work_metadata_refresh_stored_downloads(
-    app: AppHandle,
-    databases: State<'_, AppDatabase>,
-    novel_id: i64,
-    skipped_chapter_ids: Option<Vec<i64>>,
-) -> Result<DbMutationEnvelope<()>, String> {
-    let Some(directory): Option<String> = sqlx::query_scalar(
-        "SELECT directory FROM work_metadata_file_cache WHERE novel_id = ?1",
-    )
-    .bind(novel_id)
-    .fetch_optional(databases.writer())
-    .await
-    .map_err(|err| format!("db work metadata: lookup directory for refresh: {err}"))?
-    else {
-        return Ok(DbMutationEnvelope {
-            value: (),
-            effects: DbMutationEffects::default(),
-        });
-    };
-
-    let root = crate::chapter_media::media_root(&app)?;
-    let root_for_scan = root.clone();
-    let dir_for_scan = directory.clone();
-    let chapters = tauri::async_runtime::spawn_blocking(move || {
-        list_stored_novel_chapters_at(&root_for_scan, &dir_for_scan)
-    })
-    .await
-    .map_err(|err| format!("work metadata: chapter scan task: {err}"))??;
-
-    db_work_metadata_apply_scanned_downloads(
-        app,
-        databases,
-        novel_id,
-        directory,
-        chapters,
-        skipped_chapter_ids,
     )
     .await
 }
@@ -4262,7 +4213,7 @@ pub async fn db_startup_recover_work_metadata(
     rebuild: Option<bool>,
 ) -> Result<DbMutationEnvelope<WorkMetadataRecoveryProgressDto>, String> {
     let token = recovery_state.start_generation();
-    let root = optional_media_root(&app)?;
+    let root = crate::chapter_media::optional_media_root(&app)?;
     let app_for_events = app.clone();
     recover_work_metadata_at(
         databases.writer(),

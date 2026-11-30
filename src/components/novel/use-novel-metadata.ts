@@ -141,8 +141,8 @@ export function useNovelMetadata(
       // Keep the server metadata sync silent alongside a source task; without a source plugin,
       // run the server sync itself through the scheduler so it is visible and cancellable in the queue.
       const serverRefresh = plugin
-        ? syncServerNovelOnOpen(novel.id, undefined, () => !sourceRefreshed, serverTimeoutSeconds).then(changed => {
-            if (changed) invalidateNovelMetadataRefresh();
+        ? syncServerNovelOnOpen(novel.id, undefined, () => !sourceRefreshed, serverTimeoutSeconds).then(result => {
+            if (result.changed) invalidateNovelMetadataRefresh();
             return null;
           }, error => ({ error }))
         : null;
@@ -168,9 +168,9 @@ export function useNovelMetadata(
               priority: "user",
               title: taskTitle,
               run: async (signal) => {
-                const changed = await syncServerNovelOnOpen(novel.id, signal, () => !sourceRefreshed, serverTimeoutSeconds);
-                if (changed) invalidateNovelMetadataRefresh();
-                return changed;
+                const result = await syncServerNovelOnOpen(novel.id, signal, () => !sourceRefreshed, serverTimeoutSeconds);
+                if (result.changed) invalidateNovelMetadataRefresh();
+                return result;
               },
             }).promise;
           }

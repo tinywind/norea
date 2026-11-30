@@ -1,5 +1,6 @@
 import { usePluginVpnStore } from "../store/plugin-vpn";
 import { requestAbortedError } from "./abort";
+import { describeError } from "./errors";
 import { requireNetworkOnline, isNetworkOnline, NetworkUnavailableError, useNetworkStore } from "./network";
 import {
   checkPluginVpnHealth,
@@ -121,7 +122,7 @@ export function waitForPluginVpnReady(
               return;
             }
             if (checked.error && !isRetryablePluginVpnError(checked.error)) {
-              fail(new PluginVpnUnavailableError(false));
+              fail(new PluginVpnUnavailableError(false, checked.error));
               return;
             }
             if (Date.now() >= deadline) {
@@ -142,7 +143,7 @@ export function waitForPluginVpnReady(
           return;
         }
         if (status.error && !isRetryablePluginVpnError(status.error)) {
-          fail(new PluginVpnUnavailableError(false));
+          fail(new PluginVpnUnavailableError(false, status.error));
           return;
         }
         if (Date.now() >= deadline) {
@@ -152,9 +153,9 @@ export function waitForPluginVpnReady(
         waited = true;
         requestPluginVpnRecovery();
         if (active) pollTimer = setTimeout(() => void poll(), PLUGIN_VPN_STATUS_POLL_MS);
-      } catch {
+      } catch (error) {
         // An unavailable status bridge cannot establish a safe network route.
-        fail(new PluginVpnUnavailableError());
+        fail(new PluginVpnUnavailableError(true, describeError(error)));
       }
     };
     if (signal?.aborted) abort();

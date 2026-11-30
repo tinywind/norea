@@ -345,7 +345,7 @@ pub struct RecentlyReadEntryDto {
     pub read_at: i64,
     pub progress: f64,
     pub plugin_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub novel_source_novel_id: Option<String>,
     pub novel_name: String,
     pub novel_cover: Option<String>,

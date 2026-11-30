@@ -24,9 +24,9 @@ vi.mock("../../db/queries/novel-download-goal", () => ({
   setNovelDownloadGoal: vi.fn(async (id: number, goal: { kind: string } | null) => {
     if (goal?.kind === "none") mocks.stopped.add(id);
     else mocks.stopped.delete(id);
-    return true;
+    return 1;
   }),
-  resumeStoppedNovelDownloadGoal: vi.fn(async (id: number) => mocks.stopped.delete(id)),
+  resumeStoppedNovelDownloadGoal: vi.fn(async (id: number) => (mocks.stopped.delete(id) ? 1 : 0)),
   excludeChaptersFromDownloadGoals: vi.fn(async (ids: readonly number[]) => { for (const id of ids) mocks.excluded.add(id); }),
   listDownloadGoalExcludedChapterIds: vi.fn(async () => [...mocks.excluded]),
 }));

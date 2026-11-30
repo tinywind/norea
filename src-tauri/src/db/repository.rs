@@ -164,7 +164,7 @@ pub async fn list_repositories(
 pub async fn add_repository(
     db: &AppDatabase,
     input: AddRepositoryInput,
-) -> Result<DbMutationEnvelope<bool>, String> {
+) -> Result<DbMutationEnvelope<u64>, String> {
     with_write_tx(db.writer(), repo_tx_options(), move |conn, _ctx| {
         Box::pin(async move {
             let result = sqlx::query(
@@ -177,7 +177,7 @@ pub async fn add_repository(
             .execute(&mut *conn)
             .await
             .map_err(|err| format!("db_repo_add: {err}"))?;
-            Ok(result.rows_affected() > 0)
+            Ok(result.rows_affected())
         })
     })
     .await
@@ -428,7 +428,7 @@ pub async fn db_repo_list(
 pub async fn db_repo_add(
     db: State<'_, AppDatabase>,
     input: AddRepositoryInput,
-) -> Result<DbMutationEnvelope<bool>, String> {
+) -> Result<DbMutationEnvelope<u64>, String> {
     add_repository(db.inner(), input).await
 }
 
@@ -540,7 +540,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(first.value);
+        assert_eq!(first.value, 1);
 
         let duplicate = add_repository(
             db,
@@ -551,7 +551,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(!duplicate.value);
+        assert_eq!(duplicate.value, 0);
 
         let second = add_repository(
             db,
@@ -562,7 +562,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(second.value);
+        assert_eq!(second.value, 1);
 
         let third = add_repository(
             db,
@@ -573,7 +573,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(third.value);
+        assert_eq!(third.value, 1);
 
         let listed = list_repositories(db, ReadMode::Committed).await.unwrap();
         assert_eq!(

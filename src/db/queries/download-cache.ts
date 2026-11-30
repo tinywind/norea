@@ -11,13 +11,17 @@ export interface DownloadCacheDeleteWork {
   id: string;
   scope: DownloadCacheDeleteScope;
   targetIds: number[];
-  title?: string;
+  title?: string | null;
   status: string;
   total: number;
   completed: number;
   failed: number;
   error?: string | null;
   cancelRequested: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+  startedAtMs: number | null;
+  finishedAtMs: number | null;
 }
 
 export interface DownloadCacheDeleteResult {

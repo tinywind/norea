@@ -224,9 +224,9 @@ export interface AddedRepository {
  */
 export async function addPluginRepository(url: string): Promise<AddedRepository> {
   const items = await pluginManager.fetchRepository(url);
-  const added = await addRepository({ url });
+  const rowsAffected = await addRepository({ url });
   await setCachedRepoIndex(url, items);
-  return { added, items };
+  return { added: rowsAffected > 0, items };
 }
 
 export function isMultiSourcePlugin(item: PluginItem): boolean {

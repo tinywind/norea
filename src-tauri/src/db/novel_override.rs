@@ -477,6 +477,7 @@ pub async fn store_novel_override_in_tx(
 }
 
 /// A local user edit: the new entry always outlives the entry it replaces.
+#[cfg(test)]
 pub async fn set_novel_override_field_in_tx(
     root: Option<&Path>,
     conn: &mut SqliteConnection,
@@ -957,42 +958,13 @@ pub async fn db_novel_override_read_cover(
     novel_id: i64,
     mode: Option<ReadMode>,
 ) -> Result<Option<NovelOverrideCoverBytesDto>, String> {
-    let root = crate::chapter_media::media_root(&app).ok();
+    let root = crate::chapter_media::optional_media_root(&app)?;
     let mut conn = db
         .pool_for(mode.unwrap_or_default())
         .acquire()
         .await
         .map_err(|err| format!("db novel override: acquire connection: {err}"))?;
     read_novel_override_cover_in_conn(root.as_deref(), &mut conn, novel_id).await
-}
-
-#[tauri::command]
-pub async fn db_novel_override_set_field(
-    app: AppHandle,
-    db: State<'_, AppDatabase>,
-    novel_id: i64,
-    field: String,
-    value: JsonValue,
-    updated_at: i64,
-) -> Result<DbMutationEnvelope<WorkOverrideV1Dto>, String> {
-    let root = crate::chapter_media::media_root(&app).ok();
-    let mut opts = TxOptions::with_app_metadata(app);
-    opts.busy_begin_retries = 3;
-    with_write_tx(db.pool_for(ReadMode::Queued), opts, move |conn, ctx| {
-        Box::pin(async move {
-            set_novel_override_field_in_tx(
-                root.as_deref(),
-                conn,
-                ctx,
-                novel_id,
-                &field,
-                value,
-                updated_at,
-            )
-            .await
-        })
-    })
-    .await
 }
 
 #[tauri::command]
@@ -1004,7 +976,11 @@ pub async fn db_novel_override_update(
     cover: Option<NovelOverrideCoverActionDto>,
     updated_at: i64,
 ) -> Result<DbMutationEnvelope<WorkOverrideV1Dto>, String> {
-    let root = crate::chapter_media::media_root(&app).ok();
+    let root = if matches!(cover, Some(NovelOverrideCoverActionDto::Set { .. })) {
+        Some(crate::chapter_media::media_root(&app)?)
+    } else {
+        crate::chapter_media::optional_media_root(&app)?
+    };
     let mut opts = TxOptions::with_app_metadata(app);
     opts.busy_begin_retries = 3;
     with_write_tx(db.pool_for(ReadMode::Queued), opts, move |conn, ctx| {
@@ -1035,7 +1011,7 @@ pub async fn db_novel_override_merge(
     if document.schema_version != 1 {
         return Err("work override: unsupported version".to_string());
     }
-    let root = crate::chapter_media::media_root(&app).ok();
+    let root = crate::chapter_media::optional_media_root(&app)?;
     let mut opts = TxOptions::with_app_metadata(app);
     opts.busy_begin_retries = 3;
     with_write_tx(db.pool_for(ReadMode::Queued), opts, move |conn, ctx| {

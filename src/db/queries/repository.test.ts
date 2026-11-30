@@ -57,12 +57,12 @@ describe("listRepositories", () => {
 });
 
 describe("addRepository", () => {
-  it("forwards normalized input to db_repo_add and returns insertion flag", async () => {
-    router.mockMutation("db_repo_add", true);
+  it("forwards normalized input to db_repo_add and returns affected row count", async () => {
+    router.mockMutation("db_repo_add", 1);
 
     await expect(
       addRepository({ url: "https://example.test/p.json", name: "Demo" }),
-    ).resolves.toBe(true);
+    ).resolves.toBe(1);
 
     expect(router.calls[0]).toEqual({
       command: "db_repo_add",
@@ -72,11 +72,11 @@ describe("addRepository", () => {
   });
 
   it("normalizes omitted repository name to null and reports duplicates", async () => {
-    router.mockMutation("db_repo_add", false);
+    router.mockMutation("db_repo_add", 0);
 
     await expect(
       addRepository({ url: "https://example.test/p.json" }),
-    ).resolves.toBe(false);
+    ).resolves.toBe(0);
     expect(router.calls[0]).toEqual({
       command: "db_repo_add",
       args: { input: { url: "https://example.test/p.json", name: null } },

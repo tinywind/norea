@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Group, Loader, Text } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { notifications } from "@mantine/notifications";
 import { PageFrame, PageHeader, StateView } from "../components/AppFrame";
 import {
@@ -19,12 +19,17 @@ import { getNovelById } from "../db/queries/novel";
 import { useTranslation, type TranslationKey } from "../i18n";
 import { usePageBackNavigation } from "../lib/android-back-navigation";
 import {
+  findPreviousAppHistoryEntry,
+  trimAppNavigationHistoryTo,
+} from "../lib/navigation-history";
+import {
   globalSearch,
   type GlobalSearchResult,
 } from "../lib/plugins/global-search";
 import { pluginManager } from "../lib/plugins/manager";
 import {
   enqueueNovelMergeTargetPreviewTask,
+  NovelMergePluginNotInstalledError,
   NovelMergePreviewValidationError,
 } from "../lib/plugins/novel-merge-preview";
 import type { SourceNovel } from "../lib/plugins/types";
@@ -34,6 +39,7 @@ import {
 } from "../lib/tasks/scheduler";
 import {
   executeNovelMerge,
+  NovelMergeResourceNotFoundError,
   type NovelMergeChapterDecision,
 } from "../lib/novel-merge";
 import {
@@ -191,9 +197,44 @@ interface NovelMergePageProps {
   sourceNovelId: number;
 }
 
+export function formatNovelMergeError(
+  error: unknown,
+  t: (key: TranslationKey) => string,
+): string {
+  if (error instanceof NovelMergePreviewValidationError) {
+    return t("novelMerge.findTarget.previewInvalid");
+  }
+  if (error instanceof NovelMergePluginNotInstalledError) {
+    return t("novelMerge.error.targetPluginNotInstalled");
+  }
+  if (error instanceof NovelMergeResourceNotFoundError) {
+    return t(
+      error.code === "source-novel-not-found"
+        ? "novelMerge.error.sourceNotFound"
+        : "novelMerge.error.targetPluginNotInstalled",
+    );
+  }
+  return describeError(error);
+}
+
+function isNovelHrefForId(href: string, novelId: number): boolean {
+  try {
+    const parsed = new URL(href, "http://norea.local");
+    return (
+      parsed.pathname === "/novel" &&
+      Number(parsed.searchParams.get("id")) === novelId
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function NovelMergePage({ sourceNovelId }: NovelMergePageProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const currentHref = useRouterState({
+    select: (state) => state.location.href,
+  });
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const initializedSearchRef = useRef(false);
@@ -430,7 +471,27 @@ export function NovelMergePage({ sourceNovelId }: NovelMergePageProps) {
 
   const catalogChanged = mergeNovel.isError && describeError(mergeNovel.error).includes("NOVEL_MERGE_CATALOG_CHANGED");
 
+  function leaveWithoutSourceNovel(): void {
+    const directTarget = findPreviousAppHistoryEntry(currentHref, ["/novel-merge"]);
+    const target =
+      directTarget &&
+      sourceNovelId > 0 &&
+      isNovelHrefForId(directTarget.href, sourceNovelId)
+        ? findPreviousAppHistoryEntry(currentHref, ["/novel-merge", "/novel"])
+        : directTarget;
+    if (target) {
+      trimAppNavigationHistoryTo(target);
+      window.history.go(-target.steps);
+      return;
+    }
+    void navigate({ replace: true, to: "/" });
+  }
+
   function backToSourceNovel(): void {
+    if (sourceNovelId <= 0 || !sourceNovel) {
+      leaveWithoutSourceNovel();
+      return;
+    }
     void navigate({
       replace: true,
       search: { id: sourceNovelId },
@@ -517,6 +578,7 @@ export function NovelMergePage({ sourceNovelId }: NovelMergePageProps) {
             color="warn"
             title={t("novelMerge.missingSource")}
             message={t("novelMerge.missingSourceDescription")}
+            action={{ label: t("common.back"), onClick: backToSourceNovel }}
           />
         </PageFrame>
       </div>
@@ -656,9 +718,7 @@ export function NovelMergePage({ sourceNovelId }: NovelMergePageProps) {
           }
           previewError={
             previewTarget.isError
-              ? previewTarget.error instanceof NovelMergePreviewValidationError
-                ? t("novelMerge.findTarget.previewInvalid")
-                : describeError(previewTarget.error)
+              ? formatNovelMergeError(previewTarget.error, t)
               : null
           }
           previewingKey={previewingKey}
@@ -696,8 +756,8 @@ export function NovelMergePage({ sourceNovelId }: NovelMergePageProps) {
         <MergeConfirmStep
           compositionSummary={compositionSummary}
           error={catalogChanged
-            ? [t("novelMerge.catalog.changed"), previewTarget.isError ? describeError(previewTarget.error) : null].filter(Boolean).join("\n")
-            : mergeNovel.isError ? describeError(mergeNovel.error) : null}
+            ? [t("novelMerge.catalog.changed"), previewTarget.isError ? formatNovelMergeError(previewTarget.error, t) : null].filter(Boolean).join("\n")
+            : mergeNovel.isError ? formatNovelMergeError(mergeNovel.error, t) : null}
           onReloadCatalog={catalogChanged ? () => {
             if (!previewTarget.isPending) previewTarget.mutate({ ...selectedTarget, preserveComposition: true });
           } : undefined}

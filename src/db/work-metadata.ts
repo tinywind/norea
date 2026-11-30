@@ -151,7 +151,6 @@ export async function restoreWorkMetadataDirectoriesFromRust(
     chapters: Array<{ id: number; directory: string }>;
   }>("db_work_metadata_restore_directories", {
     registerNative,
-    readMode: "queued",
   });
   const changedFiles = files.filter(
     (file) => resolvedNovelStorageDir(file.novelId) !== file.directory,

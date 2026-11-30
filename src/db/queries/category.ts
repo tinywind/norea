@@ -57,10 +57,18 @@ export async function updateCategory(
 ): Promise<void> {
   assertManualCategoryId(id);
   const name = normalizeCategoryName(input.name);
-  await invokeDbMutation("db_category_update", {
-    id,
-    input: { name },
-  });
+  try {
+    await invokeDbMutation("db_category_update", {
+      id,
+      input: { name },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes("novel-category:category-not-found")) {
+      throw new NovelCategoryError("category-not-found");
+    }
+    throw error;
+  }
 }
 
 export async function reorderCategories(

@@ -31,6 +31,15 @@ export class NovelMergePreviewValidationError extends Error {
   }
 }
 
+export class NovelMergePluginNotInstalledError extends Error {
+  readonly code = "plugin-not-installed" as const;
+
+  constructor(readonly pluginId: string) {
+    super(`Plugin '${pluginId}' is not installed.`);
+    this.name = "NovelMergePluginNotInstalledError";
+  }
+}
+
 const createPreviewError = (message: string) =>
   new NovelMergePreviewValidationError(message);
 
@@ -74,7 +83,7 @@ export function enqueueNovelMergeTargetPreviewTask({
 }: EnqueueNovelMergeTargetPreviewOptions): TaskHandle<SourceNovel> {
   const plugin = manager.getPlugin(pluginId);
   if (!plugin) {
-    throw new Error(`Plugin '${pluginId}' is not installed.`);
+    throw new NovelMergePluginNotInstalledError(pluginId);
   }
 
   return enqueueSourceTask<SourceNovel>({

@@ -37,14 +37,18 @@ export class AndroidAllFilesAccessRequiredError extends Error {
 }
 
 /**
- * Resolves true when Norea may use the storage folder: All files access is granted, or the
- * device predates it. Otherwise opens the permission screen and resolves with the answer once
- * the user returns to Norea.
+ * Resolves when Norea may use the storage folder: All files access is granted, or the device
+ * predates it. Otherwise opens the permission screen, waits for the user to return, and throws
+ * `AndroidAllFilesAccessRequiredError` if permission is still unavailable or denied.
  */
-export async function ensureAndroidAllFilesAccess(): Promise<boolean> {
+export async function ensureAndroidAllFilesAccess(): Promise<void> {
   const granted = androidAllFilesAccessGranted();
-  if (granted !== false) return true;
-  if (!requestAndroidAllFilesAccess()) return false;
+  if (granted !== false) return;
+  if (!requestAndroidAllFilesAccess()) {
+    throw new AndroidAllFilesAccessRequiredError();
+  }
   await new Promise<void>((resolve) => window.addEventListener("norea-app-resumed", () => resolve(), { once: true }));
-  return androidAllFilesAccessGranted() === true;
+  if (androidAllFilesAccessGranted() !== true) {
+    throw new AndroidAllFilesAccessRequiredError();
+  }
 }

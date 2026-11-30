@@ -16,22 +16,22 @@ export async function cacheServerChapters(
   novelId: number,
   chapters: readonly ServerChapterSummary[],
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<number> {
   signal?.throwIfAborted();
-  if (chapters.length === 0) return false;
-  let changed = false;
+  if (chapters.length === 0) return 0;
+  let rowsAffected = 0;
   for (let offset = 0; offset < chapters.length; offset += 100) {
     if (signal?.aborted) break;
     const batch = chapters.slice(offset, offset + 100);
-    const batchChanged = await invokeDbMutation<boolean>(
+    const batchRowsAffected = await invokeDbMutation<number>(
       "db_content_sync_cache_server_chapters",
       { novelId, chapters: batch },
     );
-    changed ||= batchChanged;
+    rowsAffected += batchRowsAffected;
   }
   // Report navigation cancellation after committing already cached chapters.
   signal?.throwIfAborted();
-  return changed;
+  return rowsAffected;
 }
 
 export async function readContentSyncCache(key: string): Promise<string | null> {
@@ -211,9 +211,9 @@ export async function readContentJournal(
   });
 }
 
-/** Journals a source fetch under `source-download:<identity>` so content sync can tell it from a copy of a deleted server chapter. */
-export async function recordContentSourceDownload(chapterId: number): Promise<boolean> {
-  return invokeDbMutation<boolean>("db_content_sync_record_source_download", { chapterId });
+/** Journals a source fetch under `source-download:<identity>` so content sync can tell it from a copy of a deleted server chapter. Returns affected journal row count. */
+export async function recordContentSourceDownload(chapterId: number): Promise<number> {
+  return invokeDbMutation<number>("db_content_sync_record_source_download", { chapterId });
 }
 
 const NOVEL_MIGRATION_CACHE_PREFIX = "norea-content-novel-migration:";

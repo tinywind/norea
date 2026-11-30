@@ -38,12 +38,12 @@ export function useServerNovelSync(id: number, active: boolean, name: string) {
     setSourceError(null);
     let sourceRefreshed = false;
     void (async () => {
-      try { if (await syncServerNovelOnOpen(id, controller.signal, () => !sourceRefreshed)) await invalidate(); }
+      try { if ((await syncServerNovelOnOpen(id, controller.signal, () => !sourceRefreshed)).changed) await invalidate(); }
       catch (error) { if (!controller.signal.aborted) setServerError(error); }
     })();
     void (async () => {
       try {
-        if (await pullWorkOverrideOnOpen(id, controller.signal) && !controller.signal.aborted) {
+        if ((await pullWorkOverrideOnOpen(id, controller.signal)).changed && !controller.signal.aborted) {
           await Promise.all([
             queryClient.invalidateQueries({ queryKey: novelKey(id), exact: true }),
             queryClient.invalidateQueries({ queryKey: ["novel", "detail", id, "override"] }),

@@ -92,4 +92,17 @@ describe("Android task notification groups",()=>{
     listeners.get("norea-task-notification-action")?.();
     expect(onAction).toHaveBeenCalledTimes(2);
   });
+  it("logs and survives a corrupted top-level action payload from the native bridge",()=>{
+    const warnSpy=vi.spyOn(console,"warn").mockImplementation(()=>{});
+    const onAction=vi.fn();
+    window.__NoreaAndroidTasks!.drainActions=vi.fn().mockReturnValueOnce("{broken-json").mockReturnValue("[]");
+    try{
+      dispose=startAndroidTaskNotifications(t,"off",onAction);
+      expect(onAction).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[android-notifications] failed to parse native task actions",
+        expect.any(SyntaxError),
+      );
+    }finally{warnSpy.mockRestore();}
+  });
 });

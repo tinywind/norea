@@ -53,7 +53,6 @@ interface NativePayload {
   challenges: Array<{ sourceId: string; scopeKey: string; revision: number }>;
   completions: Array<{ key: string; title?: string; body: string; action?: TaskNotificationAction }>;
   cancelledCompletions?: string[];
-  quiet: boolean;
 }
 let emit: (event: TaskEvent) => void;
 let emitBatch: (event: ChapterDownloadBatchProgressEvent) => void;

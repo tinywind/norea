@@ -127,7 +127,7 @@ describe("work metadata Rust IPC contracts", () => {
     expect(router.calls).toEqual([
       {
         command: "db_work_metadata_restore_directories",
-        args: { registerNative: true, readMode: "queued" },
+        args: { registerNative: true },
         options: undefined,
       },
     ]);

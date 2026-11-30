@@ -38,6 +38,10 @@ export class PluginValidationError extends Error {
   }
 }
 
+export interface UninstallPluginResult {
+  removed: boolean;
+}
+
 const REQUIRED_PLUGIN_METADATA_FIELDS = [
   "id",
   "name",
@@ -610,8 +614,8 @@ export class PluginManager {
     for (const handle of this.runtimeHandles.values()) handle.releaseRuntime(executor);
   }
 
-  async uninstallPlugin(id: string): Promise<boolean> {
-    if (!this.installed.has(id)) return false;
+  async uninstallPlugin(id: string): Promise<UninstallPluginResult> {
+    if (!this.installed.has(id)) return { removed: false };
     try {
       await deleteInstalledPlugin(id);
     } catch (error) {
@@ -625,7 +629,7 @@ export class PluginManager {
     this.publishers.delete(id);
     this.installedAt.delete(id);
     clearPluginInputValues(id);
-    return true;
+    return { removed: true };
   }
 
   list(): Plugin[] {

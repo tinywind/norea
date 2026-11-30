@@ -87,6 +87,7 @@ export function useReaderPersistence(
   );
 
   const progressMutation = useMutation({
+    meta: { errorPresentation: "toast" },
     mutationFn: ({
       chapterId: targetChapterId,
       progress,
@@ -117,6 +118,17 @@ export function useReaderPersistence(
       recordHistory,
       allowProgressReset,
     }) => {
+      const detailKey = chapterDetailQueryKey(targetChapterId);
+      const listKey = targetNovelId > 0 ? chapterListQueryKey(targetNovelId) : null;
+      const novelChaptersKey = targetNovelId > 0 ? novelChaptersQueryKey(targetNovelId) : null;
+      const previousDetail =
+        queryClient.getQueryData<Awaited<ReturnType<typeof getChapterById>>>(detailKey);
+      const previousList = listKey
+        ? queryClient.getQueryData<ChapterListRow[]>(listKey)
+        : undefined;
+      const previousNovelChapters = novelChaptersKey
+        ? queryClient.getQueryData<ChapterListRow[]>(novelChaptersKey)
+        : undefined;
       const applyProgress = <T extends ChapterListRow>(chapter: T): T => ({
         ...chapter,
         progress:
@@ -129,22 +141,59 @@ export function useReaderPersistence(
             : Math.floor(Date.now() / 1000),
       });
       queryClient.setQueryData<Awaited<ReturnType<typeof getChapterById>>>(
-        chapterDetailQueryKey(targetChapterId),
+        detailKey,
         (chapter) => (chapter ? applyProgress(chapter) : chapter),
       );
-      if (targetNovelId > 0) {
+      if (listKey && novelChaptersKey) {
         const updateChapterList = (chapters: ChapterListRow[] | undefined) =>
           chapters?.map((chapter) =>
             chapter.id === targetChapterId ? applyProgress(chapter) : chapter,
           );
+        queryClient.setQueryData<ChapterListRow[]>(listKey, updateChapterList);
         queryClient.setQueryData<ChapterListRow[]>(
-          chapterListQueryKey(targetNovelId),
+          novelChaptersKey,
           updateChapterList,
         );
-        queryClient.setQueryData<ChapterListRow[]>(
-          novelChaptersQueryKey(targetNovelId),
-          updateChapterList,
+      }
+      return {
+        detailKey,
+        listKey,
+        novelChaptersKey,
+        previousDetail,
+        previousList,
+        previousNovelChapters,
+      };
+    },
+    onError: (error, { recordHistory }, context) => {
+      if (recordHistory) reportResumeFailure(error);
+      if (!context) return;
+      if (context.previousDetail !== undefined) {
+        queryClient.setQueryData(context.detailKey, context.previousDetail);
+      }
+      if (context.listKey && context.previousList !== undefined) {
+        queryClient.setQueryData(context.listKey, context.previousList);
+      }
+      if (context.novelChaptersKey && context.previousNovelChapters !== undefined) {
+        queryClient.setQueryData(
+          context.novelChaptersKey,
+          context.previousNovelChapters,
         );
+      }
+      void queryClient.invalidateQueries({
+        exact: true,
+        queryKey: context.detailKey,
+      });
+      if (context.listKey) {
+        void queryClient.invalidateQueries({
+          exact: true,
+          queryKey: context.listKey,
+        });
+      }
+      if (context.novelChaptersKey) {
+        void queryClient.invalidateQueries({
+          exact: true,
+          queryKey: context.novelChaptersKey,
+        });
       }
     },
     onSuccess: (

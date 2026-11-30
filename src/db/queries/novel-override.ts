@@ -74,13 +74,18 @@ export function updateNovelOverride(
   });
 }
 
+export interface NovelOverrideMergeResult {
+  document: WorkOverrideV1 | null;
+  changed: boolean;
+}
+
 /** Stores `merge(local, document)` under the novel's own identity; `document` is null only when nothing is stored. */
 export function mergeNovelOverride(
   novelId: number,
   document: WorkOverrideV1,
   coverBytes?: Uint8Array | null,
-): Promise<{ document: WorkOverrideV1 | null; changed: boolean }> {
-  return invokeDbMutation<{ document: WorkOverrideV1 | null; changed: boolean }>(
+): Promise<NovelOverrideMergeResult> {
+  return invokeDbMutation<NovelOverrideMergeResult>(
     "db_novel_override_merge",
     {
       novelId,

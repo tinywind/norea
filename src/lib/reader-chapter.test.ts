@@ -91,6 +91,17 @@ describe("reader chapter preloading", () => {
     ).resolves.toBeNull();
     expect(readStoredChapterContentMirror).not.toHaveBeenCalled();
   });
+
+  it("returns null when the chapter row is deleted before reconciliation completes", async () => {
+    vi.mocked(getChapterById)
+      .mockResolvedValueOnce(chapter)
+      .mockResolvedValueOnce(null);
+
+    await expect(
+      queryClient.fetchQuery(readerChapterQueryOptions(chapter.id)),
+    ).resolves.toBeNull();
+    expect(readStoredChapterContentMirror).toHaveBeenCalledExactlyOnceWith(chapter.id, "committed");
+  });
 });
 
 describe("next chapter preparation planning", () => {

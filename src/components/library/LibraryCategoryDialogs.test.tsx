@@ -18,7 +18,12 @@ vi.mock("@tanstack/react-query", () => ({
   useMutation: () => ({ isPending: mocks.pending, error: null, reset: vi.fn(), mutate: mocks.mutate }),
 }));
 vi.mock("../../i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock("../../db/queries/category", () => ({ deleteCategory: vi.fn(), insertCategory: vi.fn(), updateCategory: vi.fn() }));
+vi.mock("../../db/queries/category", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../db/queries/category")>(),
+  deleteCategory: vi.fn(),
+  insertCategory: vi.fn(),
+  updateCategory: vi.fn(),
+}));
 vi.mock("../../store/library", () => ({
   useLibraryStore: (selector: (state: unknown) => unknown) => selector({ selectedCategoryId: null, setSelectedCategoryId: vi.fn() }),
 }));

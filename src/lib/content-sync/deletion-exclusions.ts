@@ -17,6 +17,10 @@ interface WorkDeletionObserver {
   migrationHolds: Set<string>;
 }
 
+export interface WorkDeletionExclusionClearResult {
+  cleared: boolean;
+}
+
 export interface ServerWorkDeletionScope {
   /**
    * Lifts a pre-existing explicit work deletion exclusion when the server confirms an active
@@ -26,7 +30,7 @@ export interface ServerWorkDeletionScope {
   clearRestoredWorkExclusion(
     identity: Pick<PackageManifest["identity"], "pluginId" | "novelId">,
     restoredSequence?: number,
-  ): Promise<boolean>;
+  ): Promise<WorkDeletionExclusionClearResult>;
 }
 
 const workDeletionObservers = new Map<string, Set<WorkDeletionObserver>>();
@@ -145,7 +149,7 @@ export async function withServerWorkDeletionExclusions<T>(
       clearRestoredWorkExclusion: async (identity, restoredSequence) => {
         const directory = serverWorkDeletionKey(identity);
         if (!observer.excluded.has(directory) || observer.liveAdded.has(directory) || observer.migrationHolds.has(directory)) {
-          return false;
+          return { cleared: false };
         }
         return clearServerWorkDeletionExclusion(server, identity, { ifSequenceBelow: restoredSequence });
       },
@@ -188,7 +192,7 @@ export async function clearServerWorkDeletionExclusion(
   server: string,
   identity: Pick<PackageManifest["identity"], "pluginId" | "novelId">,
   options: { ifSequenceBelow?: number } = {},
-): Promise<boolean> {
+): Promise<WorkDeletionExclusionClearResult> {
   const key = workCacheKey(server);
   const directory = serverWorkDeletionKey(identity);
   const restoredSequence = typeof options.ifSequenceBelow === "number" && Number.isFinite(options.ifSequenceBelow)
@@ -214,7 +218,7 @@ export async function clearServerWorkDeletionExclusion(
   }).finally(() => { if (workDeletionWrites.get(key) === pending) workDeletionWrites.delete(key); });
   workDeletionWrites.set(key, pending);
   await pending;
-  return cleared;
+  return { cleared };
 }
 
 export function serverChapterDeletionKey(identity: Pick<PackageManifest["identity"], "pluginId" | "novelId" | "chapterPath">, chapterNumber?: string | null): string {

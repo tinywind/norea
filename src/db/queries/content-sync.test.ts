@@ -112,13 +112,13 @@ it("caches a server chapter list without duplicating a source chapter or changin
   sqlite.exec("INSERT INTO novel(id,plugin_id,path,name) VALUES(1,'source','/cache-work','Book')");
   sqlite.exec("INSERT INTO chapter(novel_id,path,name,chapter_number,position,progress,is_downloaded) VALUES(1,'/chapter/1','Source title','1',1,75,1)");
   const one = { id: "one", chapterPath: "norea-folder:1", name: "Folder-title", chapterNumber: "1", position: 1, page: "1", contentType: "html" as const, complete: true };
-  expect(await cacheServerChapters(1, [one, { ...one, id: "two", chapterPath: "norea-folder:2", name: "Two", chapterNumber: "2", position: 2 }])).toBe(true);
+  expect(await cacheServerChapters(1, [one, { ...one, id: "two", chapterPath: "norea-folder:2", name: "Two", chapterNumber: "2", position: 2 }])).toBe(1);
   expect(sqlite.prepare("SELECT path,name,progress,is_downloaded FROM chapter ORDER BY position").all()).toEqual([
     { path: "/chapter/1", name: "Source title", progress: 75, is_downloaded: 1 },
     { path: "norea-folder:2", name: "Two", progress: 0, is_downloaded: 0 },
   ]);
-  expect(await cacheServerChapters(1, [one])).toBe(false);
-  expect(await cacheServerChapters(1, [])).toBe(false);
+  expect(await cacheServerChapters(1, [one])).toBe(0);
+  expect(await cacheServerChapters(1, [])).toBe(0);
   expect(sqlite.prepare("SELECT COUNT(*) AS count FROM chapter").get()?.count).toBe(2);
 });
 
@@ -133,7 +133,7 @@ it("upgrades recovered folder placeholders and resequences chapter ordinals when
     { id: "c46", chapterPath: "/ch-46", name: "Chapter 46", chapterNumber: "46", position: 46, page: "1", contentType: "html" as const, complete: true },
     { id: "c47", chapterPath: "/ch-47", name: "Chapter 47", chapterNumber: "47", position: 47, page: "1", contentType: "html" as const, complete: true },
   ];
-  expect(await cacheServerChapters(1, incoming)).toBe(true);
+  expect(await cacheServerChapters(1, incoming)).toBe(3);
   expect(sqlite.prepare("SELECT path,chapter_number,position,is_downloaded FROM chapter ORDER BY position, id").all()).toEqual([
     { path: "/ch-1", chapter_number: "1", position: 1, is_downloaded: 1 },
     { path: "/ch-46", chapter_number: "46", position: 2, is_downloaded: 0 },
@@ -146,12 +146,12 @@ it("retains different local files with the same chapter number", async () => {
   sqlite.exec("INSERT INTO novel(id,plugin_id,path,name,is_local) VALUES(1,'local','local','local',1)");
   sqlite.exec("INSERT INTO chapter(novel_id,path,name,chapter_number,position,is_downloaded) VALUES(1,'local:file-a','A','1',1,1)");
   const incoming = { id: "b", chapterPath: "local:file-b", name: "B", chapterNumber: "1", position: 1, page: "1", contentType: "html" as const, complete: true };
-  expect(await cacheServerChapters(1, [incoming])).toBe(true);
+  expect(await cacheServerChapters(1, [incoming])).toBe(1);
   expect(sqlite.prepare("SELECT path,is_downloaded FROM chapter ORDER BY path").all()).toEqual([
     { path: "local:file-a", is_downloaded: 1 },
     { path: "local:file-b", is_downloaded: 0 },
   ]);
-  expect(await cacheServerChapters(1, [incoming])).toBe(false);
+  expect(await cacheServerChapters(1, [incoming])).toBe(0);
 });
 
 it("stops future chapter batches on navigation cancellation without rejecting the database transaction", async () => {
@@ -530,7 +530,7 @@ it("does not resurrect excluded chapters from server catalogs or imported packag
   await setChapterComposition(db, 42, composition);
   const summaries = [1, 2, 3].map(number => ({ id: "server-" + number, chapterPath: "/chapter/" + number,
     name: "Server " + number, chapterNumber: String(number), position: number, page: "1", contentType: "html" as const, complete: true }));
-  expect(await cacheServerChapters(42, summaries)).toBe(false);
+  expect(await cacheServerChapters(42, summaries)).toBe(0);
   expect(sqlite.prepare("SELECT path,name,position,chapter_number FROM chapter").all())
     .toEqual([{ path: "/chapter/2", name: "Custom", position: 1, chapter_number: "2" }]);
   await expect(importContentMetadata({

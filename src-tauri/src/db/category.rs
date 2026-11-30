@@ -207,12 +207,15 @@ pub async fn update_category_in_tx(
     assert_manual_category_id(id)?;
     let name = normalize_category_name(&input.name)?;
     stable_category_id_in_tx(conn, id, false).await?;
-    sqlx::query("UPDATE category SET name = ?2 WHERE id = ?1 AND is_system = 0")
+    let updated = sqlx::query("UPDATE category SET name = ?2 WHERE id = ?1 AND is_system = 0")
         .bind(id)
         .bind(&name)
         .execute(&mut *conn)
         .await
         .map_err(|err| format!("db category: update category: {err}"))?;
+    if updated.rows_affected() == 0 {
+        return Err("novel-category:category-not-found".to_string());
+    }
     record_category_in_tx(conn, ctx, id, RecordCategoryOptions::default()).await
 }
 
@@ -1764,5 +1767,63 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(missing_work, "novel-category:work-not-found");
+    }
+
+    #[tokio::test]
+    async fn update_category_rejects_missing_and_system_categories() {
+        let harness = open_test_db().await;
+        let pool = harness.db.writer();
+
+        sqlx::query(
+            "INSERT INTO user_state_workspace (server_url, namespace, workspace_id, epoch) \
+             VALUES ('https://state.example', 'ns', 'ws', 'ep')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO category (id, name, sort, is_system) VALUES (1, 'Default', 0, 1)")
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let missing = with_write_tx(pool, category_tx_options(), |conn, ctx| {
+            Box::pin(async move {
+                update_category_in_tx(
+                    conn,
+                    ctx,
+                    999,
+                    &UpdateCategoryInputDto {
+                        name: "Renamed".to_string(),
+                    },
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(missing, "novel-category:category-not-found");
+
+        let system = with_write_tx(pool, category_tx_options(), |conn, ctx| {
+            Box::pin(async move {
+                update_category_in_tx(
+                    conn,
+                    ctx,
+                    1,
+                    &UpdateCategoryInputDto {
+                        name: "Renamed".to_string(),
+                    },
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(system, "novel-category:category-not-found");
+
+        let intent_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_state_intent")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(intent_count, 0);
     }
 }

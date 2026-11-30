@@ -692,10 +692,27 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
     </Box>
   ) : chapterId > 0 &&
     !hasChapterContent &&
+    chapterUnavailable?.reason === "not-found" ? (
+    <Box className="norea-reader-state-frame">
+      <StateView
+        action={{ label: t("common.back"), onClick: () => { handleReaderBack(); } }}
+        color="warn"
+        title={t("novel.notFound")}
+        message={t("novel.notFoundMessage")}
+      />
+    </Box>
+  ) : chapterId > 0 &&
+    !hasChapterContent &&
     chapterUnavailable?.reason === "failed" ? (
     <Box className="norea-reader-state-frame">
-      {isServerChapterMissingFailure(chapterUnavailable.message) &&
-      !isServerChapterMissingWithoutSourceFailure(chapterUnavailable.message) ? (
+      {isServerChapterMissingWithoutSourceFailure(chapterUnavailable.message) ? (
+        <StateView
+          action={{ label: t("common.retry"), onClick: retryChapterDownload }}
+          color="warn"
+          title={t("novel.serverMissing")}
+          message={t("tasks.error.serverMissingNoSource")}
+        />
+      ) : isServerChapterMissingFailure(chapterUnavailable.message) ? (
         <StateView
           action={{ label: t("novel.downloadFromSource"), onClick: retryChapterDownload }}
           color="warn"

@@ -185,6 +185,11 @@ function ChapterListItem({
     failedMessage !== null && isServerChapterMissingWithoutSourceFailure(failedMessage);
   const serverMissingFailure =
     failedMessage !== null && isServerChapterMissingFailure(failedMessage) && !serverMissingNoSource;
+  const localizedFailedMessage = serverMissingNoSource
+    ? t("tasks.error.serverMissingNoSource")
+    : serverMissingFailure
+      ? t("tasks.error.serverMissing")
+      : failedMessage;
   const longPress = useLongPress(reorderMode ? undefined : onExtendSelection, 450);
   const releaseTime = chapter.releaseTime
     ? normalizeDateText(chapter.releaseTime)
@@ -193,7 +198,7 @@ function ChapterListItem({
     downloadActive && effectiveStatus.phase
       ? t(CHAPTER_DOWNLOAD_LABELS[effectiveStatus.kind][effectiveStatus.phase])
       : null,
-    failedMessage,
+    localizedFailedMessage,
     duplicateSourceChapterCount > 0
       ? t("novel.sourceDuplicateChapters", { count: duplicateSourceChapterCount })
       : null,
@@ -203,15 +208,17 @@ function ChapterListItem({
   const renderStatus = () => {
     const state = downloadActive
       ? t(effectiveStatus.kind === "running" ? "common.downloading" : effectiveStatus.retryAt ? "novel.downloadRetrying" : "common.queued")
-      : serverMissingFailure
-        ? t("novel.serverMissing")
-        : failedMessage
-          ? `${t("novel.downloadFailed")}: ${failedMessage}`
-          : chapter.mediaRepairNeeded && effectiveStatus?.kind !== "done"
-            ? t("novel.mediaRepairNeeded")
-            : onServer
-              ? t("novel.serverAvailable")
-              : null;
+      : serverMissingNoSource
+        ? `${t("novel.serverMissing")}: ${t("tasks.error.serverMissingNoSource")}`
+        : serverMissingFailure
+          ? t("novel.serverMissing")
+          : failedMessage
+            ? `${t("novel.downloadFailed")}: ${failedMessage}`
+            : chapter.mediaRepairNeeded && effectiveStatus?.kind !== "done"
+              ? t("novel.mediaRepairNeeded")
+              : onServer
+                ? t("novel.serverAvailable")
+                : null;
     return state ? <VisuallyHidden>{state}</VisuallyHidden> : null;
   };
   const downloadIcon = (Icon: typeof DownloadIcon) => (

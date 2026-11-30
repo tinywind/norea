@@ -731,7 +731,7 @@ export function createContentSyncIpcHandler(
           const incoming: Array<
             Omit<ServerChapterSummary, "contentType"> & { contentType: string }
           > = [];
-          let changed = false;
+          let rowsAffected = 0;
           for (const chapter of chapters) {
             if (included && !included.has(chapter.chapterPath)) continue;
             if (paths.has(chapter.chapterPath)) {
@@ -767,7 +767,7 @@ export function createContentSyncIpcHandler(
                   [chapter.chapterPath, chapter.page, novelId, existingPath],
                 );
                 if (updated.rowsAffected > 0) {
-                  changed = true;
+                  rowsAffected += updated.rowsAffected;
                   if (novel) {
                     const existingState = await db.select<{ present: number }[]>(
                       "SELECT EXISTS(SELECT 1 FROM work_metadata_reading_state WHERE plugin_id=$1 AND novel_path=$2 AND chapter_path=$3) AS present",
@@ -831,9 +831,9 @@ export function createContentSyncIpcHandler(
                 chapter.contentType,
               ]),
             );
-            changed ||= result.rowsAffected > 0;
+            rowsAffected += result.rowsAffected;
           }
-          if (changed && !composition && !isLocalPlugin) {
+          if (rowsAffected > 0 && !composition && !isLocalPlugin) {
             const rows = await db.select<{ id: number; chapterNumber: string | null; position: number }[]>(
               "SELECT id, chapter_number AS chapterNumber, position FROM chapter WHERE novel_id=$1 ORDER BY position ASC, id ASC",
               [novelId],
@@ -853,18 +853,18 @@ export function createContentSyncIpcHandler(
               }
             }
           }
-          if (changed) {
+          if (rowsAffected > 0) {
             await deferUserStateForNovelInDb(db, novelId);
           }
           seq = await readJournalSeq(db);
-          return changed;
+          return rowsAffected;
         }, true);
         return {
           handled: true,
           result: {
             value,
             effects: { contentSyncMaxSequence: seq },
-          } satisfies DbMutationEnvelope<boolean>,
+          } satisfies DbMutationEnvelope<number>,
         };
       }
 
@@ -1151,7 +1151,7 @@ export function createContentSyncIpcHandler(
       }
 
       if (command === "db_content_sync_record_source_download") {
-        let recorded = false;
+        let rowsAffected = 0;
         let seq = 0;
         await options.runTransaction(async (db) => {
           const result = await db.execute(
@@ -1160,15 +1160,15 @@ export function createContentSyncIpcHandler(
              FROM chapter c JOIN novel n ON n.id=c.novel_id WHERE c.id=$1`,
             [args.chapterId],
           );
-          recorded = result.rowsAffected > 0;
+          rowsAffected = result.rowsAffected;
           seq = await readJournalSeq(db);
         });
         return {
           handled: true,
           result: {
-            value: recorded,
+            value: rowsAffected,
             effects: { contentSyncMaxSequence: seq },
-          } satisfies DbMutationEnvelope<boolean>,
+          } satisfies DbMutationEnvelope<number>,
         };
       }
 

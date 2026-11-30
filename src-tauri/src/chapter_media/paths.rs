@@ -29,8 +29,6 @@ const STORAGE_ROOT_CONFIG_FILE: &str = "chapter-media-storage-root.txt";
 const EXTERNAL_STORAGE_TREE_URI_PREFIX: &str =
     "content://com.android.externalstorage.documents/tree/";
 
-pub(super) const MEDIA_RESTORE_BACKUP_INFIX: &str = ".restore-backup-";
-
 pub(super) const IMMUTABLE_COVER_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 
 fn default_media_root<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
@@ -176,6 +174,16 @@ pub(crate) fn media_root<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, Stri
             None => default_media_root(app),
         }
     }
+}
+
+pub(crate) fn optional_media_root<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Option<PathBuf>, String> {
+    #[cfg(target_os = "android")]
+    if configured_storage_root_value(app)?.is_none() {
+        return Ok(None);
+    }
+    media_root(app).map(Some)
 }
 
 fn save_configured_media_root_value<R: Runtime>(

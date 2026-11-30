@@ -1,5 +1,6 @@
 import { bytesToBase64Cooperatively } from "../base64";
 import { type ScraperExecutorId } from "../tasks/scraper-queue";
+import { redactUrlForLog } from "../url-log";
 import { pluginFetch, pluginFetchText, pluginMediaFetch } from "./plugin-fetch";
 import { type ContextUrlProvider, type PluginHttpInit } from "./types";
 
@@ -51,7 +52,11 @@ export function createPluginFetchFile(
       sourceId: init.sourceId ?? sourceId,
       scraperExecutor: init.scraperExecutor ?? scraperExecutor,
     });
-    if (!response.ok) return "";
+    if (!response.ok) {
+      throw new Error(
+        `HTTP ${response.status} ${response.statusText} on ${redactUrlForLog(url)}`,
+      );
+    }
     return bytesToBase64Cooperatively(
       new Uint8Array(await response.arrayBuffer()),
     );

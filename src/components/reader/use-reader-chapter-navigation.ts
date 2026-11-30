@@ -51,6 +51,7 @@ type ReaderNavigationChapter = Pick<
 >;
 type ReaderChapterUnavailable =
   | { reason: "failed"; message: string }
+  | { reason: "not-found" }
   | { reason: "offline" };
 interface ReaderChapterNavigationOptions {
   chapterId: number;
@@ -110,6 +111,9 @@ export function useReaderChapterNavigation({
     chapterId: number;
     message: string;
   } | null>(null);
+  const [missingNovelChapterId, setMissingNovelChapterId] = useState<
+    number | null
+  >(null);
   const [initialProgressOverride, setInitialProgressOverride] = useState<{
     chapterId: number;
     progress: number;
@@ -203,13 +207,22 @@ export function useReaderChapterNavigation({
       autoDownloadingChapterRef.current = targetChapter.id;
       setAutoDownloadingChapterId(targetChapter.id);
       setDownloadFailure(null);
+      setMissingNovelChapterId(null);
       void (async () => {
         try {
           const novel = await queryClient.fetchQuery({
             queryKey: novelDetailQueryKey(targetChapter.novelId),
             queryFn: () => getNovelById(targetChapter.novelId),
           });
-          if (!novel || openRequestRef.current !== requestId) return;
+          if (openRequestRef.current !== requestId) return;
+          if (!novel) {
+            setMissingNovelChapterId(targetChapter.id);
+            void queryClient.invalidateQueries({
+              exact: true,
+              queryKey: chapterDetailQueryKey(targetChapter.id),
+            });
+            return;
+          }
 
           const handle = enqueueChapterDownload({
             id: targetChapter.id,
@@ -283,9 +296,10 @@ export function useReaderChapterNavigation({
     if (autoDownloadingChapterRef.current === chapter.id) return;
     if (suppressedAutoDownloadChapterRef.current === chapter.id) return;
     if (downloadFailure?.chapterId === chapter.id) return;
+    if (missingNovelChapterId === chapter.id) return;
 
     void openChapter(chapter);
-  }, [chapter, downloadFailure, openChapter]);
+  }, [chapter, downloadFailure, missingNovelChapterId, openChapter]);
 
   const retryChapterDownload = useCallback(() => {
     if (!chapter) return;
@@ -301,11 +315,13 @@ export function useReaderChapterNavigation({
   const chapterUnavailable: ReaderChapterUnavailable | null =
     !chapterMissingContent
       ? null
-      : downloadFailure && downloadFailure.chapterId === chapter?.id
-        ? { reason: "failed", message: downloadFailure.message }
-        : connectivity === "offline" || connectivity === "limited"
-          ? { reason: "offline" }
-          : null;
+      : missingNovelChapterId === chapter?.id
+        ? { reason: "not-found" }
+        : downloadFailure && downloadFailure.chapterId === chapter?.id
+          ? { reason: "failed", message: downloadFailure.message }
+          : connectivity === "offline" || connectivity === "limited"
+            ? { reason: "offline" }
+            : null;
 
   const openAdjacent = useCallback(
     async (direction: 1 | -1, options?: { skipComplete?: boolean }) => {
@@ -346,7 +362,8 @@ export function useReaderChapterNavigation({
       return true;
     }
 
-    const novelId = chapter?.novelId;
+    const novelId =
+      missingNovelChapterId === chapter?.id ? undefined : chapter?.novelId;
     if (novelId) {
       void navigate({ to: "/novel", search: { id: novelId }, replace: true });
       return true;
@@ -357,7 +374,15 @@ export function useReaderChapterNavigation({
     }
     void navigate({ to: "/" });
     return true;
-  }, [cancelPendingChapterOpen, chapter?.novelId, currentHref, navigate, onBeforeBack]);
+  }, [
+    cancelPendingChapterOpen,
+    chapter?.id,
+    chapter?.novelId,
+    currentHref,
+    missingNovelChapterId,
+    navigate,
+    onBeforeBack,
+  ]);
 
   const handleBackToNovel = useCallback(
     (novelId: number): void => {

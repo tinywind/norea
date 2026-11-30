@@ -2,7 +2,10 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  useNavigate,
 } from "@tanstack/react-router";
+import { PageFrame, PageHeader, StateView } from "./components/AppFrame";
+import { useTranslation } from "./i18n";
 import {
   parseDownloadsSearch,
   parseNovelMergeSearch,
@@ -23,6 +26,7 @@ import { UpdatesPage } from "./routes/updates";
 
 const rootRoute = createRootRoute({
   component: RootLayout,
+  notFoundComponent: RouteNotFoundPage,
 });
 
 const libraryRoute = createRoute({
@@ -133,7 +137,32 @@ const routeTree = rootRoute.addChildren([
   setupRoute,
 ]);
 
-export const router = createRouter({ routeTree });
+export const router = createRouter({
+  defaultNotFoundComponent: RouteNotFoundPage,
+  routeTree,
+});
+
+function RouteNotFoundPage() {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const goToLibrary = () => {
+    void navigate({ replace: true, to: "/" });
+  };
+
+  return (
+    <PageFrame
+      header={<PageHeader onBack={goToLibrary} title={t("common.pageNotFound")} />}
+      size="narrow"
+    >
+      <StateView
+        action={{ label: t("common.backToLibrary"), onClick: goToLibrary }}
+        color="warn"
+        message={t("common.pageNotFoundMessage")}
+        title={t("common.pageNotFound")}
+      />
+    </PageFrame>
+  );
+}
 
 function BrowseRoutePage() {
   const { q, tab } = browseRoute.useSearch();

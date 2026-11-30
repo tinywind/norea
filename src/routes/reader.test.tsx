@@ -46,6 +46,12 @@ const mocks = vi.hoisted(() => ({
     readerPreparation: { document: null as unknown, error: null, isPending: false },
     readerProgressPersistenceReady: false,
   },
+  chapterUnavailable: null as
+    | { reason: "failed"; message: string }
+    | { reason: "not-found" }
+    | { reason: "offline" }
+    | null,
+  retryChapterDownload: vi.fn(),
   initialProgressOverride: null as { chapterId: number; progress: number; allowProgressReset?: boolean } | null,
   persistProgress: vi.fn(),
   completeIfAtEnd: vi.fn(() => true),
@@ -108,7 +114,8 @@ vi.mock("../components/reader/use-reader-chapter-navigation", () => ({
     return {
       autoDownloadingChapterId: null,
       awaitingChapterDownload: false,
-      chapterUnavailable: null,
+      chapterUnavailable: mocks.chapterUnavailable,
+      retryChapterDownload: mocks.retryChapterDownload,
       initialProgressOverride: mocks.initialProgressOverride,
       setInitialProgressOverride: mocks.setInitialProgressOverride,
       handleReaderBack: mocks.handleReaderBack,
@@ -159,6 +166,8 @@ beforeEach(() => {
   mocks.handleBackToNovel.mockReset();
   mocks.openAdjacent.mockReset();
   mocks.setInitialProgressOverride.mockReset();
+  mocks.chapterUnavailable = null;
+  mocks.retryChapterDownload.mockReset();
   mocks.onBeforeBack = undefined;
   mocks.queryOptions = [];
   mocks.initialProgressOverride = null;
@@ -391,4 +400,55 @@ it("keeps an in-reader next-chapter transition non-destructive on mount for part
     progress: 12,
     allowProgressReset: true,
   });
+});
+
+it("localizes server-missing-without-source failures instead of displaying the raw sentinel", async () => {
+  mocks.chapterQuery.data = {
+    id: 50,
+    novelId: 7,
+    name: "Ch 50",
+    position: 50,
+    chapterNumber: "50",
+    progress: 0,
+    bookmark: false,
+    contentType: "html",
+    content: null,
+    isDownloaded: false,
+    contentBytes: 0,
+  };
+  mocks.chapterUnavailable = {
+    reason: "failed",
+    message: "This chapter is not on the content server, and no original source is available.",
+  };
+
+  const elements = await render(50);
+  const state = elements.find((element) => element.type === StateView)!;
+  expect(state.props.title).toBe("novel.serverMissing");
+  expect(state.props.message).toBe("tasks.error.serverMissingNoSource");
+  expect(state.props.color).toBe("warn");
+});
+
+it("renders a localized novel-not-found state with back recovery when the parent novel disappears", async () => {
+  mocks.chapterQuery.data = {
+    id: 51,
+    novelId: 7,
+    name: "Ch 51",
+    position: 51,
+    chapterNumber: "51",
+    progress: 0,
+    bookmark: false,
+    contentType: "html",
+    content: null,
+    isDownloaded: false,
+    contentBytes: 0,
+  };
+  mocks.chapterUnavailable = { reason: "not-found" };
+
+  const elements = await render(51);
+  const state = elements.find((element) => element.type === StateView)!;
+  expect(state.props.title).toBe("novel.notFound");
+  expect(state.props.message).toBe("novel.notFoundMessage");
+  expect(state.props.color).toBe("warn");
+  (state.props.action as { onClick: () => void }).onClick();
+  expect(mocks.handleReaderBack).toHaveBeenCalledOnce();
 });

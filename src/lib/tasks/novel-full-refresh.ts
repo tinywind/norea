@@ -36,17 +36,17 @@ export function enqueueFullNovelRefresh(
  * Enqueues a content-server-only metadata or chapter-check refresh on the server lane
  * so works without an installed source plugin still appear and cancel in the queue.
  */
-export function enqueueServerNovelRefreshTask(
+export function enqueueServerNovelRefreshTask<T>(
   novel: Pick<NovelDetailRecord, "id" | "pluginId" | "name" | "path"> & { pluginName?: string | null },
   options: {
     kind: "source.checkLibraryUpdates" | "source.refreshNovel";
     priority?: "user" | "deferred";
     title: string;
-    run: (signal: AbortSignal) => Promise<boolean>;
+    run: (signal: AbortSignal) => Promise<T>;
   },
-): TaskHandle<boolean> {
+): TaskHandle<T> {
   const sourceName = novel.pluginName?.trim() || novel.pluginId;
-  return taskScheduler.enqueueSource<boolean>({
+  return taskScheduler.enqueueSource<T>({
     kind: options.kind,
     priority: options.priority ?? "user",
     title: options.title,

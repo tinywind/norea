@@ -6,7 +6,7 @@ import {
   getChapterMediaStorageRoot,
   selectChapterMediaStorageRoot,
 } from "../../lib/chapter-media-storage";
-import { androidAllFilesAccessGranted, AndroidAllFilesAccessRequiredError, ensureAndroidAllFilesAccess } from "../../lib/android-all-files-access";
+import { androidAllFilesAccessGranted, ensureAndroidAllFilesAccess } from "../../lib/android-all-files-access";
 import { describeError } from "../../lib/errors";
 import { pluginManager } from "../../lib/plugins/manager";
 import { isAndroidRuntime, isTauriRuntime } from "../../lib/tauri-runtime";
@@ -70,7 +70,7 @@ export function ChapterMediaStorageGate({ children }: { children: ReactNode }) {
     setError(null);
     try {
       if (rootNeedsAccess) {
-        if (!(await ensureAndroidAllFilesAccess())) throw new AndroidAllFilesAccessRequiredError();
+        await ensureAndroidAllFilesAccess();
         setRootNeedsAccess(false);
         setStorageReady(true);
         return;

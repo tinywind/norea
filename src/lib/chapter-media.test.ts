@@ -22,17 +22,21 @@ import { invoke } from "@tauri-apps/api/core";
 import { getChapterById } from "../db/queries/chapter";
 import { getNovelById } from "../db/queries/novel";
 import {
+  ChapterMediaNotFoundError,
   cacheHtmlChapterMedia,
   clearChapterMedia,
   getStoredChapterMediaBytes,
   hasRemoteChapterMedia,
   localChapterMediaSources,
   protectRemoteChapterMediaForPartialHtml,
+  requireLocalChapterMediaSrc,
   resolveLocalChapterMedia,
   resolveLocalChapterMediaPatches,
+  resolveLocalChapterMediaSrc,
   restoreProtectedRemoteChapterMediaSources,
   storeEmbeddedChapterMedia,
 } from "./chapter-media";
+import { parseChapterMediaManifest } from "./chapter-media/manifest";
 import { pluginMediaFetch, takeCapturedMediaHandle } from "./http";
 import { storeChapterMedia } from "./chapter-media/storage";
 import { NetworkUnavailableError } from "./network";
@@ -3789,4 +3793,52 @@ it("treats percent-encoded inert local reader-asset URLs as non-remote in hasRem
       "https://norea.invalid/",
     ),
   ).toBe(true);
+});
+
+describe("parseChapterMediaManifest strictness", () => {
+  it("treats null as an absent manifest and rejects empty, malformed, or invalid manifests", () => {
+    expect(parseChapterMediaManifest(null)).toEqual({
+      complete: false,
+      media: { files: [] },
+      updatedAt: 0,
+      version: 1,
+    });
+    expect(() => parseChapterMediaManifest("")).toThrow("Cannot read chapter media manifest.");
+    expect(() => parseChapterMediaManifest("{broken")).toThrow("Cannot read chapter media manifest.");
+    expect(() => parseChapterMediaManifest("null")).toThrow("Cannot read chapter media manifest.");
+    expect(() =>
+      parseChapterMediaManifest(JSON.stringify({ version: 1, complete: true, updatedAt: 1, media: { files: [{ fileName: "../escape.png" }] } })),
+    ).toThrow("Cannot read chapter media manifest.");
+  });
+});
+
+describe("requireLocalChapterMediaSrc vs resolveLocalChapterMediaSrc", () => {
+  it("distinguishes missing media from storage/IPC failures while keeping HTML resolution best-effort", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      invokeMock.mockRejectedValueOnce("chapter media: file not found");
+      await expect(
+        requireLocalChapterMediaSrc("norea-media://reader-asset/chapter.pdf", { chapterId: 42 }),
+      ).rejects.toBeInstanceOf(ChapterMediaNotFoundError);
+
+      invokeMock.mockRejectedValueOnce("chapter media: open archive: Permission denied");
+      await expect(
+        requireLocalChapterMediaSrc("norea-media://reader-asset/chapter.pdf", { chapterId: 42 }),
+      ).rejects.toThrow("chapter media: open archive: Permission denied");
+
+      invokeMock.mockRejectedValueOnce("chapter media: open archive: Permission denied");
+      await expect(
+        resolveLocalChapterMediaSrc("norea-media://reader-asset/image.png", { chapterId: 42 }),
+      ).resolves.toBeNull();
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[chapter-media] failed to resolve local chapter media",
+        expect.objectContaining({
+          error: "chapter media: open archive: Permission denied",
+          fileName: "image.png",
+        }),
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

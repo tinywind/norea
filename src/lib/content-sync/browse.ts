@@ -232,7 +232,7 @@ export async function refreshServerNovel(
     const isDeleted = () => excluded.has(serverWorkDeletionKey(metadata.identity));
     let clearedExclusion = false;
     if (isDeleted() && !await isNovelMigrationSourceHeld(server, metadata.identity)) {
-      clearedExclusion = await deletionScope.clearRestoredWorkExclusion(metadata.identity, entry.sequence);
+      clearedExclusion = (await deletionScope.clearRestoredWorkExclusion(metadata.identity, entry.sequence)).cleared;
     }
     if (isDeleted()) throw new ContentServerError(410);
     const cover = entry.hasCover ? await readServerCover(server, token, source.workId) : null;

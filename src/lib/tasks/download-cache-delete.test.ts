@@ -55,8 +55,9 @@ async function flushMicrotasks(): Promise<void> {
 
 function createWork(id: string): DownloadCacheDeleteWork {
   return {
-    id, scope: "chapter", targetIds: [7], status: "queued",
-    total: 1, completed: 0, failed: 0, cancelRequested: false,
+    id, scope: "chapter", targetIds: [7], title: null, status: "queued",
+    total: 1, completed: 0, failed: 0, error: null, cancelRequested: false,
+    createdAtMs: 1, updatedAtMs: 1, startedAtMs: null, finishedAtMs: null,
   };
 }
 

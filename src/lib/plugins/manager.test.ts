@@ -625,7 +625,7 @@ describe("PluginManager.loadInstalledFromDb", () => {
 });
 
 describe("PluginManager.uninstallPlugin", () => {
-  it("removes a previously installed plugin and reports false on a miss", async () => {
+  it("removes a previously installed plugin and reports removed: false on a miss", async () => {
     const values = new Map<string, string>([
       ["plugin-v2:demo:url", "https://komga.test/"],
     ]);
@@ -655,11 +655,11 @@ describe("PluginManager.uninstallPlugin", () => {
     await manager.installPlugin(VALID_ITEM, REPO_URL);
 
     try {
-      await expect(manager.uninstallPlugin("demo")).resolves.toBe(true);
+      await expect(manager.uninstallPlugin("demo")).resolves.toEqual({ removed: true });
       expect(manager.has("demo")).toBe(false);
       expect(manager.size()).toBe(0);
       expect(values.has("plugin-v2:demo:url")).toBe(false);
-      await expect(manager.uninstallPlugin("demo")).resolves.toBe(false);
+      await expect(manager.uninstallPlugin("demo")).resolves.toEqual({ removed: false });
     } finally {
       Object.defineProperty(globalThis, "localStorage", {
         configurable: true,
