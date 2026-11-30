@@ -13,7 +13,7 @@ import {
   type NovelMetadataV1,
   type StoredNovelMetadata,
 } from "../work-metadata";
-import { withServerChapterNumberReconciliation } from "../plugins/source-chapter-renumber";
+import { withServerChapterNumberReconciliation } from "../source-chapter-renumber-reconciliation";
 import { ContentServerError, contentServerRequest } from "./client";
 import type { WorkCatalogEntry } from "./works";
 

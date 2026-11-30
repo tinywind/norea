@@ -23,7 +23,7 @@ import {
   mergeCatalogEntries,
   updatePlugins,
   type AvailableEntry,
-} from "../components/browse/use-plugin-catalog";
+} from "../lib/plugins/catalog";
 import { AvailableSection, InstalledSection, UpdatesSection } from "./extensions";
 
 function item(id: string, version = "1.0.0", extra: Partial<PluginItem> = {}): PluginItem {

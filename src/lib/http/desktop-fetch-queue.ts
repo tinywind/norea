@@ -6,20 +6,28 @@ import {
 } from "../tasks/scraper-queue";
 import type { FetchResultWire, PluginFetchPriority } from "./types";
 
-interface PendingFetch {
+interface PendingOperation<T = unknown> {
+  cancellable: boolean;
   priority: number;
   signal?: AbortSignal;
   ownerSignal?: AbortSignal;
-  run: () => Promise<FetchResultWire>;
-  resolve: (result: FetchResultWire) => void;
+  run: () => Promise<T>;
+  resolve: (result: T) => void;
   reject: (error: unknown) => void;
 }
 
 interface ExecutorFetchQueue {
-  active?: PendingFetch;
+  active?: PendingOperation;
   cancellations: number;
-  pending: PendingFetch[];
+  pending: PendingOperation[];
   unsubscribe: () => void;
+}
+
+export interface DesktopExecutorOperationOptions {
+  cancellable?: boolean;
+  ownerSignal?: AbortSignal;
+  priority?: PluginFetchPriority;
+  signal?: AbortSignal;
 }
 
 const queues = new Map<ScraperExecutorId, ExecutorFetchQueue>();
@@ -79,7 +87,7 @@ function drain(executor: ScraperExecutorId, queue: ExecutorFetchQueue): void {
     queue.active = undefined;
     drain(executor, queue);
   };
-  let request: Promise<FetchResultWire>;
+  let request: Promise<unknown>;
   try {
     request = entry.run();
   } catch (error) {
@@ -99,19 +107,21 @@ function drain(executor: ScraperExecutorId, queue: ExecutorFetchQueue): void {
   );
 }
 
-export function enqueueDesktopFetch(
+export function enqueueDesktopExecutorOperation<T>(
   executor: ScraperExecutorId,
-  priority: PluginFetchPriority | undefined,
-  signal: AbortSignal | undefined,
-  run: () => Promise<FetchResultWire>,
+  run: () => Promise<T>,
   cancelActive: () => Promise<unknown>,
-  ownerSignal: AbortSignal | undefined = signal,
-): Promise<FetchResultWire> {
+  options: DesktopExecutorOperationOptions = {},
+): Promise<T> {
+  const { cancellable = true, priority, signal } = options;
+  const ownerSignal =
+    "ownerSignal" in options ? options.ownerSignal : signal;
   if (signal?.aborted) return Promise.reject(requestAbortedError());
   const queue = executorQueue(executor);
-  return new Promise((resolve, reject) => {
+  return new Promise<T>((resolve, reject) => {
     const cleanup = () => signal?.removeEventListener("abort", abort);
-    const entry: PendingFetch = {
+    const entry: PendingOperation<T> = {
+      cancellable,
       priority: priorityRanks[priority ?? "normal"],
       signal,
       ownerSignal,
@@ -135,10 +145,25 @@ export function enqueueDesktopFetch(
         drain(executor, queue);
       }
     };
-    queue.pending.push(entry);
+    queue.pending.push(entry as PendingOperation);
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
     else drain(executor, queue);
+  });
+}
+
+export function enqueueDesktopFetch(
+  executor: ScraperExecutorId,
+  priority: PluginFetchPriority | undefined,
+  signal: AbortSignal | undefined,
+  run: () => Promise<FetchResultWire>,
+  cancelActive: () => Promise<unknown>,
+  ownerSignal: AbortSignal | undefined = signal,
+): Promise<FetchResultWire> {
+  return enqueueDesktopExecutorOperation(executor, run, cancelActive, {
+    ownerSignal,
+    priority,
+    signal,
   });
 }
 
@@ -147,9 +172,15 @@ export function beginDesktopFetchCancellation(
 ): () => void {
   const queue = executorQueue(executor);
   queue.cancellations += 1;
+  const retained: PendingOperation[] = [];
   for (const pending of queue.pending.splice(0)) {
-    pending.reject(requestAbortedError());
+    if (pending.cancellable) {
+      pending.reject(requestAbortedError());
+    } else {
+      retained.push(pending);
+    }
   }
+  queue.pending.push(...retained);
   return () => {
     queue.cancellations -= 1;
     drain(executor, queue);

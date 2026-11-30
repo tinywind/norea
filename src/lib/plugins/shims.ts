@@ -2,21 +2,21 @@ import { invoke } from "@tauri-apps/api/core";
 import { load } from "cheerio";
 import dayjs from "dayjs";
 import { Parser } from "htmlparser2";
-import { getSourceRequestTimeoutMs } from "../../store/browse";
-import { requestAbortedError } from "../abort";
 import { waitForPluginVpnReady } from "../plugin-vpn-traffic";
 import { withNetworkRequest } from "../network";
 import { androidWebviewExtract } from "../android-scraper";
 import {
-  cancelScraperExecutor,
   type ContextUrlProvider,
   createPluginFetch,
   createPluginFetchFile,
   createPluginFetchText,
+  desktopWebviewExtract,
   pluginFetch,
   pluginFetchText,
   type PluginHttpInit,
+  type SignalProvider,
 } from "../http";
+import { getConfiguredSourceRequestTimeoutMs } from "../http/request-timeout";
 import {
   activeScraperExecutor,
   activeScraperExecutorSignal,
@@ -241,13 +241,13 @@ async function webViewFetchInternal(
   const userAgent = options.userAgent?.trim() || null;
   const scraperExecutor =
     options.scraperExecutor ?? activeScraperExecutor(options.sourceId);
-  const timeoutMs = options.timeoutMs ?? getSourceRequestTimeoutMs();
+  const timeoutMs = options.timeoutMs ?? getConfiguredSourceRequestTimeoutMs();
   const signal = options.signal ?? activeScraperExecutorSignal(scraperExecutor);
   const navigationScript = options.chapterLinkSelector
     ? chapterNavigationScript(url, options.chapterLinkSelector)
     : undefined;
-  return withNetworkRequest(signal, async (signal) => {
-    await waitForPluginVpnReady(signal, undefined, scraperExecutor);
+  return withNetworkRequest(signal, async (networkSignal) => {
+    await waitForPluginVpnReady(networkSignal, undefined, scraperExecutor);
     if (isAndroidRuntime()) {
       return androidWebviewExtract(
         url,
@@ -256,72 +256,24 @@ async function webViewFetchInternal(
         userAgent,
         options.sourceId,
         scraperExecutor,
-        signal,
+        networkSignal,
         navigationScript,
       );
     }
 
-    return desktopWebViewExtract(
+    return desktopWebviewExtract({
       url,
-      options.beforeContentScript ?? null,
+      beforeScript: options.beforeContentScript ?? null,
       timeoutMs,
       userAgent,
-      options.sourceId,
+      sourceId: options.sourceId,
       scraperExecutor,
-      signal,
+      signal: networkSignal,
+      ownerSignal: signal,
       captureResources,
-      navigationScript,
-    );
+      chapterNavigationScript: navigationScript,
+    });
   });
-}
-
-/**
- * Desktop WebView extract with abort support. The native `webview_extract`
- * holds its executor lock while navigating, so a paused task must cancel it to
- * release the shared foreground executor for interactive work. On abort we both
- * reject promptly and ask the native side to cancel the in-flight navigation.
- */
-async function desktopWebViewExtract(
-  url: string,
-  beforeScript: string | null,
-  timeoutMs: number,
-  userAgent: string | null,
-  sourceId: string | undefined,
-  scraperExecutor: ScraperExecutorId,
-  signal: AbortSignal | undefined,
-  captureResources: boolean,
-  chapterNavigationScript?: string,
-): Promise<string> {
-  if (signal?.aborted) {
-    void cancelScraperExecutor(scraperExecutor);
-    throw requestAbortedError();
-  }
-  const request = invoke<string>("webview_extract", {
-    url,
-    beforeScript,
-    timeoutMs,
-    userAgent,
-    queue: scraperExecutor,
-    ...(sourceId ? { sourceId } : {}),
-    ...(captureResources ? { captureResources: true } : {}),
-    ...(chapterNavigationScript ? { chapterNavigationScript } : {}),
-  });
-  if (!signal) return request;
-
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () => {
-      void cancelScraperExecutor(scraperExecutor);
-      reject(requestAbortedError());
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([request, aborted]);
-  } finally {
-    if (onAbort) signal.removeEventListener("abort", onAbort);
-    void request.catch(() => undefined);
-  }
 }
 
 function snapshotScriptOptions(
@@ -347,7 +299,7 @@ function snapshotScriptOptions(
         ? []
         : validateWebViewInteractions(options.interactions, operation),
     interactionRunId: nextWebViewInteractionRunId(),
-    timeoutMs: options.timeoutMs ?? getSourceRequestTimeoutMs(),
+    timeoutMs: options.timeoutMs ?? getConfiguredSourceRequestTimeoutMs(),
   };
 }
 
@@ -377,14 +329,22 @@ async function webViewNavigate(
   return parseWebViewNavigateResult(raw, url);
 }
 
+function resolveDefaultSignal(
+  signal: SignalProvider | undefined,
+): AbortSignal | undefined {
+  return typeof signal === "function" ? signal() : signal;
+}
+
 function createWebViewFetch(
   sourceId: string,
   scraperExecutor: ScraperExecutorId,
+  defaultSignal?: SignalProvider,
 ): typeof webViewFetch {
   return (url: string, options: WebViewFetchOptions = {}) =>
     webViewFetch(url, {
       ...options,
       scraperExecutor: options.scraperExecutor ?? scraperExecutor,
+      signal: options.signal ?? resolveDefaultSignal(defaultSignal),
       sourceId: options.sourceId ?? sourceId,
     });
 }
@@ -392,11 +352,13 @@ function createWebViewFetch(
 function createWebViewLoad(
   sourceId: string,
   scraperExecutor: ScraperExecutorId,
+  defaultSignal?: SignalProvider,
 ): typeof webViewLoad {
   return (url: string, options: WebViewFetchOptions = {}) =>
     webViewLoad(url, {
       ...options,
       scraperExecutor: options.scraperExecutor ?? scraperExecutor,
+      signal: options.signal ?? resolveDefaultSignal(defaultSignal),
       sourceId: options.sourceId ?? sourceId,
     });
 }
@@ -404,11 +366,13 @@ function createWebViewLoad(
 function createWebViewNavigate(
   sourceId: string,
   scraperExecutor: ScraperExecutorId,
+  defaultSignal?: SignalProvider,
 ): typeof webViewNavigate {
   return (url: string, options: WebViewFetchOptions = {}) =>
     webViewNavigate(url, {
       ...options,
       scraperExecutor: options.scraperExecutor ?? scraperExecutor,
+      signal: options.signal ?? resolveDefaultSignal(defaultSignal),
       sourceId: options.sourceId ?? sourceId,
     });
 }
@@ -645,28 +609,36 @@ export function createShimResolver(
   pluginId: string,
   baseUrl?: ContextUrlProvider,
   scraperExecutor: ScraperExecutorId = "immediate",
+  defaultSignal?: SignalProvider,
 ): (id: string) => unknown {
   const prefix = getPluginInputPrefix(pluginId);
   const storage = makeNamespacedStorage(prefix, true);
   const sessionStg = makeNamespacedStorage(prefix, false);
   const pluginInputs = createPluginInputsApi(pluginId);
   const fetchApi = baseUrl
-    ? createPluginFetch(baseUrl, pluginId, scraperExecutor)
+    ? createPluginFetch(baseUrl, pluginId, scraperExecutor, defaultSignal)
     : (url: string, init: PluginHttpInit = {}) =>
         pluginFetch(url, {
           ...init,
           scraperExecutor: init.scraperExecutor ?? scraperExecutor,
+          signal: init.signal ?? resolveDefaultSignal(defaultSignal),
           sourceId: init.sourceId ?? pluginId,
         });
   const fetchText = baseUrl
-    ? createPluginFetchText(baseUrl, pluginId, scraperExecutor)
+    ? createPluginFetchText(baseUrl, pluginId, scraperExecutor, defaultSignal)
     : (url: string, init: PluginHttpInit = {}) =>
         pluginFetchText(url, {
           ...init,
           scraperExecutor: init.scraperExecutor ?? scraperExecutor,
+          signal: init.signal ?? resolveDefaultSignal(defaultSignal),
           sourceId: init.sourceId ?? pluginId,
         });
-  const fetchFile = createPluginFetchFile(baseUrl, pluginId, scraperExecutor);
+  const fetchFile = createPluginFetchFile(
+    baseUrl,
+    pluginId,
+    scraperExecutor,
+    defaultSignal,
+  );
 
   return (id) => {
     switch (id) {
@@ -720,9 +692,21 @@ export function createShimResolver(
         };
       case "@libs/webView":
         return {
-          webViewFetch: createWebViewFetch(pluginId, scraperExecutor),
-          webViewLoad: createWebViewLoad(pluginId, scraperExecutor),
-          webViewNavigate: createWebViewNavigate(pluginId, scraperExecutor),
+          webViewFetch: createWebViewFetch(
+            pluginId,
+            scraperExecutor,
+            defaultSignal,
+          ),
+          webViewLoad: createWebViewLoad(
+            pluginId,
+            scraperExecutor,
+            defaultSignal,
+          ),
+          webViewNavigate: createWebViewNavigate(
+            pluginId,
+            scraperExecutor,
+            defaultSignal,
+          ),
           ChapterCaptureLoadStrategies,
           ChapterCaptureErrorCodes,
           SourceAccessChallengeKinds,

@@ -1,14 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cancelAndroidScraperExecutor } from "../android-scraper";
+import { cancelScraperExecutor } from "../http/scraper-transport";
 import { taskScheduler } from "../tasks/scheduler";
 import { PluginManager } from "./manager";
 import { globalSearch } from "./global-search";
 import { SourceAccessRequiredError } from "./source-access";
 import type { NovelItem, Plugin } from "./types";
 
-vi.mock("../android-scraper", () => ({
-  cancelAndroidScraperExecutor: vi.fn(),
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
 }));
+vi.mock("../http/scraper-transport", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../http/scraper-transport")>();
+  return {
+    ...actual,
+    cancelScraperExecutor: vi.fn(async () => true),
+  };
+});
 
 function makePlugin(
   id: string,
@@ -54,7 +62,7 @@ async function settle(): Promise<void> {
 
 describe("globalSearch", () => {
   beforeEach(() => {
-    vi.mocked(cancelAndroidScraperExecutor).mockClear();
+    vi.mocked(cancelScraperExecutor).mockReset().mockResolvedValue(true);
     taskScheduler.resumeSourceQueue();
     taskScheduler.setSourceForegroundConcurrency(3);
   });
@@ -192,10 +200,179 @@ describe("globalSearch", () => {
     expect(results[0]?.pluginId).toBe("slow");
     expect(results[0]?.novels).toEqual([]);
     expect(results[0]?.error).toContain("Search timed out");
-    expect(cancelAndroidScraperExecutor).toHaveBeenCalledWith(
-      "scraper: global search timed out",
+    expect(cancelScraperExecutor).toHaveBeenCalledWith(
       "search:0",
+      "scraper: global search timed out",
     );
+  });
+
+  it("awaits cross-platform executor cancellation before releasing the timed-out search slot to a queued plugin", async () => {
+    let finishCancel!: () => void;
+    const cancelGate = new Promise<boolean>((resolve) => {
+      finishCancel = () => resolve(true);
+    });
+    vi.mocked(cancelScraperExecutor).mockImplementation(() => cancelGate);
+    let queuedStarted = false;
+    const manager = makeManager([
+      makePlugin("a-slow", async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return [];
+      }),
+      makePlugin("b-slow", async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return [];
+      }),
+      makePlugin("c-slow", async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return [];
+      }),
+      makePlugin("z-queued", async () => {
+        queuedStarted = true;
+        return [];
+      }),
+    ]);
+
+    const pending = globalSearch(manager, "x", { timeoutMs: 5 });
+    try {
+      await vi.waitFor(() =>
+        expect(cancelScraperExecutor).toHaveBeenCalledTimes(3),
+      );
+      await settle();
+      expect(queuedStarted).toBe(false);
+    } finally {
+      finishCancel();
+    }
+    await vi.waitFor(() => expect(queuedStarted).toBe(true));
+    const results = await pending;
+    expect(results.find((r) => r.pluginId === "a-slow")?.error).toContain(
+      "Search timed out",
+    );
+    expect(results.find((r) => r.pluginId === "z-queued")?.error).toBeUndefined();
+  });
+
+  it("holds the timed-out search executor until cancelScraperExecutor resolves and rejects stale follow-up calls", async () => {
+    let finishCancel!: () => void;
+    vi.mocked(cancelScraperExecutor).mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishCancel = () => resolve(true);
+        }),
+    );
+
+    const { invoke } = await import("@tauri-apps/api/core");
+    const invokeMock = vi.mocked(invoke);
+    invokeMock.mockReset();
+    let followUpError: unknown = null;
+    let triggerFollowUp!: () => void;
+    const followUpGate = new Promise<void>((resolve) => {
+      triggerFollowUp = resolve;
+    });
+
+    const source = `
+      const { fetchApi } = require("@libs/fetch");
+      module.exports.default = {
+        apiVersion: "0.2",
+        id: "compiled-slow",
+        name: "Compiled Slow",
+        lang: "en",
+        version: "1.0.0",
+        url: "https://slow.test/plugin.js",
+        iconUrl: "",
+        getBaseUrl: () => "https://slow.test",
+        popularNovels: async () => [],
+        parseNovel: async () => ({ novelId: "1", name: "N", path: "/n", status: "Ongoing", chapters: [] }),
+        parseNovelSince: async () => ({ novelId: "1", name: "N", path: "/n", status: "Ongoing", chapters: [] }),
+        getChapterAcquisitionPlan: () => ({ type: "resource" }),
+        searchNovels: async () => {
+          await globalThis.__testFollowUpGate;
+          try {
+            await fetchApi("https://slow.test/late-follow-up");
+          } catch (error) {
+            globalThis.__testFollowUpError = error;
+          }
+          return [];
+        },
+      };
+    `;
+    (globalThis as Record<string, unknown>).__testFollowUpGate = followUpGate;
+    (globalThis as Record<string, unknown>).__testFollowUpError = null;
+
+    const manager = new PluginManager();
+    const { createPluginRuntimeHandle } = await import("./runtime");
+    const { createShimResolver } = await import("./shims");
+    const { createPluginFetchShim } = await import("../http");
+    const { loadPlugin } = await import("./sandbox");
+    const item = {
+      apiVersion: "0.2" as const,
+      id: "compiled-slow",
+      name: "Compiled Slow",
+      lang: "en",
+      version: "1.0.0",
+      url: "https://slow.test/plugin.js",
+      iconUrl: "",
+    };
+    const compile = ({
+      executor,
+      signal,
+    }: {
+      executor: "immediate" | `search:${number}` | `pool:${number}` | `server:${number}` | `vpn:${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}:${number}`;
+      signal?: () => AbortSignal | undefined;
+    }) =>
+      loadPlugin(source, {
+        resolveRequire: createShimResolver(
+          item.id,
+          () => "https://slow.test",
+          executor,
+          signal,
+        ),
+        fetch: createPluginFetchShim(
+          () => "https://slow.test",
+          item.id,
+          executor,
+          signal,
+        ),
+      });
+    const handle = createPluginRuntimeHandle({ item, source, compiler: compile });
+    (manager as unknown as { installed: Map<string, Plugin> }).installed.set(
+      item.id,
+      handle.getRuntime("immediate"),
+    );
+    (
+      manager as unknown as {
+        runtimeHandles: Map<string, ReturnType<typeof createPluginRuntimeHandle>>;
+      }
+    ).runtimeHandles.set(item.id, handle);
+
+    try {
+      const pending = globalSearch(manager, "x", { timeoutMs: 5 });
+      await vi.waitFor(() => expect(cancelScraperExecutor).toHaveBeenCalledOnce());
+
+      let settledBeforeCancel = false;
+      void pending.then(() => {
+        settledBeforeCancel = true;
+      });
+      await settle();
+      expect(settledBeforeCancel).toBe(false);
+
+      finishCancel();
+      const results = await pending;
+      expect(results[0]?.error).toContain("Search timed out");
+
+      // Once the timed-out plugin resumes and attempts a follow-up fetchApi call,
+      // its bound per-attempt AbortSignal rejects immediately without invoking webview_fetch.
+      triggerFollowUp();
+      await vi.waitFor(() =>
+        expect((globalThis as Record<string, unknown>).__testFollowUpError).not.toBeNull(),
+      );
+      followUpError = (globalThis as Record<string, unknown>).__testFollowUpError;
+      expect(followUpError).toMatchObject({ name: "AbortError" });
+      expect(invokeMock).not.toHaveBeenCalledWith("webview_fetch", expect.anything());
+    } finally {
+      finishCancel();
+      triggerFollowUp();
+      delete (globalThis as Record<string, unknown>).__testFollowUpGate;
+      delete (globalThis as Record<string, unknown>).__testFollowUpError;
+    }
   });
 
   it("searches while download source queues are paused", async () => {

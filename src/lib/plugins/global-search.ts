@@ -1,10 +1,14 @@
-import type { PluginManager } from "./manager";
-import type { NovelItem, Plugin } from "./types";
-import { enqueueSourceTask } from "../tasks/source-tasks";
+import { cancelScraperExecutor } from "../http/scraper-transport";
+import { runWithScraperExecutor } from "../tasks/scraper-queue";
 import { taskScheduler, type TaskHandle } from "../tasks/scheduler";
-import { cancelAndroidScraperExecutor } from "../android-scraper";
-import { isSourceAccessRequiredError } from "./source-access";
+import { enqueueSourceTask } from "../tasks/source-tasks";
+import type { PluginManager } from "./manager";
 import { assertNovelItems } from "./return-contracts";
+import { isSourceAccessRequiredError } from "./source-access";
+import type { NovelItem, Plugin } from "./types";
+
+const GLOBAL_SEARCH_TIMEOUT_CANCEL_MESSAGE =
+  "scraper: global search timed out";
 
 export interface GlobalSearchResult {
   pluginId: string;
@@ -42,24 +46,37 @@ function formatTimeoutSeconds(timeoutMs: number): string {
 async function withTimeout<T>(
   task: () => Promise<T>,
   timeoutMs: number,
-  onTimeout?: () => void,
+  onTimeout?: () => Promise<unknown> | void,
 ): Promise<T> {
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let timedOut = false;
+  let timeoutCleanup: Promise<unknown> | null = null;
+  const timeoutError = new Error(
+    `Search timed out after ${formatTimeoutSeconds(timeoutMs)} seconds.`,
+  );
   const promise = task();
   const timeout = new Promise<never>((_, reject) => {
     timeoutId = setTimeout(() => {
+      timedOut = true;
       promise.catch(() => undefined);
-      onTimeout?.();
-      reject(
-        new Error(
-          `Search timed out after ${formatTimeoutSeconds(timeoutMs)} seconds.`,
-        ),
-      );
+      timeoutCleanup = Promise.resolve(onTimeout?.()).catch(() => undefined);
+      void timeoutCleanup.finally(() => reject(timeoutError));
     }, timeoutMs);
   });
 
   try {
-    return await Promise.race([promise, timeout]);
+    const result = await Promise.race([promise, timeout]);
+    if (timedOut) {
+      await timeoutCleanup;
+      throw timeoutError;
+    }
+    return result;
+  } catch (error) {
+    if (timedOut) {
+      await timeoutCleanup;
+      throw timeoutError;
+    }
+    throw error;
   } finally {
     if (timeoutId !== null) clearTimeout(timeoutId);
   }
@@ -105,28 +122,50 @@ export async function globalSearch(
         title: options.taskTitle?.(plugin) ?? plugin.name,
         subject: { path: term },
         dedupeKey: `source.globalSearch:${plugin.id}:${term}`,
-        run: (context) => {
+        run: async (context) => {
           const executor = context.executor ?? "immediate";
+          const attemptController = new AbortController();
+          const abortAttempt = () => attemptController.abort();
+          if (context.signal.aborted) attemptController.abort();
+          else {
+            context.signal.addEventListener("abort", abortAttempt, {
+              once: true,
+            });
+          }
           const runtimePlugin = manager.getPluginForExecutor(
             plugin.id,
             executor,
+            attemptController.signal,
           );
-          return (
-            withTimeout(
-              async () =>
-                assertNovelItems(
-                  plugin.id,
-                  "searchNovels",
-                  await runtimePlugin.searchNovels(term, 1),
-                ),
-              timeoutMs,
+          try {
+            return await runWithScraperExecutor(
+              plugin.id,
+              `${context.taskId}:attempt`,
+              executor,
+              attemptController.signal,
               () =>
-                cancelAndroidScraperExecutor(
-                  "scraper: global search timed out",
-                  executor,
+                withTimeout(
+                  async () =>
+                    assertNovelItems(
+                      plugin.id,
+                      "searchNovels",
+                      await runtimePlugin.searchNovels(term, 1),
+                    ),
+                  timeoutMs,
+                  async () => {
+                    attemptController.abort();
+                    manager.releasePluginExecutorRuntime(plugin.id, executor);
+                    await cancelScraperExecutor(
+                      executor,
+                      GLOBAL_SEARCH_TIMEOUT_CANCEL_MESSAGE,
+                    );
+                  },
                 ),
-            )
-          );
+            );
+          } finally {
+            context.signal.removeEventListener("abort", abortAttempt);
+            attemptController.abort();
+          }
         },
       });
       handles.push(handle);

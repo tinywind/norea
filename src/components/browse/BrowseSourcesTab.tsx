@@ -10,6 +10,7 @@ import {
 } from "../../i18n";
 import { describeError } from "../../lib/errors";
 import { getPluginBaseUrl } from "../../lib/plugins/base-url";
+import { hasPluginInputs, sortPluginsByName } from "../../lib/plugins/catalog";
 import { openPluginSite } from "../../lib/plugins/open-plugin-site";
 import { clearPluginCookies } from "../../lib/plugin-cookies";
 import type { Plugin } from "../../lib/plugins/types";
@@ -36,11 +37,7 @@ import { OverflowMenu, type OverflowMenuItem } from "../ui/OverflowMenu";
 import { ResponsiveSheet } from "../ui/ResponsiveSheet";
 import { PluginIcon } from "./PluginIcon";
 import { PluginSettingsDialog } from "./PluginSettingsDialog";
-import {
-  hasPluginInputs,
-  sortPluginsByName,
-  useInstalledPlugins,
-} from "./use-plugin-catalog";
+import { useInstalledPlugins } from "./use-plugin-catalog";
 
 /** Above this many sources the tab offers a name filter. */
 export const SOURCE_FILTER_THRESHOLD = 8;

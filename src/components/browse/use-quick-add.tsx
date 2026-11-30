@@ -53,6 +53,11 @@ export async function addQuickAddTargetToLibrary(
         target.plugin,
         { id: novel.id, name: novel.name, path: novel.path, pluginId: novel.pluginId, sourceNovelId: novel.sourceNovelId },
         novel.cover,
+        {
+          priority: "deferred",
+          // Unscheduled cover storage must not inherit a source task's executor ownership.
+          signal: new AbortController().signal,
+        },
       ).catch((error: unknown) => {
         console.warn("[quick-add] failed to store novel cover", { error, novelId });
       });

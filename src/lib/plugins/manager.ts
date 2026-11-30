@@ -388,7 +388,10 @@ export class PluginManager {
     source: string,
     item: PluginItem,
     executor: ScraperExecutorId,
-    options: { overrideIdentity?: boolean } = {},
+    options: {
+      overrideIdentity?: boolean;
+      signal?: () => AbortSignal | undefined;
+    } = {},
   ): Plugin {
     let plugin: Plugin | undefined;
     const baseUrl = () => {
@@ -401,8 +404,12 @@ export class PluginManager {
     };
     plugin = withPluginMetadata(
       loadPlugin(source, {
-        resolveRequire: createShimResolver(item.id, baseUrl, executor),
-        fetch: createPluginFetchShim(baseUrl, item.id, executor),
+        resolveRequire: options.signal
+          ? createShimResolver(item.id, baseUrl, executor, options.signal)
+          : createShimResolver(item.id, baseUrl, executor),
+        fetch: options.signal
+          ? createPluginFetchShim(baseUrl, item.id, executor, options.signal)
+          : createPluginFetchShim(baseUrl, item.id, executor),
       }),
       item,
       options,
@@ -477,9 +484,10 @@ export class PluginManager {
       item,
       source,
       initialRuntime: plugin,
-      compiler: ({ executor, item, overrideIdentity, source }) =>
+      compiler: ({ executor, item, overrideIdentity, signal, source }) =>
         this.loadRuntimePlugin(source, item, executor, {
           overrideIdentity,
+          signal,
         }),
     });
     await upsertInstalledPlugin({
@@ -547,9 +555,10 @@ export class PluginManager {
         const handle = createPluginRuntimeHandle({
           item,
           source: row.sourceCode,
-          compiler: ({ executor, item, overrideIdentity, source }) =>
+          compiler: ({ executor, item, overrideIdentity, signal, source }) =>
             this.loadRuntimePlugin(source, item, executor, {
               overrideIdentity,
+              signal,
             }),
         });
         this.runtimeHandles.set(row.id, handle);
@@ -599,14 +608,23 @@ export class PluginManager {
       }));
   }
 
-  getPluginForExecutor(id: string, executor: ScraperExecutorId): Plugin {
+  getPluginForExecutor(
+    id: string,
+    executor: ScraperExecutorId,
+    signal?: AbortSignal,
+  ): Plugin {
     const base = this.installed.get(id);
     if (!base) {
       throw new PluginValidationError(`Plugin '${id}' is not installed.`);
     }
-    if (executor === "immediate") return base;
+    if (executor === "immediate" && !signal) return base;
 
-    return this.runtimeHandles.get(id)?.getRuntime(executor) ?? base;
+    return this.runtimeHandles.get(id)?.getRuntime(executor, signal) ?? base;
+  }
+
+  /** Releases a single plugin's cached runtime on `executor` (for example after a timeout). */
+  releasePluginExecutorRuntime(id: string, executor: ScraperExecutorId): void {
+    this.runtimeHandles.get(id)?.releaseRuntime(executor);
   }
 
   /** Releases cached runtimes after the executor's tasks and browser have been cleaned up. */

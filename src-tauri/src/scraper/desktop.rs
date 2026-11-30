@@ -439,6 +439,25 @@ fn ensure_executor_generation(
     Ok(())
 }
 
+fn ensure_executor_not_visible_browser(
+    state: &ScraperState,
+    operation: &str,
+    executor: &str,
+) -> Result<(), String> {
+    let is_visible_browser = state
+        .visible_key
+        .lock()
+        .expect("scraper visible_key mutex")
+        .as_deref()
+        == Some(executor);
+    if is_visible_browser {
+        return Err(format!(
+            "scraper:{operation}: site browser is still visible on executor {executor}"
+        ));
+    }
+    Ok(())
+}
+
 async fn wait_for_navigation_completion(
     mut completion: oneshot::Receiver<String>,
     generation: &AtomicU64,
@@ -2809,6 +2828,7 @@ pub async fn webview_fetch(
     let queue_lock = scraper_executor_lock(&state, &queue);
     let _queue_guard = queue_lock.lock().await;
     ensure_executor_generation(&generation, expected_generation, "fetch", &queue)?;
+    ensure_executor_not_visible_browser(&state, "fetch", &queue)?;
     let fetch_contexts = fetch_context_urls(&url, context_url.as_deref(), init.as_ref())?;
     let init_log = fetch_init_for_log(&init);
     let url_for_log = scraper_url_for_log(&url);
@@ -3108,6 +3128,7 @@ pub async fn webview_extract(
     let queue_lock = scraper_executor_lock(&state, &queue);
     let _queue_guard = queue_lock.lock().await;
     ensure_executor_generation(&generation, expected_generation, "extract", &queue)?;
+    ensure_executor_not_visible_browser(&state, "extract", &queue)?;
     let scraper =
         scraper_handle_for_key(&app, &state, &queue, &source_id, user_agent.as_deref()).await?;
     let capture_resources = capture_resources.unwrap_or(false) && cfg!(target_os = "windows");
@@ -3118,15 +3139,7 @@ pub async fn webview_extract(
         &queue,
         capture_resources,
     );
-    let is_visible_browser = state
-        .visible_key
-        .lock()
-        .expect("scraper visible_key mutex")
-        .as_deref()
-        == Some(queue.as_str());
-    if !is_visible_browser {
-        show_scraper_webview_for_background_render(&scraper)?;
-    }
+    show_scraper_webview_for_background_render(&scraper)?;
     log::trace!(
         "[scraper:extract] request queue={queue} url={url_for_log} timeout_ms={timeout_ms:?} user_agent={user_agent:?} before_script_len={}",
         before_script
@@ -3626,6 +3639,27 @@ mod tests {
             .captured_resources
             .take(IMMEDIATE_EXECUTOR, url)
             .is_some());
+    }
+
+    #[test]
+    fn visible_browser_guard_rejects_immediate_until_hidden_and_allows_other_executors() {
+        let state = ScraperState::default();
+        assert!(ensure_executor_not_visible_browser(&state, "fetch", IMMEDIATE_EXECUTOR).is_ok());
+        assert!(ensure_executor_not_visible_browser(&state, "extract", IMMEDIATE_EXECUTOR).is_ok());
+
+        *state.visible_key.lock().expect("scraper visible_key mutex") =
+            Some(IMMEDIATE_EXECUTOR.to_string());
+        let fetch_err =
+            ensure_executor_not_visible_browser(&state, "fetch", IMMEDIATE_EXECUTOR).unwrap_err();
+        assert!(fetch_err.contains("site browser is still visible"));
+        let extract_err =
+            ensure_executor_not_visible_browser(&state, "extract", IMMEDIATE_EXECUTOR).unwrap_err();
+        assert!(extract_err.contains("site browser is still visible"));
+        assert!(ensure_executor_not_visible_browser(&state, "fetch", "pool:0").is_ok());
+
+        *state.visible_key.lock().expect("scraper visible_key mutex") = None;
+        assert!(ensure_executor_not_visible_browser(&state, "fetch", IMMEDIATE_EXECUTOR).is_ok());
+        assert!(ensure_executor_not_visible_browser(&state, "extract", IMMEDIATE_EXECUTOR).is_ok());
     }
 
     #[test]

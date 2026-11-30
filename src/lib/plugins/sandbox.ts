@@ -21,8 +21,9 @@ export interface SandboxOptions {
   resolveRequire?: RequireResolver;
   /**
    * Override the `fetch` global the sandbox exposes to plugin code.
-   * Defaults to `globalThis.fetch` when the host does not provide a
-   * scraper-backed fetch shim.
+   * When omitted, plugin `fetch` calls reject lazily with
+   * {@link PluginSandboxError} instead of falling back to bare
+   * `globalThis.fetch`.
    */
   fetch?: FetchShim;
 }
@@ -67,7 +68,7 @@ type SandboxArgs = readonly [
   ModuleScope["exports"],
   string,
   string,
-  FetchShim | undefined,
+  FetchShim,
 ];
 
 /**
@@ -94,11 +95,14 @@ export function loadPlugin(
 
   const moduleScope: ModuleScope = { exports: {} };
 
-  const fetchShim: FetchShim | undefined =
+  const fetchShim: FetchShim =
     options.fetch ??
-    (typeof globalThis.fetch === "function"
-      ? globalThis.fetch.bind(globalThis)
-      : undefined);
+    (() =>
+      Promise.reject(
+        new PluginSandboxError(
+          "Plugin fetch shim was not provided to the plugin sandbox.",
+        ),
+      ));
 
   let evaluator: (...args: SandboxArgs) => void;
   try {

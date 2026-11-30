@@ -32,10 +32,7 @@ import { PluginSettingsDialog } from "../components/browse/PluginSettingsDialog"
 import { QuickAddCard } from "../components/browse/QuickAddCard";
 import { SourceDisplayOptions } from "../components/browse/SourceDisplayOptions";
 import { useQuickAddToLibrary } from "../components/browse/use-quick-add";
-import {
-  hasPluginInputs,
-  useInstalledPlugins,
-} from "../components/browse/use-plugin-catalog";
+import { useInstalledPlugins } from "../components/browse/use-plugin-catalog";
 import { IconButton } from "../components/IconButton";
 import { NearEndSentinel } from "../components/NearEndSentinel";
 import {
@@ -55,6 +52,7 @@ import { OverflowMenu, type OverflowMenuItem } from "../components/ui/OverflowMe
 import { ResponsiveSheet } from "../components/ui/ResponsiveSheet";
 import { usePageBackNavigation } from "../lib/android-back-navigation";
 import { describeError } from "../lib/errors";
+import { hasPluginInputs } from "../lib/plugins/catalog";
 import { enqueueOpenNovelFromSourceTask } from "../lib/plugins/open-novel-task";
 import { openPluginSite } from "../lib/plugins/open-plugin-site";
 import { FilterTypes, type Filters } from "../lib/plugins/filterTypes";

@@ -108,6 +108,11 @@ export function useNovelMetadata(
           sourceNovelId: result.novel.sourceNovelId,
         },
         result.novel.cover,
+        {
+          priority: "deferred",
+          // Unscheduled cover storage must not inherit a source task's executor ownership.
+          signal: new AbortController().signal,
+        },
       ).catch((error) => {
         console.warn("[novel] failed to store novel cover", {
           error,

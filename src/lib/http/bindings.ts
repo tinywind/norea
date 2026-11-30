@@ -4,16 +4,25 @@ import { redactUrlForLog } from "../url-log";
 import { pluginFetch, pluginFetchText, pluginMediaFetch } from "./plugin-fetch";
 import { type ContextUrlProvider, type PluginHttpInit } from "./types";
 
+export type SignalProvider = AbortSignal | (() => AbortSignal | undefined);
+
 function resolveContextUrl(
   contextUrl: ContextUrlProvider | undefined,
 ): string | undefined {
   return typeof contextUrl === "function" ? contextUrl() : contextUrl;
 }
 
+function resolveSignal(
+  signal: SignalProvider | undefined,
+): AbortSignal | undefined {
+  return typeof signal === "function" ? signal() : signal;
+}
+
 export function createPluginFetch(
   contextUrl: ContextUrlProvider,
   sourceId?: string,
   scraperExecutor?: ScraperExecutorId,
+  defaultSignal?: SignalProvider,
 ): (url: string, init?: PluginHttpInit) => Promise<Response> {
   return (url, init = {}) =>
     pluginFetch(url, {
@@ -21,6 +30,7 @@ export function createPluginFetch(
       contextUrl: init.contextUrl ?? resolveContextUrl(contextUrl),
       sourceId: init.sourceId ?? sourceId,
       scraperExecutor: init.scraperExecutor ?? scraperExecutor,
+      signal: init.signal ?? resolveSignal(defaultSignal),
     });
 }
 
@@ -28,6 +38,7 @@ export function createPluginFetchText(
   contextUrl: ContextUrlProvider,
   sourceId?: string,
   scraperExecutor?: ScraperExecutorId,
+  defaultSignal?: SignalProvider,
 ): (url: string, init?: PluginHttpInit) => Promise<string> {
   return (url, init = {}) =>
     pluginFetchText(url, {
@@ -35,6 +46,7 @@ export function createPluginFetchText(
       contextUrl: init.contextUrl ?? resolveContextUrl(contextUrl),
       sourceId: init.sourceId ?? sourceId,
       scraperExecutor: init.scraperExecutor ?? scraperExecutor,
+      signal: init.signal ?? resolveSignal(defaultSignal),
     });
 }
 
@@ -42,6 +54,7 @@ export function createPluginFetchFile(
   contextUrl?: ContextUrlProvider,
   sourceId?: string,
   scraperExecutor?: ScraperExecutorId,
+  defaultSignal?: SignalProvider,
 ): (url: string, init?: PluginHttpInit) => Promise<string> {
   return async (url, init = {}) => {
     const response = await pluginMediaFetch(url, {
@@ -51,6 +64,7 @@ export function createPluginFetchFile(
         (contextUrl === undefined ? undefined : resolveContextUrl(contextUrl)),
       sourceId: init.sourceId ?? sourceId,
       scraperExecutor: init.scraperExecutor ?? scraperExecutor,
+      signal: init.signal ?? resolveSignal(defaultSignal),
     });
     if (!response.ok) {
       throw new Error(
@@ -95,6 +109,7 @@ export function createPluginFetchShim(
   contextUrl?: ContextUrlProvider,
   sourceId?: string,
   scraperExecutor?: ScraperExecutorId,
+  defaultSignal?: SignalProvider,
 ): (input: string | URL | Request, init?: RequestInit) => Promise<Response> {
   return (input, init) => {
     const pluginInit = init as
@@ -119,7 +134,7 @@ export function createPluginFetchShim(
       sourceId: pluginInit?.sourceId ?? sourceId,
       scraperExecutor: pluginInit?.scraperExecutor ?? scraperExecutor,
       timeoutMs: pluginInit?.timeoutMs,
-      signal: pluginInit?.signal ?? undefined,
+      signal: pluginInit?.signal ?? resolveSignal(defaultSignal),
     });
   };
 }

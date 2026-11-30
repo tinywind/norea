@@ -4,7 +4,6 @@ import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { ChipButton } from "../components/ChipButton";
 import { PageFrame, PageHeader, StateView } from "../components/AppFrame";
-import { addPluginRepository } from "../components/browse/use-plugin-catalog";
 import { formatPluginLanguageForLocale, useTranslation } from "../i18n";
 import { usePageBackNavigation } from "../lib/android-back-navigation";
 import { describeError } from "../lib/errors";
@@ -13,6 +12,7 @@ import {
   setupLanguages,
   suggestedSetupSources,
 } from "../lib/first-run-setup";
+import { addPluginRepository } from "../lib/plugins/catalog";
 import { pluginManager } from "../lib/plugins/manager";
 import type { PluginItem } from "../lib/plugins/types";
 import { enqueueMainTask } from "../lib/tasks/main-tasks";

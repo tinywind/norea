@@ -12,7 +12,7 @@ vi.mock("../observability", () => ({
   startPerformanceObservation: () => () => undefined,
   recordPerformanceObservation: () => undefined,
 }));
-vi.mock("./source-chapter-renumber", () => ({
+vi.mock("../source-chapter-renumber-reconciliation", () => ({
   withSourceChapterNumberReconciliation: renumberMock,
 }));
 vi.mock("../updates/update-index-events", () => ({

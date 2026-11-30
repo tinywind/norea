@@ -29,7 +29,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   }),
 }));
 vi.mock("../../test/sql/novel-identity", () => ({ reconcileImportedNovelIdentityInDb: vi.fn(async () => null) }));
-vi.mock("./source-chapter-renumber", () => ({ withSourceChapterNumberReconciliation: vi.fn((_input: unknown, publish: (journal: null) => Promise<unknown>) => publish(null)) }));
+vi.mock("../source-chapter-renumber-reconciliation", () => ({ withSourceChapterNumberReconciliation: vi.fn((_input: unknown, publish: (journal: null) => Promise<unknown>) => publish(null)) }));
 vi.mock("../novel-cover-storage", () => ({ saveNovelCoverFromSource: vi.fn(async () => undefined) }));
 vi.mock("../updates/update-index-events", () => ({ markUpdatesIndexDirty: vi.fn() }));
 import { getDb, getReadOnlyDb, runDatabaseTransaction } from "../../test/sql/client";

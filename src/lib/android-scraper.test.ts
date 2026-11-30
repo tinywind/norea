@@ -13,6 +13,7 @@ import {
   androidScraperClearCookies,
   androidScraperCurrentOrigin,
   androidScraperCurrentUrl,
+  androidScraperHide,
   androidScraperNavigate,
   androidScraperResetSiteData,
   androidWebviewFetch,
@@ -34,6 +35,7 @@ interface NavigatePayload {
 function installScraperBridge() {
   const navigate = vi.fn();
   const cancel = vi.fn();
+  const events = new EventTarget();
   vi.stubGlobal("window", {
     __NoreaAndroidScraper: {
       cancel,
@@ -49,6 +51,9 @@ function installScraperBridge() {
       navigate,
       setBounds: vi.fn(),
     },
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+    dispatchEvent: events.dispatchEvent.bind(events),
     clearTimeout: nativeClearTimeout,
     setTimeout: nativeSetTimeout,
   });
@@ -209,29 +214,20 @@ describe("shared-profile site dispatch", () => {
     await reset;
   });
 
-  it("dispatches queued site browser navigation and interactive fetches ahead of background pool work", async () => {
+  it("dispatches queued interactive fetches ahead of background pool work when the site browser is hidden", async () => {
     const native = window.__NoreaAndroidScraper!;
     const active = androidWebviewExtract("https://one.test/1", null, 1_000, null, "one", "pool:0");
     const queuedPool = androidWebviewExtract("https://one.test/2", null, 1_000, null, "one", "pool:0");
     const queuedInteractive = androidWebviewFetch(
       "https://two.test/browse", {}, null, null, "two", "immediate", 1_000, undefined, "interactive",
     );
-    const queuedNavigate = androidScraperNavigate("three", "https://three.test/", null);
 
     expect(native.extract).toHaveBeenCalledOnce();
     expect(native.fetch).not.toHaveBeenCalled();
-    expect(native.navigate).not.toHaveBeenCalled();
 
     const activeId = JSON.parse(vi.mocked(native.extract).mock.calls[0][0]).id;
     window.__noreaAndroidScraperResolve?.(activeId, JSON.stringify({ ok: true, result: "chapter-1" }));
     await expect(active).resolves.toBe("chapter-1");
-
-    expect(native.navigate).toHaveBeenCalledOnce();
-    expect(native.fetch).not.toHaveBeenCalled();
-    expect(native.extract).toHaveBeenCalledOnce();
-    const navigateId = JSON.parse(vi.mocked(native.navigate).mock.calls[0][0]).id;
-    window.__noreaAndroidScraperResolve?.(navigateId, JSON.stringify({ ok: true, result: true }));
-    await expect(queuedNavigate).resolves.toBe(true);
 
     expect(native.fetch).toHaveBeenCalledOnce();
     expect(native.extract).toHaveBeenCalledOnce();
@@ -243,6 +239,75 @@ describe("shared-profile site dispatch", () => {
     const secondExtractId = JSON.parse(vi.mocked(native.extract).mock.calls[1][0]).id;
     window.__noreaAndroidScraperResolve?.(secondExtractId, JSON.stringify({ ok: true, result: "chapter-2" }));
     await expect(queuedPool).resolves.toBe("chapter-2");
+  });
+
+  it("defers non-browser immediate fetches while the site browser is visible so later navigations do not deadlock, and drains on androidScraperHide", async () => {
+    const native = window.__NoreaAndroidScraper!;
+    const active = androidWebviewExtract("https://one.test/1", null, 1_000, null, "one", "pool:0");
+    const queuedCover = androidWebviewFetch(
+      "https://two.test/cover.jpg", {}, null, null, "two", "immediate", 1_000, undefined, "deferred",
+    );
+    const firstNavigate = androidScraperNavigate("three", "https://three.test/", null);
+
+    const activeId = JSON.parse(vi.mocked(native.extract).mock.calls[0][0]).id;
+    window.__noreaAndroidScraperResolve?.(activeId, JSON.stringify({ ok: true, result: "chapter-1" }));
+    await expect(active).resolves.toBe("chapter-1");
+
+    expect(native.navigate).toHaveBeenCalledTimes(1);
+    expect(native.fetch).not.toHaveBeenCalled();
+
+    const firstNavId = JSON.parse(vi.mocked(native.navigate).mock.calls[0][0]).id;
+    window.__noreaAndroidScraperResolve?.(firstNavId, JSON.stringify({ ok: true, result: true }));
+    await expect(firstNavigate).resolves.toBe(true);
+
+    // The site browser is now visible, so non-browser immediate fetches remain deferred.
+    expect(native.fetch).not.toHaveBeenCalled();
+    const arrivingCover = androidWebviewFetch(
+      "https://two.test/cover-2.jpg", {}, null, null, "two", "immediate", 1_000, undefined, "deferred",
+    );
+    expect(native.fetch).not.toHaveBeenCalled();
+
+    // A subsequent site browser navigation runs immediately without blocking behind deferred fetches.
+    const secondNavigate = androidScraperNavigate("three", "https://three.test/login", null, {
+      forceNavigation: true,
+    });
+    expect(native.navigate).toHaveBeenCalledTimes(2);
+    const secondNavId = JSON.parse(vi.mocked(native.navigate).mock.calls[1][0]).id;
+    window.__noreaAndroidScraperResolve?.(secondNavId, JSON.stringify({ ok: true, result: true }));
+    await expect(secondNavigate).resolves.toBe(true);
+    expect(native.fetch).not.toHaveBeenCalled();
+
+    // Hiding the site browser drains the deferred immediate fetches in order.
+    androidScraperHide();
+    expect(native.hide).toHaveBeenCalledOnce();
+    expect(native.fetch).toHaveBeenCalledTimes(1);
+    const cover1Id = JSON.parse(vi.mocked(native.fetch).mock.calls[0][0]).id;
+    window.__noreaAndroidScraperResolve?.(cover1Id, JSON.stringify({ ok: true, result: { status: 200 } }));
+    await expect(queuedCover).resolves.toMatchObject({ status: 200 });
+
+    expect(native.fetch).toHaveBeenCalledTimes(2);
+    const cover2Id = JSON.parse(vi.mocked(native.fetch).mock.calls[1][0]).id;
+    window.__noreaAndroidScraperResolve?.(cover2Id, JSON.stringify({ ok: true, result: { status: 200 } }));
+    await expect(arrivingCover).resolves.toMatchObject({ status: 200 });
+  });
+
+  it("drains deferred immediate fetches when the native norea-site-browser-hidden event fires", async () => {
+    const native = window.__NoreaAndroidScraper!;
+    const nav = androidScraperNavigate("three", "https://three.test/", null);
+    const navId = JSON.parse(vi.mocked(native.navigate).mock.calls[0][0]).id;
+    window.__noreaAndroidScraperResolve?.(navId, JSON.stringify({ ok: true, result: true }));
+    await expect(nav).resolves.toBe(true);
+
+    const cover = androidWebviewFetch(
+      "https://two.test/cover.jpg", {}, null, null, "two", "immediate", 1_000, undefined, "deferred",
+    );
+    expect(native.fetch).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new Event("norea-site-browser-hidden"));
+    expect(native.fetch).toHaveBeenCalledOnce();
+    const coverId = JSON.parse(vi.mocked(native.fetch).mock.calls[0][0]).id;
+    window.__noreaAndroidScraperResolve?.(coverId, JSON.stringify({ ok: true, result: { status: 200 } }));
+    await expect(cover).resolves.toMatchObject({ status: 200 });
   });
 });
 

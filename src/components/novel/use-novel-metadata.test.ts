@@ -110,7 +110,15 @@ it("keeps source cover storage for unbound source-site novels", async () => {
   const mutation = mocks.mutations[0]!;
   const result = await mutation.mutationFn();
   await mutation.onSuccess(result as never);
-  expect(mocks.cover).toHaveBeenCalledOnce();
+  expect(mocks.cover).toHaveBeenCalledExactlyOnceWith(
+    { id: "source-a" },
+    expect.objectContaining({ id: 3, path: "/novel", pluginId: "source-a" }),
+    "https://source/cover.jpg",
+    {
+      priority: "deferred",
+      signal: expect.any(AbortSignal),
+    },
+  );
 });
 
 it("attempts source metadata even when the server refresh fails", async () => {

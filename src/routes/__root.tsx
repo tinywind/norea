@@ -9,8 +9,7 @@ import {
 } from "@tanstack/react-router";
 import { PageSlot } from "../components/PageSlot";
 import {
-  applyAutomaticExtensionUpdates,
-  refreshStaleRepositoryIndexesAtLaunch,
+  AVAILABLE_QUERY_KEY,
   reportAutomaticExtensionUpdates,
 } from "../components/browse/use-plugin-catalog";
 import { SiteBrowserOverlay } from "../components/SiteBrowserOverlay";
@@ -30,7 +29,11 @@ import {
   WarningIcon,
   type AppIcon,
 } from "../components/ui/icons";
-import { useTranslation, type TranslationKey } from "../i18n";
+import { translate, useTranslation, type TranslationKey } from "../i18n";
+import {
+  applyAutomaticExtensionUpdates,
+  refreshStaleRepositoryIndexesAtLaunch,
+} from "../lib/plugins/catalog";
 import { startAndroidBackNavigationBridge } from "../lib/android-back-navigation";
 import { startAndroidFileOpenListener } from "../lib/android-file-open";
 import { startDesktopFileOpenListener } from "../lib/desktop-file-open";
@@ -393,11 +396,31 @@ export function RootLayout() {
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    void refreshStaleRepositoryIndexesAtLaunch(queryClient)
+    void refreshStaleRepositoryIndexesAtLaunch({
+      taskTitle: translate(
+        useAppearanceStore.getState().appLocale,
+        "browse.repositoryIndex",
+      ),
+      onRefreshed: (result) => {
+        queryClient.setQueryData(AVAILABLE_QUERY_KEY, result);
+        void queryClient.invalidateQueries({
+          queryKey: [...AVAILABLE_QUERY_KEY, "cached"],
+        });
+      },
+    })
       .catch((error) => console.warn("[browse:repository] launch index refresh failed", error))
       .then(async () => {
         if (!useBrowseStore.getState().autoUpdateExtensions) return;
-        reportAutomaticExtensionUpdates(await applyAutomaticExtensionUpdates(queryClient));
+        const locale = useAppearanceStore.getState().appLocale;
+        reportAutomaticExtensionUpdates(
+          await applyAutomaticExtensionUpdates({
+            formatTaskTitle: (plugin) =>
+              translate(locale, "extensions.updateAction", { name: plugin.name }),
+            onUpdated: () => {
+              void queryClient.invalidateQueries({ queryKey: ["plugin"] });
+            },
+          }),
+        );
       })
       .catch((error) => console.warn("[browse:repository] automatic extension updates failed", error));
   }, [queryClient]);

@@ -7,6 +7,10 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { invoke } from "@tauri-apps/api/core";
 import {
+  DEFAULT_SOURCE_REQUEST_TIMEOUT_SECONDS,
+  setConfiguredSourceRequestTimeoutSeconds,
+} from "../http/request-timeout";
+import {
   FilterTypes,
   bytesToUtf8,
   captureChapterWebView,
@@ -15,9 +19,9 @@ import {
   isUrlAbsolute,
   parseCsv,
   utf8ToBytes,
+  webViewFetch,
 } from "./shims";
 import { NovelStatus } from "./types";
-import { useBrowseStore } from "../../store/browse";
 
 const invokeMock = vi.mocked(invoke);
 
@@ -52,7 +56,9 @@ function installMemoryStorage(): void {
 beforeEach(() => {
   installMemoryStorage();
   invokeMock.mockReset();
-  useBrowseStore.setState({ sourceRequestTimeoutSeconds: 30 });
+  setConfiguredSourceRequestTimeoutSeconds(
+    DEFAULT_SOURCE_REQUEST_TIMEOUT_SECONDS,
+  );
 });
 
 describe("FilterTypes", () => {
@@ -443,7 +449,7 @@ describe("createShimResolver", () => {
 
   it("@libs/webView uses the configured source request timeout by default", async () => {
     invokeMock.mockResolvedValueOnce("html");
-    useBrowseStore.setState({ sourceRequestTimeoutSeconds: 45 });
+    setConfiguredSourceRequestTimeoutSeconds(45);
     const lib = resolve("@libs/webView") as {
       webViewFetch: (url: string) => Promise<string>;
     };
@@ -740,4 +746,18 @@ it("reports immutable support for durable source chapter number reconciliation",
   const capabilities = createShimResolver("test-plugin")("@norea/host-capabilities");
   expect(capabilities).toEqual({ sourceChapterNumberReconciliationVersion: 1 });
   expect(Object.isFrozen(capabilities)).toBe(true);
+});
+
+it("does not invoke scraper_cancel_executor when webViewFetch receives an already-aborted signal", async () => {
+  const controller = new AbortController();
+  controller.abort();
+
+  await expect(
+    webViewFetch("https://source.test/page", {
+      scraperExecutor: "pool:1",
+      signal: controller.signal,
+      sourceId: "source-a",
+    }),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(invokeMock).not.toHaveBeenCalled();
 });

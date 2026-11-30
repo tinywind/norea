@@ -178,11 +178,11 @@ export function SiteBrowserOverlay() {
       ) {
         return false;
       }
+      navigationController.current?.abort();
+      navigationController.current = null;
       if (!state.complete(expectedTaskId, expectedRevision, outcome)) {
         return false;
       }
-      navigationController.current?.abort();
-      navigationController.current = null;
       setLoading(false);
       setOriginObservation(null);
       return true;

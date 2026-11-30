@@ -1,4 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
+import { enqueueDesktopExecutorOperation } from "../http/desktop-fetch-queue";
+import { cancelScraperExecutor } from "../http/scraper-transport";
+import { activeScraperExecutorSignal } from "../tasks/scraper-queue";
 
 export interface DesktopNavigationArgs {
   url: string;
@@ -7,39 +10,19 @@ export interface DesktopNavigationArgs {
   timeoutMs: number | null;
 }
 
-function navigationAbortedError(): DOMException {
-  return new DOMException("Request cancelled", "AbortError");
-}
-
 export async function invokeDesktopNavigation(
   args: DesktopNavigationArgs,
   signal?: AbortSignal,
   onCancellationError?: (error: unknown) => void,
 ): Promise<void> {
-  if (signal?.aborted) throw navigationAbortedError();
-  const request = invoke<void>("scraper_navigate", { ...args });
-  if (!signal) return await request;
-
-  let abortListener: (() => void) | undefined;
-  const abort = new Promise<never>((_resolve, reject) => {
-    abortListener = () => {
-      void invoke<boolean>("scraper_cancel_executor", {
-        message: "Request cancelled",
-        queue: "immediate",
-      }).catch((error) => onCancellationError?.(error));
-      reject(navigationAbortedError());
-    };
-    signal.addEventListener("abort", abortListener, { once: true });
-    if (signal.aborted) abortListener();
-  });
-
-  try {
-    await Promise.race([request, abort]);
-  } catch (error) {
-    if (signal.aborted) throw navigationAbortedError();
-    throw error;
-  } finally {
-    if (abortListener) signal.removeEventListener("abort", abortListener);
-    request.catch(() => undefined);
-  }
+  return enqueueDesktopExecutorOperation<void>(
+    "immediate",
+    () => invoke<void>("scraper_navigate", { ...args }),
+    () => cancelScraperExecutor("immediate", undefined, onCancellationError),
+    {
+      priority: "interactive",
+      signal,
+      ownerSignal: activeScraperExecutorSignal("immediate") ?? signal,
+    },
+  );
 }

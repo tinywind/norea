@@ -1,9 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
+import { enqueueDesktopExecutorOperation } from "../http/desktop-fetch-queue";
+import { activeScraperExecutorSignal } from "../tasks/scraper-queue";
 import { redactUrlForLog, redactUrlsForLog } from "../url-log";
 import { invokeDesktopNavigation } from "./desktop-navigation";
 import type { SiteBrowserBounds, SiteBrowserPlatformApi } from "./types";
 
 let pendingHideCompletion: Promise<void> = Promise.resolve();
+let activeHide: Promise<void> | null = null;
 
 function debugWindowsSiteBrowser(message: string, data?: unknown): void {
   console.debug(`[site-browser:windows] ${message}`, data);
@@ -55,6 +58,7 @@ export const windowsSiteBrowser: SiteBrowserPlatformApi = {
       return;
     }
     await pendingHideCompletion;
+    activeHide = null;
     const args = invokeArgs(bounds, url, sourceId);
     const logArgs = { ...args, url: redactUrlForLog(url) };
     debugWindowsSiteBrowser("setBounds invoke", logArgs);
@@ -63,6 +67,7 @@ export const windowsSiteBrowser: SiteBrowserPlatformApi = {
   },
   navigate: async (sourceId, url, options) => {
     await pendingHideCompletion;
+    activeHide = null;
     const args = {
       url,
       userAgent: null,
@@ -80,12 +85,33 @@ export const windowsSiteBrowser: SiteBrowserPlatformApi = {
     debugWindowsSiteBrowser("navigate complete", logArgs);
   },
   hide: async () => {
+    if (activeHide) {
+      debugWindowsSiteBrowser("hide awaiting active hide");
+      await activeHide;
+      return;
+    }
     debugWindowsSiteBrowser("hide invoke");
-    const request = pendingHideCompletion.then(async () => {
-      await invoke("scraper_hide");
-    });
+    const request = pendingHideCompletion.then(() =>
+      enqueueDesktopExecutorOperation<void>(
+        "immediate",
+        async () => {
+          await invoke("scraper_hide");
+        },
+        async () => false,
+        {
+          cancellable: false,
+          priority: "interactive",
+          ownerSignal: activeScraperExecutorSignal("immediate"),
+        },
+      ),
+    );
+    activeHide = request;
     pendingHideCompletion = request.catch(() => undefined);
-    await request;
+    try {
+      await request;
+    } finally {
+      if (activeHide === request) activeHide = null;
+    }
     debugWindowsSiteBrowser("hide complete");
   },
 };

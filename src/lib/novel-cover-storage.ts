@@ -1,5 +1,5 @@
 import { novelStorageRelativeDir, type ChapterStorageNovelPathInput } from "./chapter-storage-path";
-import { pluginMediaFetch } from "./http";
+import { pluginMediaFetch, type PluginFetchPriority } from "./http";
 import { getPluginBaseUrl } from "./plugins/base-url";
 import type { Plugin } from "./plugins/types";
 import { isTauriRuntime } from "./tauri-runtime";
@@ -102,6 +102,8 @@ export interface NovelCoverSaveOptions {
   refresh?: boolean;
   /** A complete source result explicitly has no cover. */
   clearMissing?: boolean;
+  priority?: PluginFetchPriority;
+  signal?: AbortSignal;
 }
 
 function novelCoverIdentityKey(identity: NovelCoverIdentity): string {
@@ -459,7 +461,22 @@ export async function saveNovelCoverFromSource(
     return;
   }
 
-  await enqueueNovelCoverSave(plugin, novel, sourceUrl, options.refresh ?? false);
+  await enqueueNovelCoverSave(
+    plugin,
+    novel,
+    sourceUrl,
+    options.refresh ?? false,
+    undefined,
+    {
+      priority: options.priority,
+      signal: options.signal,
+    },
+  );
+}
+
+interface NovelCoverFetchOptions {
+  priority?: PluginFetchPriority;
+  signal?: AbortSignal;
 }
 
 async function enqueueNovelCoverSave(
@@ -468,6 +485,7 @@ async function enqueueNovelCoverSave(
   sourceUrl: string | null,
   refresh: boolean,
   fetched?: { body: Blob; contentType: string | null },
+  fetchOptions?: NovelCoverFetchOptions,
 ): Promise<void> {
   const cacheKey = novelCoverSaveQueueKey(novel);
   const requestIdentity = novelCoverSaveRequestIdentity(novel, refresh);
@@ -487,7 +505,14 @@ async function enqueueNovelCoverSave(
   queue.pending += 1;
   const request = queue.tail.catch(() => undefined).then(async () => {
     if (queue.generations.get(requestIdentity) !== generation) return;
-    const stored = await storeNovelCoverFromSource(plugin, novel, sourceUrl, refresh, fetched);
+    const stored = await storeNovelCoverFromSource(
+      plugin,
+      novel,
+      sourceUrl,
+      refresh,
+      fetched,
+      fetchOptions,
+    );
     if (stored) notifyNovelCoverChanged(novel.id, novel);
   });
   queue.tail = request;
@@ -549,6 +574,7 @@ async function storeNovelCoverFromSource(
   sourceUrl: string | null,
   refresh: boolean,
   fetched?: { body: Blob; contentType: string | null },
+  fetchOptions?: NovelCoverFetchOptions,
 ): Promise<boolean> {
   if (sourceUrl === null) {
     await storeNovelCover(novel, null);
@@ -562,7 +588,9 @@ async function storeNovelCoverFromSource(
     return false;
   }
 
-  const image = fetched ?? await fetchNovelCoverForStorage(plugin, sourceUrl, refresh);
+  const image =
+    fetched ??
+    (await fetchNovelCoverForStorage(plugin, sourceUrl, refresh, fetchOptions));
   const body = new Uint8Array(await image.body.arrayBuffer());
   const contentType = image.contentType;
   const fileName = `${NOVEL_COVER_BASENAME}.${coverExtension(sourceUrl, contentType)}`;
@@ -578,6 +606,7 @@ async function fetchNovelCoverForStorage(
   plugin: Plugin,
   sourceUrl: string,
   refresh: boolean,
+  options: NovelCoverFetchOptions = {},
 ): Promise<{ body: Blob; contentType: string | null }> {
   if (!refresh) {
     const cached = await readPersistentSourceCover(plugin.id, sourceUrl);
@@ -588,6 +617,8 @@ async function fetchNovelCoverForStorage(
     ...(plugin.imageRequestInit ?? {}),
     ...(refresh ? { headers: { ...plugin.imageRequestInit?.headers, "Cache-Control": "no-cache" } } : {}),
     ...(baseUrl ? { contextUrl: baseUrl } : {}),
+    ...(options.priority ? { priority: options.priority } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
     sourceId: plugin.id,
   });
   if (!response.ok) {

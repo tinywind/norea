@@ -1,12 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("../tauri-runtime", () => ({ isAndroidRuntime: () => false }));
+vi.mock("../tauri-runtime", () => ({
+  isAndroidRuntime: () => false,
+  isWindowsRuntime: () => true,
+}));
 
 import { invoke } from "@tauri-apps/api/core";
+import { invokeDesktopNavigation } from "../site-browser/desktop-navigation";
+import { windowsSiteBrowser } from "../site-browser/windows";
 import { runWithScraperExecutor } from "../tasks/scraper-queue";
+import { takeCapturedMediaHandle } from "./captured-media";
 import { pluginFetch } from "./plugin-fetch";
-import { cancelScraperExecutor, desktopWebviewFetch } from "./scraper-transport";
+import {
+  cancelScraperExecutor,
+  desktopWebviewExtract,
+  desktopWebviewFetch,
+} from "./scraper-transport";
 import type { FetchResultWire, PluginFetchPriority } from "./types";
 
 const invokeMock = vi.mocked(invoke);
@@ -229,5 +239,147 @@ describe("desktop scraper fetch admission", () => {
     await rejected;
     await next;
     expect(fetchUrls()).toEqual(["failed", "next"]);
+  });
+
+  it("serializes desktop navigation cancellation with subsequent navigation and fetch admission", async () => {
+    const firstNav = deferred<void>();
+    const cancellation = deferred<boolean>();
+    const commands: string[] = [];
+    invokeMock.mockImplementation((command, args) => {
+      commands.push(command);
+      if (command === "scraper_navigate" && (args as { url: string }).url === "https://source.test/first") {
+        return firstNav.promise;
+      }
+      if (command === "scraper_cancel_executor") return cancellation.promise;
+      if (command === "webview_fetch") {
+        return Promise.resolve(response((args as { url: string }).url));
+      }
+      return Promise.resolve(undefined);
+    });
+
+    const controller = new AbortController();
+    const nav1 = invokeDesktopNavigation(
+      { sourceId: "source", timeoutMs: 30_000, url: "https://source.test/first", userAgent: null },
+      controller.signal,
+    );
+    controller.abort();
+    await expect(nav1).rejects.toMatchObject({ name: "AbortError" });
+
+    const nav2 = invokeDesktopNavigation({
+      sourceId: "source",
+      timeoutMs: 30_000,
+      url: "https://source.test/second",
+      userAgent: null,
+    });
+    const fetchAfter = fetchRequest("after-nav");
+    await Promise.resolve();
+    expect(commands).toEqual(["scraper_navigate", "scraper_cancel_executor"]);
+
+    firstNav.reject(new Error("cancelled"));
+    await Promise.resolve();
+    expect(commands).toEqual(["scraper_navigate", "scraper_cancel_executor"]);
+
+    cancellation.resolve(true);
+    await Promise.all([nav2, fetchAfter]);
+    expect(commands).toEqual([
+      "scraper_navigate",
+      "scraper_cancel_executor",
+      "scraper_navigate",
+      "webview_fetch",
+    ]);
+  });
+
+  it("serializes desktop webview_extract cancellation before admitting the next extract or fetch", async () => {
+    const activeExtract = deferred<string>();
+    const cancellation = deferred<boolean>();
+    const commands: string[] = [];
+    invokeMock.mockImplementation((command, args) => {
+      commands.push(command);
+      if (command === "webview_extract" && (args as { url: string }).url === "https://source.test/ch1") {
+        return activeExtract.promise;
+      }
+      if (command === "scraper_cancel_executor") return cancellation.promise;
+      if (command === "webview_extract") return Promise.resolve("ch2");
+      return Promise.resolve(response((args as { url: string }).url));
+    });
+
+    const controller = new AbortController();
+    const first = desktopWebviewExtract({
+      beforeScript: null,
+      captureResources: true,
+      scraperExecutor: "pool:0",
+      signal: controller.signal,
+      sourceId: "source",
+      timeoutMs: 30_000,
+      url: "https://source.test/ch1",
+      userAgent: null,
+    });
+    controller.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+
+    const second = desktopWebviewExtract({
+      beforeScript: null,
+      captureResources: true,
+      scraperExecutor: "pool:0",
+      signal: undefined,
+      sourceId: "source",
+      timeoutMs: 30_000,
+      url: "https://source.test/ch2",
+      userAgent: null,
+    });
+    await Promise.resolve();
+    expect(commands).toEqual(["webview_extract", "scraper_cancel_executor"]);
+
+    activeExtract.reject(new Error("cancelled"));
+    cancellation.resolve(true);
+    await expect(second).resolves.toBe("ch2");
+    expect(commands).toEqual([
+      "webview_extract",
+      "scraper_cancel_executor",
+      "webview_extract",
+    ]);
+  });
+
+  it("waits for windowsSiteBrowser.hide() before starting subsequent immediate fetches", async () => {
+    const hiding = deferred<void>();
+    const commands: string[] = [];
+    invokeMock.mockImplementation((command, args) => {
+      commands.push(command);
+      if (command === "scraper_hide") return hiding.promise;
+      if (command === "webview_fetch") {
+        return Promise.resolve(response((args as { url: string }).url));
+      }
+      return Promise.resolve(true);
+    });
+
+    const hidePromise = windowsSiteBrowser.hide();
+    await Promise.resolve();
+    const nextFetch = fetchRequest("after-hide");
+    await Promise.resolve();
+    expect(commands).toEqual(["scraper_hide"]);
+
+    hiding.resolve();
+    await Promise.all([hidePromise, nextFetch]);
+    expect(commands).toEqual(["scraper_hide", "webview_fetch"]);
+  });
+
+  it("does not invoke scraper_cancel_executor when aborting takeCapturedMediaHandle", async () => {
+    const lookup = deferred<null>();
+    invokeMock.mockImplementation((command) => {
+      if (command === "scraper_take_captured_resource_handle") return lookup.promise;
+      return Promise.resolve(true);
+    });
+    const controller = new AbortController();
+    const pending = takeCapturedMediaHandle("https://cdn.test/image.png", {
+      scraperExecutor: "pool:0",
+      signal: controller.signal,
+      sourceId: "source",
+    });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(invokeMock.mock.calls.map(([command]) => command)).toEqual([
+      "scraper_take_captured_resource_handle",
+    ]);
+    lookup.resolve(null);
   });
 });

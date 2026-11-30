@@ -1,11 +1,16 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import {
+  DEFAULT_SOURCE_REQUEST_TIMEOUT_SECONDS,
+  normalizeSourceRequestTimeoutSeconds,
+  setConfiguredSourceRequestTimeoutSeconds,
+} from "../lib/http/request-timeout";
 import type { GlobalSearchResult } from "../lib/plugins/global-search";
 import { taskScheduler } from "../lib/tasks/scheduler";
 import type { LibraryDisplayMode } from "./library";
 
+export { DEFAULT_SOURCE_REQUEST_TIMEOUT_SECONDS };
 export const DEFAULT_SOURCE_WORK_CONCURRENCY = 3;
-export const DEFAULT_SOURCE_REQUEST_TIMEOUT_SECONDS = 30;
 export const DEFAULT_CHAPTER_DOWNLOAD_COOLDOWN_SECONDS = 1;
 export const DEFAULT_SOURCE_DISPLAY_MODE: LibraryDisplayMode = "comfortable";
 export const DEFAULT_SOURCE_NOVELS_PER_ROW = 3;
@@ -27,17 +32,6 @@ function normalizeConcurrency(
   const numeric = typeof value === "number" ? value : fallback;
   if (!Number.isFinite(numeric)) return fallback;
   return Math.max(1, Math.min(10, Math.round(numeric)));
-}
-
-function normalizeTimeoutSeconds(value: unknown): number {
-  const numeric =
-    typeof value === "number"
-      ? value
-      : DEFAULT_SOURCE_REQUEST_TIMEOUT_SECONDS;
-  if (!Number.isFinite(numeric)) {
-    return DEFAULT_SOURCE_REQUEST_TIMEOUT_SECONDS;
-  }
-  return Math.max(5, Math.min(120, Math.round(numeric)));
 }
 
 function normalizeChapterDownloadCooldownSeconds(value: unknown): number {
@@ -167,12 +161,14 @@ export const useBrowseStore = create<BrowseState>()(
           sourceWorkConcurrency: concurrency,
         });
       },
-      setSourceRequestTimeoutSeconds: (sourceRequestTimeoutSeconds) =>
+      setSourceRequestTimeoutSeconds: (sourceRequestTimeoutSeconds) => {
+        const timeoutSeconds = setConfiguredSourceRequestTimeoutSeconds(
+          sourceRequestTimeoutSeconds,
+        );
         set({
-          sourceRequestTimeoutSeconds: normalizeTimeoutSeconds(
-            sourceRequestTimeoutSeconds,
-          ),
-        }),
+          sourceRequestTimeoutSeconds: timeoutSeconds,
+        });
+      },
       setChapterDownloadCooldownSeconds: (chapterDownloadCooldownSeconds) =>
         set({
           chapterDownloadCooldownSeconds:
@@ -234,6 +230,10 @@ export const useBrowseStore = create<BrowseState>()(
           persisted.sourceWorkConcurrency,
         );
         taskScheduler.setSourceForegroundConcurrency(sourceWorkConcurrency);
+        const sourceRequestTimeoutSeconds =
+          setConfiguredSourceRequestTimeoutSeconds(
+            persisted.sourceRequestTimeoutSeconds,
+          );
         return {
           ...currentState,
           pluginLanguageFilter: normalizeStringArray(
@@ -241,9 +241,7 @@ export const useBrowseStore = create<BrowseState>()(
             currentState.pluginLanguageFilter,
           ),
           sourceWorkConcurrency,
-          sourceRequestTimeoutSeconds: normalizeTimeoutSeconds(
-            persisted.sourceRequestTimeoutSeconds,
-          ),
+          sourceRequestTimeoutSeconds,
           chapterDownloadCooldownSeconds:
             normalizeChapterDownloadCooldownSeconds(
               persisted.chapterDownloadCooldownSeconds,
@@ -274,7 +272,7 @@ export const useBrowseStore = create<BrowseState>()(
         sourceWorkConcurrency: normalizeConcurrency(
           state.sourceWorkConcurrency,
         ),
-        sourceRequestTimeoutSeconds: normalizeTimeoutSeconds(
+        sourceRequestTimeoutSeconds: normalizeSourceRequestTimeoutSeconds(
           state.sourceRequestTimeoutSeconds,
         ),
         chapterDownloadCooldownSeconds:
@@ -295,7 +293,7 @@ export const useBrowseStore = create<BrowseState>()(
 );
 
 export function getSourceRequestTimeoutSeconds(): number {
-  return normalizeTimeoutSeconds(
+  return normalizeSourceRequestTimeoutSeconds(
     useBrowseStore.getState().sourceRequestTimeoutSeconds,
   );
 }

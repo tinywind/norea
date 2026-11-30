@@ -36,6 +36,11 @@ const storageHarness = vi.hoisted(() => {
 });
 
 import {
+  getConfiguredSourceRequestTimeoutMs,
+  getConfiguredSourceRequestTimeoutSeconds,
+  setConfiguredSourceRequestTimeoutSeconds,
+} from "../lib/http/request-timeout";
+import {
   DEFAULT_SOURCE_DISPLAY_MODE,
   DEFAULT_SOURCE_NOVELS_PER_ROW,
   DEFAULT_SOURCE_REQUEST_TIMEOUT_SECONDS,
@@ -64,6 +69,9 @@ afterAll(() => {
 describe("browse store source request timeout", () => {
   beforeEach(() => {
     resetMemoryStorage();
+    setConfiguredSourceRequestTimeoutSeconds(
+      DEFAULT_SOURCE_REQUEST_TIMEOUT_SECONDS,
+    );
     useBrowseStore.setState({
       sourceRequestTimeoutSeconds: DEFAULT_SOURCE_REQUEST_TIMEOUT_SECONDS,
     });
@@ -82,6 +90,26 @@ describe("browse store source request timeout", () => {
 
     useBrowseStore.setState({ sourceRequestTimeoutSeconds: 500 });
     expect(getSourceRequestTimeoutSeconds()).toBe(120);
+  });
+
+  it("syncs runtime HTTP request timeout on updates and persisted rehydration", async () => {
+    useBrowseStore.getState().setSourceRequestTimeoutSeconds(45);
+    expect(getConfiguredSourceRequestTimeoutSeconds()).toBe(45);
+    expect(getConfiguredSourceRequestTimeoutMs()).toBe(45_000);
+
+    const saved = localStorage.getItem("browse-plugin-settings");
+    expect(saved).not.toBeNull();
+    setConfiguredSourceRequestTimeoutSeconds(
+      DEFAULT_SOURCE_REQUEST_TIMEOUT_SECONDS,
+    );
+    useBrowseStore.setState({
+      sourceRequestTimeoutSeconds: DEFAULT_SOURCE_REQUEST_TIMEOUT_SECONDS,
+    });
+    localStorage.setItem("browse-plugin-settings", saved!);
+    await useBrowseStore.persist.rehydrate();
+
+    expect(getConfiguredSourceRequestTimeoutSeconds()).toBe(45);
+    expect(getConfiguredSourceRequestTimeoutMs()).toBe(45_000);
   });
 });
 

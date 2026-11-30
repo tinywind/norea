@@ -4,10 +4,18 @@ import type { SourceTaskSpec, TaskRunContext } from "./scheduler";
 
 const schedulerMocks = vi.hoisted(() => ({
   enqueueSource: vi.fn(),
+  hideWindowsBrowser: vi.fn(),
+  isWindows: false,
 }));
 
 vi.mock("./scheduler", () => ({
   taskScheduler: { enqueueSource: schedulerMocks.enqueueSource },
+}));
+vi.mock("../tauri-runtime", () => ({
+  isWindowsRuntime: () => schedulerMocks.isWindows,
+}));
+vi.mock("../site-browser/windows", () => ({
+  windowsSiteBrowser: { hide: schedulerMocks.hideWindowsBrowser },
 }));
 
 import {
@@ -32,6 +40,8 @@ function runContext(confirmSourceAccess: () => boolean): TaskRunContext {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  schedulerMocks.isWindows = false;
+  schedulerMocks.hideWindowsBrowser.mockResolvedValue(undefined);
   capturedSpec = null;
   useSiteBrowserStore.getState().hide();
   const promise = new Promise<unknown>((resolve) => {
@@ -140,6 +150,44 @@ describe("enqueueOpenSiteTask", () => {
     await observed;
     expect(settled).toHaveBeenCalledOnce();
     expect(useSiteBrowserStore.getState().visible).toBe(false);
+    if (cancel) {
+      expect(settled).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "AbortError" }),
+      );
+    }
+  });
+
+  it.each([false, true])("waits for Windows scraper_hide completion before releasing immediate (cancel: %s)", async (cancel) => {
+    schedulerMocks.isWindows = true;
+    let finishHide!: () => void;
+    schedulerMocks.hideWindowsBrowser.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finishHide = resolve; }),
+    );
+    enqueueOpenSiteTask(
+      { getBaseUrl: () => "https://source.test/", id: "source-a", name: "Source A" },
+      "https://source.test/",
+      "Open site",
+    );
+    const controller = new AbortController();
+    const settled = vi.fn();
+    const running = capturedSpec!.run({
+      ...runContext(vi.fn()),
+      signal: controller.signal,
+    });
+    const observed = running.then(settled, settled);
+    useSiteBrowserStore.getState().markReady("task-1");
+
+    if (cancel) controller.abort();
+    else useSiteBrowserStore.getState().hide();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(schedulerMocks.hideWindowsBrowser).toHaveBeenCalledOnce();
+    expect(settled).not.toHaveBeenCalled();
+
+    finishHide();
+    await observed;
+    expect(settled).toHaveBeenCalledOnce();
     if (cancel) {
       expect(settled).toHaveBeenCalledWith(
         expect.objectContaining({ name: "AbortError" }),

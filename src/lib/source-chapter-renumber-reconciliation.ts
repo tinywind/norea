@@ -1,9 +1,10 @@
-import { useContentSyncStore } from "../../store/content-sync";
-import { prepareChapterStorageTransfer } from "../chapter-storage-transfer";
-import { normalizeContentServerUrl } from "../content-sync/client";
-import { readServerNovelSource } from "../content-sync/novel-source";
-import { runWorkContentStorageOperation } from "../content-sync/storage-operation";
-import { runContentSyncOperation } from "../content-sync/sync";
+import { useContentSyncStore } from "../store/content-sync";
+import { prepareChapterStorageTransfer } from "./chapter-storage-transfer";
+import { normalizeContentServerUrl } from "./content-sync/client";
+import { readServerNovelSource } from "./content-sync/novel-source";
+import { runWorkContentStorageOperation } from "./content-sync/storage-operation";
+import { runContentSyncOperation } from "./content-sync/sync";
+import type { ChapterItem } from "./plugins/types";
 import {
   createSourceChapterRenumberJournal,
   finishSourceChapterRenumber,
@@ -21,11 +22,10 @@ import {
   type RenumberWork,
   type SourceChapterRenumberJournal,
   type StoredRenumberChapter,
-} from "../source-chapter-renumber";
-import { isTauriRuntime } from "../tauri-runtime";
-import { runExclusiveChapterStorageOperation } from "../tasks/chapter-storage-operation";
-import { cancelNovelChapterDownloadWork } from "../tasks/download-cache-delete";
-import type { ChapterItem } from "./types";
+} from "./source-chapter-renumber";
+import { isTauriRuntime } from "./tauri-runtime";
+import { runExclusiveChapterStorageOperation } from "./tasks/chapter-storage-operation";
+import { cancelNovelChapterDownloadWork } from "./tasks/download-cache-delete";
 
 interface SourceChapterReconciliationInput {
   pluginId: string;

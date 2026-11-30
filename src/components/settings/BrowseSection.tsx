@@ -1,11 +1,9 @@
 import { Stack, Switch } from "@mantine/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { SettingsFieldRow, SettingsSection } from "../SettingsPrimitives";
-import {
-  applyAutomaticExtensionUpdates,
-  reportAutomaticExtensionUpdates,
-} from "../browse/use-plugin-catalog";
+import { reportAutomaticExtensionUpdates } from "../browse/use-plugin-catalog";
 import { useTranslation } from "../../i18n";
+import { applyAutomaticExtensionUpdates } from "../../lib/plugins/catalog";
 import { useBrowseStore } from "../../store/browse";
 
 export function BrowseSection() {
@@ -17,7 +15,13 @@ export function BrowseSection() {
   const toggle = (enabled: boolean) => {
     setAutoUpdateExtensions(enabled);
     if (!enabled) return;
-    void applyAutomaticExtensionUpdates(queryClient)
+    void applyAutomaticExtensionUpdates({
+      formatTaskTitle: (plugin) =>
+        t("extensions.updateAction", { name: plugin.name }),
+      onUpdated: () => {
+        void queryClient.invalidateQueries({ queryKey: ["plugin"] });
+      },
+    })
       .then(reportAutomaticExtensionUpdates)
       .catch((error) => console.warn("[settings:browse] automatic extension updates failed", error));
   };

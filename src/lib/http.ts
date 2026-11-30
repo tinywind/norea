@@ -5,6 +5,7 @@ export {
   createPluginFetchShim,
   createPluginFetchText,
   pluginFetchShim,
+  type SignalProvider,
 } from "./http/bindings";
 export { takeCapturedMediaHandle } from "./http/captured-media";
 export {
@@ -12,7 +13,10 @@ export {
   pluginFetchText,
   pluginMediaFetch,
 } from "./http/plugin-fetch";
-export { cancelScraperExecutor } from "./http/scraper-transport";
+export {
+  cancelScraperExecutor,
+  desktopWebviewExtract,
+} from "./http/scraper-transport";
 export {
   type CapturedMediaHandle,
   type ContextUrlProvider,

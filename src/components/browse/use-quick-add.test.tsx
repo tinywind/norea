@@ -87,7 +87,15 @@ describe("addQuickAddTargetToLibrary", () => {
     expect(mocks.enqueue).toHaveBeenCalledWith(expect.objectContaining({ item, plugin, priority: "user", title: "Add Book" }));
     expect(mocks.setInLibrary).toHaveBeenCalledWith(7, true);
     expect(mocks.markDirty).toHaveBeenCalledWith("library-membership");
-    expect(mocks.saveCover).toHaveBeenCalledWith(plugin, expect.objectContaining({ id: 7 }), "/cover.jpg");
+    expect(mocks.saveCover).toHaveBeenCalledWith(
+      plugin,
+      expect.objectContaining({ id: 7 }),
+      "/cover.jpg",
+      {
+        priority: "deferred",
+        signal: expect.any(AbortSignal),
+      },
+    );
   });
 
   it("installs a server work through the server path without a source cover save", async () => {

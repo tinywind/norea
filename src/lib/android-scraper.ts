@@ -64,7 +64,10 @@ const vpnWorkers = new Map<string, { sourceId: string; worker: VpnDownloadWorker
 type AndroidScraperMethod = "clearCache" | "clearCookies" | "resetVpnSession" | "resetSiteData" | "currentOrigin" | "currentUrl" | "extract" | "fetch" | "navigate";
 type AndroidWorkerMethod = AndroidScraperMethod | "configureWorker" | "ensureWorker" | "closeWorker" | "showWorker" | "cancel" | "cancelBackground";
 
+const SITE_BROWSER_HIDDEN_DOM_EVENT = "norea-site-browser-hidden";
+
 interface SiteDispatch {
+  browserAction: boolean;
   queue?: string;
   priority: number;
   start: () => void;
@@ -72,7 +75,49 @@ interface SiteDispatch {
 }
 let siteDispatchActive = false;
 let siteDispatchBlocked: Error | null = null;
+let siteBrowserVisible = false;
+let siteBrowserBridge: AndroidScraperBridge | undefined;
+let siteBrowserHiddenListenerWindow: Window | undefined;
 const siteDispatches: SiteDispatch[] = [];
+
+function handleSiteBrowserHidden(): void {
+  siteBrowserVisible = false;
+  drainSiteDispatches();
+}
+
+function syncAndroidSiteBrowserTracking(): void {
+  if (typeof window === "undefined") return;
+  if (window.__NoreaAndroidScraper !== siteBrowserBridge) {
+    siteBrowserBridge = window.__NoreaAndroidScraper;
+    siteBrowserVisible = false;
+  }
+  if (
+    siteBrowserHiddenListenerWindow !== window &&
+    typeof window.addEventListener === "function"
+  ) {
+    siteBrowserHiddenListenerWindow = window;
+    window.addEventListener(
+      SITE_BROWSER_HIDDEN_DOM_EVENT,
+      handleSiteBrowserHidden,
+    );
+  }
+}
+
+function isSiteDispatchDeferred(entry: SiteDispatch): boolean {
+  return (
+    siteBrowserVisible &&
+    !entry.browserAction &&
+    entry.queue === "immediate"
+  );
+}
+
+function drainSiteDispatches(): void {
+  if (siteDispatchActive) return;
+  const index = siteDispatches.findIndex((entry) => !isSiteDispatchDeferred(entry));
+  if (index < 0) return;
+  const [next] = siteDispatches.splice(index, 1);
+  next?.start();
+}
 
 function siteDispatchPriority(
   method: "fetch" | "extract" | "navigate" | "resetSiteData",
@@ -113,11 +158,14 @@ function withSiteDispatch<T>(
   signal?: AbortSignal,
   queue?: string,
   priority = 3,
+  browserAction = false,
 ): Promise<T> {
+  syncAndroidSiteBrowserTracking();
   if (signal?.aborted) return Promise.reject(requestAbortedError());
   return new Promise<T>((resolve, reject) => {
     let started = false;
     const entry: SiteDispatch = {
+      browserAction,
       queue,
       priority,
       cancel: () => {
@@ -141,14 +189,14 @@ function withSiteDispatch<T>(
         }
         const finish = () => {
           siteDispatchActive = false;
-          siteDispatches.shift()?.start();
+          drainSiteDispatches();
         };
         void result.then(value => { finish(); resolve(value); }, error => { finish(); reject(error); });
       },
     };
     signal?.addEventListener("abort", entry.cancel, { once: true });
-    if (siteDispatchActive) enqueueSiteDispatch(entry);
-    else entry.start();
+    enqueueSiteDispatch(entry);
+    drainSiteDispatches();
   });
 }
 
@@ -255,6 +303,7 @@ function callNative<T>(
       cleanupTimeoutId = window.setTimeout(() => {
         pending.delete(id);
         cleanup();
+        if (method === "navigate") siteBrowserVisible = false;
         siteDispatchBlocked = new Error("The previous site browser request did not finish cancelling. Reset the VPN browser session before continuing.");
         reject(error);
       }, 35_000);
@@ -263,6 +312,7 @@ function callNative<T>(
       } catch {
         pending.delete(id);
         cleanup();
+        if (method === "navigate") siteBrowserVisible = false;
         siteDispatchBlocked = new Error("The previous site browser request could not be cancelled. Reset the VPN browser session before continuing.");
         reject(error);
       }
@@ -274,8 +324,17 @@ function callNative<T>(
 
     pending.set(id, {
       cleanup,
-      resolve: (value) => cancellation ? reject(cancellation) : resolve(value as T),
-      reject: (error) => reject(cancellation ?? error),
+      resolve: (value) => {
+        if (method === "navigate") {
+          siteBrowserVisible = !cancellation && value === true;
+        }
+        if (cancellation) reject(cancellation);
+        else resolve(value as T);
+      },
+      reject: (error) => {
+        if (method === "navigate") siteBrowserVisible = false;
+        reject(cancellation ?? error);
+      },
       timeoutId,
     });
     signal?.addEventListener("abort", abortListener, { once: true });
@@ -316,7 +375,7 @@ function callNetworkNative<T>(
     const worker = vpnWorkers.get(queue)?.worker ?? null;
     if (queue.startsWith("vpn:") && !worker) return run();
     return withPluginVpnTransportDiagnostics(payload.url, worker, run, signal);
-  }, signal, queue, siteDispatchPriority(method, queue, payload.priority));
+  }, signal, queue, siteDispatchPriority(method, queue, payload.priority), method === "navigate");
 }
 
 export function cancelAndroidScraperExecutor(
@@ -376,9 +435,12 @@ export async function androidEnsureVpnDownloadWorker(
 }
 
 export async function androidScraperResetVpnSession(): Promise<void> {
+  syncAndroidSiteBrowserTracking();
   for (const entry of [...siteDispatches]) entry.cancel();
   await callNative("resetVpnSession", {}, 35_000);
   siteDispatchBlocked = null;
+  siteBrowserVisible = false;
+  drainSiteDispatches();
 }
 
 export async function androidScraperResetSiteData(url: string, sourceId?: string): Promise<void> {
@@ -493,7 +555,10 @@ export function androidScraperSetBounds(
 }
 
 export function androidScraperHide(): void {
+  syncAndroidSiteBrowserTracking();
   bridge().hide();
+  siteBrowserVisible = false;
+  drainSiteDispatches();
 }
 
 export function androidScraperNavigate(

@@ -21,24 +21,10 @@ import {
 } from "../components/browse/RepositoriesDialog";
 import {
   AVAILABLE_QUERY_KEY,
-  addPluginRepository,
-  findDifferentPluginVersions,
-  findPluginUpdates,
-  findPublisherOffers,
-  hasPluginInputs,
-  installedPluginPublisher,
-  isMultiSourcePlugin,
-  mergeCatalogEntries,
   refreshAvailablePlugins,
-  sortPluginsByName,
-  updatePlugins,
   useAvailablePlugins,
   useInstalledPlugins,
   useRepositories,
-  type AvailableEntry,
-  type PluginPublisherLookup,
-  type PluginUpdate,
-  type RepoFetchFailure,
 } from "../components/browse/use-plugin-catalog";
 import { showSettingsToast } from "../components/settings/settings-toast";
 import { pickLocalFiles } from "../lib/local-file-picker";
@@ -72,6 +58,22 @@ import {
   goBackInAppHistory,
   isOpenedFromMore,
 } from "../lib/navigation-history";
+import {
+  addPluginRepository,
+  findDifferentPluginVersions,
+  findPluginUpdates,
+  findPublisherOffers,
+  hasPluginInputs,
+  installedPluginPublisher,
+  isMultiSourcePlugin,
+  mergeCatalogEntries,
+  sortPluginsByName,
+  updatePlugins,
+  type AvailableEntry,
+  type PluginPublisherLookup,
+  type PluginUpdate,
+  type RepoFetchFailure,
+} from "../lib/plugins/catalog";
 import { pluginManager } from "../lib/plugins/manager";
 import type { Plugin, PluginItem } from "../lib/plugins/types";
 import { comparePluginVersions } from "../lib/plugins/version";

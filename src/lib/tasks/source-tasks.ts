@@ -5,7 +5,9 @@ import {
 import { getPluginBaseUrl } from "../plugins/base-url";
 import { sourceAccessScopeKey } from "../plugins/source-access";
 import type { Plugin } from "../plugins/types";
-import { redactUrlForLog } from "../url-log";
+import { windowsSiteBrowser } from "../site-browser/windows";
+import { isWindowsRuntime } from "../tauri-runtime";
+import { redactUrlForLog, redactUrlsForLog } from "../url-log";
 import {
   taskScheduler,
   type SourceAccessBlock,
@@ -101,6 +103,23 @@ function enqueueSiteBrowserTask(
           taskId,
           url: redactUrlForLog(url),
         });
+        const settleAfterHide = (finish: () => void, reason: string) => {
+          if (!isWindowsRuntime()) {
+            finish();
+            return;
+          }
+          void windowsSiteBrowser
+            .hide()
+            .catch((error) => {
+              console.error(
+                `[site-browser:task] hide (${reason}) failed`,
+                redactUrlsForLog(
+                  error instanceof Error ? error.message : String(error),
+                ),
+              );
+            })
+            .finally(finish);
+        };
         const handleAbort = () => {
           cleanup();
           const siteBrowser = useSiteBrowserStore.getState();
@@ -116,7 +135,10 @@ function enqueueSiteBrowserTask(
             taskId,
             url: redactUrlForLog(url),
           });
-          reject(new DOMException("Task was cancelled.", "AbortError"));
+          settleAfterHide(
+            () => reject(new DOMException("Task was cancelled.", "AbortError")),
+            "cancelled",
+          );
         };
         const cleanup = () => {
           signal.removeEventListener("abort", handleAbort);
@@ -138,7 +160,7 @@ function enqueueSiteBrowserTask(
                 : null,
             });
             cleanup();
-            resolve();
+            settleAfterHide(resolve, "closed");
           }
         });
 

@@ -83,6 +83,19 @@ describe("saveNovelCoverFromSource", () => {
       contextUrl: "https://source.test/books/", sourceId: "demo",
     });
   });
+  it("forwards explicit priority and signal for unscheduled cover saves", async () => {
+    const controller = new AbortController();
+    await saveNovelCoverFromSource(makePlugin(), novel, "/cover.jpg", {
+      priority: "deferred",
+      signal: controller.signal,
+    });
+    expect(pluginMediaFetchMock).toHaveBeenCalledWith("https://source.test/cover.jpg", {
+      contextUrl: "https://source.test/books/",
+      priority: "deferred",
+      signal: controller.signal,
+      sourceId: "demo",
+    });
+  });
   it("preserves an existing local cover during automatic metadata updates", async () => {
     workMetadataMock.mockResolvedValue(desktopCoverResult(""));
     await saveNovelCoverFromSource(makePlugin(), novel, "/cover.jpg?v=1");

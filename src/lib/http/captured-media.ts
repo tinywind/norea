@@ -121,6 +121,7 @@ export async function takeCapturedMediaHandle(
   if (signal?.aborted) throw requestAbortedError();
   let result: CapturedMediaHandle | null;
   try {
+    // A cached response lookup does not own browser work to cancel.
     result = await awaitScraperInvoke(
       invoke<CapturedMediaHandle | null>(
         "scraper_take_captured_resource_handle",
@@ -132,7 +133,6 @@ export async function takeCapturedMediaHandle(
         },
       ),
       signal,
-      scraperExecutor,
     );
   } catch (error) {
     if (signal?.aborted) throw requestAbortedError();

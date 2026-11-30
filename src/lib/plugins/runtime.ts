@@ -16,6 +16,7 @@ export interface PluginRuntimeCompileRequest {
   item: PluginItem;
   executor: ScraperExecutorId;
   overrideIdentity?: boolean;
+  signal?: () => AbortSignal | undefined;
 }
 
 export type PluginRuntimeCompiler = (
@@ -25,7 +26,7 @@ export type PluginRuntimeCompiler = (
 export interface PluginRuntimeHandle {
   readonly item: PluginItem;
   readonly sourceHash: string;
-  getRuntime(executor: ScraperExecutorId): Plugin;
+  getRuntime(executor: ScraperExecutorId, signal?: AbortSignal): Plugin;
   releaseRuntime(executor: ScraperExecutorId): void;
   loadedExecutors(): ScraperExecutorId[];
 }
@@ -74,33 +75,51 @@ function wrapRuntimeMethods(plugin: Plugin): Plugin {
   return plugin;
 }
 
+interface CachedRuntimeEntry {
+  runtime: Plugin;
+  signalHolder?: { current?: AbortSignal };
+}
+
 export function createPluginRuntimeHandle({
   compiler,
   initialRuntime,
   item,
   source,
 }: PluginRuntimeHandleOptions): PluginRuntimeHandle {
-  const runtimes = new Map<ScraperExecutorId, Plugin>();
+  const runtimes = new Map<ScraperExecutorId, CachedRuntimeEntry>();
   if (initialRuntime) {
-    runtimes.set("immediate", wrapRuntimeMethods(initialRuntime));
+    runtimes.set("immediate", { runtime: wrapRuntimeMethods(initialRuntime) });
   }
 
   return {
     item,
     sourceHash: hashPluginSource(source),
-    getRuntime(executor) {
+    getRuntime(executor, signal) {
       const cached = runtimes.get(executor);
-      if (cached) return cached;
+      if (cached) {
+        if (cached.signalHolder) {
+          cached.signalHolder.current = signal;
+          return cached.runtime;
+        }
+        if (signal === undefined) {
+          return cached.runtime;
+        }
+      }
 
+      const signalHolder =
+        signal !== undefined
+          ? ({ current: signal } as { current?: AbortSignal })
+          : undefined;
       const runtime = wrapRuntimeMethods(
         compiler({
           source,
           item,
           executor,
           overrideIdentity: true,
+          ...(signalHolder ? { signal: () => signalHolder.current } : {}),
         }),
       );
-      runtimes.set(executor, runtime);
+      runtimes.set(executor, { runtime, signalHolder });
       return runtime;
     },
     releaseRuntime(executor) {
