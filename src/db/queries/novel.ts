@@ -303,12 +303,29 @@ export interface NovelDetailRecord {
   categories?: readonly LibraryNovelCategory[];
 }
 
+export interface NovelSourceKey {
+  pluginId: string;
+  path: string;
+}
+
 export async function getNovelById(
   id: number,
   readMode: DatabaseReadMode = "queued",
 ): Promise<NovelDetailRecord | null> {
   return invokeDbQuery<NovelDetailRecord | null>("db_novel_get_by_id", {
     id,
+    mode: readMode,
+  });
+}
+
+export async function listNovelsByIds(
+  ids: readonly number[],
+  readMode: DatabaseReadMode = "queued",
+): Promise<NovelDetailRecord[]> {
+  const unique = [...new Set(ids)].filter(Number.isSafeInteger);
+  if (unique.length === 0) return [];
+  return invokeDbQuery<NovelDetailRecord[]>("db_novel_list_by_ids", {
+    ids: unique,
     mode: readMode,
   });
 }
@@ -321,6 +338,25 @@ export async function findNovelBySource(
     pluginId,
     path,
     mode: "queued",
+  });
+}
+
+export async function listNovelsBySources(
+  sources: readonly NovelSourceKey[],
+  readMode: DatabaseReadMode = "queued",
+): Promise<NovelDetailRecord[]> {
+  const seen = new Set<string>();
+  const unique: NovelSourceKey[] = [];
+  for (const source of sources) {
+    const key = JSON.stringify([source.pluginId, source.path]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push({ pluginId: source.pluginId, path: source.path });
+  }
+  if (unique.length === 0) return [];
+  return invokeDbQuery<NovelDetailRecord[]>("db_novel_list_by_sources", {
+    sources: unique,
+    mode: readMode,
   });
 }
 

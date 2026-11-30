@@ -8,7 +8,7 @@ pub use document::{
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::ser::SerializeMap;
@@ -34,7 +34,7 @@ use super::{
 pub const STORAGE_RECOVERY_PROGRESS_EVENT: &str = "norea:storage-recovery-progress";
 const LOCAL_PLUGIN_ID: &str = "local";
 
-pub(super) fn encode_base64(bytes: &[u8]) -> String {
+pub(crate) fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -881,6 +881,17 @@ pub fn list_stored_novel_chapters_at(
     root: &Path,
     directory: &str,
 ) -> Result<Vec<StoredNovelChapterDto>, String> {
+    list_stored_novel_chapters_cancellable_at(root, directory, None)
+}
+
+pub(crate) fn list_stored_novel_chapters_cancellable_at(
+    root: &Path,
+    directory: &str,
+    cancelled: Option<&AtomicBool>,
+) -> Result<Vec<StoredNovelChapterDto>, String> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err("Storage recovery cancelled.".to_string());
+    }
     let paths = crate::chapter_media::list_work_chapter_files_at(
         root,
         &format!("{directory}/novel.json"),
@@ -896,6 +907,9 @@ pub fn list_stored_novel_chapters_at(
     let mut chapters = Vec::new();
     let mut seen = HashSet::new();
     for path in paths {
+        if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err("Storage recovery cancelled.".to_string());
+        }
         let Some(rest) = path.strip_prefix(&prefix) else {
             return Err("work metadata: invalid chapter location".to_string());
         };

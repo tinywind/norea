@@ -19,8 +19,10 @@ use super::chapter_composition::{
 };
 use super::novel::{
     assert_byte_budget, normalize_chapter_content_type, reconcile_imported_novel_identity_in_tx,
-    stored_chapter_content_type, upsert_downloaded_chapters_in_tx, BulkChapterMutationResultDto,
-    DownloadedChapterUpsertInputDto, ImportedChapterIdentityDto, LOCAL_NOVEL_PATH, LOCAL_PLUGIN_ID,
+    resolve_goal_reading_anchor_in_conn, stored_chapter_content_type,
+    upsert_downloaded_chapters_in_tx, BulkChapterMutationResultDto,
+    DownloadedChapterUpsertInputDto, ImportedChapterIdentityDto, NovelDownloadGoalDto,
+    RememberedNovelChapterDto, LOCAL_NOVEL_PATH, LOCAL_PLUGIN_ID,
 };
 use super::tx::{with_write_tx, MetadataRoot, TxContext, TxOptions};
 use super::user_state::{
@@ -953,6 +955,16 @@ pub async fn list_library_download_chapters_in_conn(
         .await
         .map_err(|err| format!("db chapter: list library download chapters: {err}"))?;
 
+    map_library_download_rows_in_conn(conn, raw_rows).await
+}
+
+async fn map_library_download_rows_in_conn(
+    conn: &mut SqliteConnection,
+    raw_rows: Vec<sqlx::sqlite::SqliteRow>,
+) -> Result<Vec<LibraryDownloadChapterDto>, String> {
+    if raw_rows.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut chapters: Vec<ChapterRowDto> = raw_rows.iter().map(map_chapter_row).collect();
     apply_composition_displays_to_chapters_in_conn(conn, &mut chapters).await?;
 
@@ -964,6 +976,148 @@ pub async fn list_library_download_chapters_in_conn(
             is_download_queued: raw.get::<i64, _>("is_download_queued") != 0,
         })
         .collect())
+}
+
+pub async fn list_library_download_chapters_by_novels_in_conn(
+    conn: &mut SqliteConnection,
+    novel_ids: &[i64],
+) -> Result<Vec<LibraryDownloadChapterDto>, String> {
+    let mut seen = HashSet::new();
+    let unique: Vec<i64> = novel_ids
+        .iter()
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .collect();
+    if unique.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "SELECT {CHAPTER_SELECT_FIELDS}, \
+           EXISTS(SELECT 1 FROM chapter_download_queue q WHERE q.chapter_id = chapter.id) AS is_download_queued \
+         FROM chapter \
+         WHERE novel_id IN (SELECT value FROM json_each(?1)) \
+         ORDER BY novel_id, position, id"
+    );
+    let mut raw_rows = Vec::new();
+    for chunk in unique.chunks(500) {
+        let chunk_json = serde_json::to_string(chunk)
+            .map_err(|err| format!("db chapter: serialize library download novel ids: {err}"))?;
+        let rows = sqlx::query(AssertSqlSafe(sql.clone()))
+            .bind(&chunk_json)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|err| format!("db chapter: list library download chapters by novels: {err}"))?;
+        raw_rows.extend(rows);
+    }
+    map_library_download_rows_in_conn(conn, raw_rows).await
+}
+
+pub async fn list_download_goal_window_chapters_in_conn(
+    conn: &mut SqliteConnection,
+    novel_ids: &[i64],
+    goal: &NovelDownloadGoalDto,
+    remembered_chapters: &[RememberedNovelChapterDto],
+) -> Result<Vec<LibraryDownloadChapterDto>, String> {
+    if matches!(goal, NovelDownloadGoalDto::None)
+        || matches!(goal, NovelDownloadGoalDto::KeepAhead { count } if *count <= 0)
+    {
+        return Ok(Vec::new());
+    }
+    let mut seen = HashSet::new();
+    let unique: Vec<i64> = novel_ids
+        .iter()
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .collect();
+    if unique.is_empty() {
+        return Ok(Vec::new());
+    }
+    if matches!(goal, NovelDownloadGoalDto::Entire) {
+        return list_library_download_chapters_by_novels_in_conn(conn, &unique).await;
+    }
+
+    let remembered: HashMap<i64, i64> = remembered_chapters
+        .iter()
+        .map(|entry| (entry.novel_id, entry.chapter_id))
+        .collect();
+    let after_limit_sql = format!(
+        "SELECT {CHAPTER_SELECT_FIELDS}, \
+           EXISTS(SELECT 1 FROM chapter_download_queue q WHERE q.chapter_id = chapter.id) AS is_download_queued \
+         FROM chapter \
+         WHERE novel_id = ?1 AND (position > ?2 OR (position = ?2 AND id > ?3)) \
+         ORDER BY position ASC, id ASC LIMIT ?4"
+    );
+    let start_limit_sql = format!(
+        "SELECT {CHAPTER_SELECT_FIELDS}, \
+           EXISTS(SELECT 1 FROM chapter_download_queue q WHERE q.chapter_id = chapter.id) AS is_download_queued \
+         FROM chapter \
+         WHERE novel_id = ?1 \
+         ORDER BY position ASC, id ASC LIMIT ?2"
+    );
+    let after_all_sql = format!(
+        "SELECT {CHAPTER_SELECT_FIELDS}, \
+           EXISTS(SELECT 1 FROM chapter_download_queue q WHERE q.chapter_id = chapter.id) AS is_download_queued \
+         FROM chapter \
+         WHERE novel_id = ?1 AND (position > ?2 OR (position = ?2 AND id > ?3)) \
+         ORDER BY position ASC, id ASC"
+    );
+    let start_all_sql = format!(
+        "SELECT {CHAPTER_SELECT_FIELDS}, \
+           EXISTS(SELECT 1 FROM chapter_download_queue q WHERE q.chapter_id = chapter.id) AS is_download_queued \
+         FROM chapter \
+         WHERE novel_id = ?1 \
+         ORDER BY position ASC, id ASC"
+    );
+
+    let mut raw_rows = Vec::new();
+    for novel_id in unique {
+        let anchor = resolve_goal_reading_anchor_in_conn(
+            conn,
+            novel_id,
+            remembered.get(&novel_id).copied(),
+        )
+        .await?;
+        let rows = match (goal, anchor) {
+            (NovelDownloadGoalDto::KeepAhead { count }, Some((pos, id))) => {
+                sqlx::query(AssertSqlSafe(after_limit_sql.clone()))
+                    .bind(novel_id)
+                    .bind(pos)
+                    .bind(id)
+                    .bind(*count)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(|err| format!("db chapter: list goal window chapters: {err}"))?
+            }
+            (NovelDownloadGoalDto::KeepAhead { count }, None) => {
+                sqlx::query(AssertSqlSafe(start_limit_sql.clone()))
+                    .bind(novel_id)
+                    .bind(*count)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(|err| format!("db chapter: list goal window chapters: {err}"))?
+            }
+            (NovelDownloadGoalDto::AllRemaining, Some((pos, id))) => {
+                sqlx::query(AssertSqlSafe(after_all_sql.clone()))
+                    .bind(novel_id)
+                    .bind(pos)
+                    .bind(id)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(|err| format!("db chapter: list goal window chapters: {err}"))?
+            }
+            (NovelDownloadGoalDto::AllRemaining, None) => {
+                sqlx::query(AssertSqlSafe(start_all_sql.clone()))
+                    .bind(novel_id)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(|err| format!("db chapter: list goal window chapters: {err}"))?
+            }
+            (NovelDownloadGoalDto::Entire | NovelDownloadGoalDto::None, _) => Vec::new(),
+        };
+        raw_rows.extend(rows);
+    }
+
+    map_library_download_rows_in_conn(conn, raw_rows).await
 }
 
 pub async fn list_unqueued_chapter_downloads_in_conn(
@@ -1902,6 +2056,39 @@ pub async fn clear_novel_history_in_tx(
 
     record_public_novel_reading_in_tx(conn, ctx, &[novel_id], true).await?;
     record_resume_cleared_in_tx(conn, ctx, Some(&[novel_id])).await
+}
+
+pub async fn clear_all_history_in_tx(
+    conn: &mut SqliteConnection,
+    ctx: &mut TxContext,
+) -> Result<(), String> {
+    let affected_novel_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT id FROM ( \
+           SELECT id FROM novel WHERE last_read_at IS NOT NULL \
+           UNION \
+           SELECT novel_id AS id FROM chapter WHERE read_at IS NOT NULL \
+         ) ORDER BY id",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|err| format!("db chapter: list history novels to clear: {err}"))?;
+
+    if affected_novel_ids.is_empty() {
+        return Ok(());
+    }
+
+    sqlx::query("UPDATE chapter SET read_at = NULL, updated_at = unixepoch() WHERE read_at IS NOT NULL")
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| format!("db chapter: clear all chapter history: {err}"))?;
+
+    sqlx::query("UPDATE novel SET last_read_at = NULL, updated_at = unixepoch() WHERE last_read_at IS NOT NULL")
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| format!("db chapter: clear all novel last_read_at: {err}"))?;
+
+    record_public_novel_reading_in_tx(conn, ctx, &affected_novel_ids, true).await?;
+    record_resume_cleared_in_tx(conn, ctx, Some(&affected_novel_ids)).await
 }
 
 pub async fn set_chapter_bookmark_in_tx(
@@ -3931,6 +4118,35 @@ pub async fn db_chapter_list_library_download(
 }
 
 #[tauri::command]
+pub async fn db_chapter_list_library_download_by_novels(
+    db: State<'_, AppDatabase>,
+    novel_ids: Vec<i64>,
+) -> Result<Vec<LibraryDownloadChapterDto>, String> {
+    let mut conn = db
+        .writer()
+        .acquire()
+        .await
+        .map_err(|err| format!("db chapter: acquire connection: {err}"))?;
+    list_library_download_chapters_by_novels_in_conn(&mut conn, &novel_ids).await
+}
+
+#[tauri::command]
+pub async fn db_chapter_list_goal_windows(
+    db: State<'_, AppDatabase>,
+    novel_ids: Vec<i64>,
+    goal: NovelDownloadGoalDto,
+    remembered_chapters: Vec<RememberedNovelChapterDto>,
+) -> Result<Vec<LibraryDownloadChapterDto>, String> {
+    let mut conn = db
+        .writer()
+        .acquire()
+        .await
+        .map_err(|err| format!("db chapter: acquire connection: {err}"))?;
+    list_download_goal_window_chapters_in_conn(&mut conn, &novel_ids, &goal, &remembered_chapters)
+        .await
+}
+
+#[tauri::command]
 pub async fn db_chapter_list_unqueued_downloads(
     db: State<'_, AppDatabase>,
     novel_id: i64,
@@ -4186,6 +4402,19 @@ pub async fn db_chapter_clear_novel_history(
         db.writer(),
         TxOptions::with_app_metadata(app),
         move |conn, ctx| Box::pin(async move { clear_novel_history_in_tx(conn, ctx, novel_id).await }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn db_chapter_clear_all_history(
+    app: AppHandle,
+    db: State<'_, AppDatabase>,
+) -> Result<DbMutationEnvelope<()>, String> {
+    with_write_tx(
+        db.writer(),
+        TxOptions::with_app_metadata(app),
+        move |conn, ctx| Box::pin(async move { clear_all_history_in_tx(conn, ctx).await }),
     )
     .await
 }
@@ -5260,5 +5489,114 @@ mod tests {
         .unwrap();
         let ids_two: Vec<i64> = keep_two.iter().map(|c| c.identity.chapter.id).collect();
         assert_eq!(ids_two, vec![1, 2]);
+    }
+
+    #[tokio::test]
+    async fn bulk_library_download_windows_and_clear_all_history_work() {
+        let harness = open_test_db().await;
+        let pool = harness.db.writer();
+        sqlx::query(
+            "INSERT INTO novel (id, plugin_id, source_novel_id, path, name, in_library, is_local, last_read_at) \
+             VALUES \
+               (1, 'src', 'n1', '/n1', 'Novel 1', 1, 0, 500), \
+               (2, 'src', 'n2', '/n2', 'Novel 2', 1, 0, 400), \
+               (3, 'src', 'n3', '/n3', 'Unread Novel', 1, 0, NULL)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO chapter (id, novel_id, path, name, position, progress, read_at, bookmark) \
+             VALUES \
+               (10, 1, '/1/1', 'C1', 1, 100, 100, 1), \
+               (11, 1, '/1/2', 'C2', 2, 50, 200, 0), \
+               (12, 1, '/1/3', 'C3', 3, 0, NULL, 0), \
+               (13, 1, '/1/4', 'C4', 4, 0, NULL, 0), \
+               (20, 2, '/2/1', 'C1', 1, 100, NULL, 0), \
+               (21, 2, '/2/2', 'C2', 2, 0, NULL, 0), \
+               (22, 2, '/2/3', 'C3', 3, 0, NULL, 0), \
+               (30, 3, '/3/1', 'C1', 1, 0, NULL, 0)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO chapter_download_queue (chapter_id, job_json, created_at_ms, updated_at_ms, attempt_count) \
+             VALUES (12, '{}', 1, 1, 0)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let mut conn = pool.acquire().await.unwrap();
+        let all_by_novels = list_library_download_chapters_by_novels_in_conn(&mut conn, &[2, 1, 2])
+            .await
+            .unwrap();
+        assert_eq!(
+            all_by_novels
+                .iter()
+                .map(|row| (row.chapter.novel_id, row.chapter.id, row.is_download_queued))
+                .collect::<Vec<_>>(),
+            vec![
+                (1, 10, false),
+                (1, 11, false),
+                (1, 12, true),
+                (1, 13, false),
+                (2, 20, false),
+                (2, 21, false),
+                (2, 22, false),
+            ]
+        );
+
+        let keep_ahead_windows = list_download_goal_window_chapters_in_conn(
+            &mut conn,
+            &[1, 2],
+            &NovelDownloadGoalDto::KeepAhead { count: 1 },
+            &[RememberedNovelChapterDto {
+                novel_id: 1,
+                chapter_id: 10,
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            keep_ahead_windows
+                .iter()
+                .map(|row| (row.chapter.novel_id, row.chapter.id))
+                .collect::<Vec<_>>(),
+            vec![(1, 11), (2, 21)]
+        );
+        drop(conn);
+
+        let envelope = with_write_tx(pool, TxOptions::default(), |tx_conn, ctx| {
+            Box::pin(async move { clear_all_history_in_tx(tx_conn, ctx).await })
+        })
+        .await
+        .unwrap();
+        assert!(envelope.effects.user_state_ledger_changed);
+
+        let remaining_read_at: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM chapter WHERE read_at IS NOT NULL")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        let remaining_last_read: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM novel WHERE last_read_at IS NOT NULL")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        let mut verify_conn = pool.acquire().await.unwrap();
+        let ch11 = get_chapter_by_id_in_conn(&mut verify_conn, 11)
+            .await
+            .unwrap()
+            .unwrap();
+        let ch10 = get_chapter_by_id_in_conn(&mut verify_conn, 10)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(remaining_read_at, 0);
+        assert_eq!(remaining_last_read, 0);
+        assert_eq!(ch11.progress, 50.0);
+        assert!(ch10.bookmark);
     }
 }

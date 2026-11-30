@@ -120,9 +120,9 @@ export async function withWorkMetadataRollback<T>(run: () => Promise<T>, options
   return result;
 }
 
-export async function listStoredNovelMetadata(): Promise<StoredNovelMetadata[]> {
+export async function listStoredNovelMetadata(signal?: AbortSignal): Promise<StoredNovelMetadata[]> {
   const entries: StoredNovelMetadata[] = [];
-  for await (const entry of scanStoredNovelMetadata()) entries.push(entry);
+  for await (const entry of scanStoredNovelMetadata(undefined, undefined, signal)) entries.push(entry);
   return entries;
 }
 

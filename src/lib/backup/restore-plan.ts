@@ -5,15 +5,22 @@ import type {
   WorkMetadataDirectoryCacheRow,
   WorkMetadataFileCacheRow,
 } from "../../db/schema";
-import { storedNovelMetadataFingerprint } from "../../db/work-metadata";
-import { bytesToBase64 } from "../base64";
+import { throwIfAborted } from "../abort";
 import { chapterStorageDirectoryName } from "../chapter-storage-path";
-import { listStoredNovelChapters, listStoredNovelMetadata, readStoredNovelCover, type StoredNovelChapter } from "../work-metadata";
+import { isTauriRuntime } from "../tauri-runtime";
+import { parseNovelMetadata, type NovelMetadataV1, type StoredNovelChapter } from "../work-metadata";
 import type { BackupChapter, BackupManifest } from "./format";
 
 interface CachedChapterDirectory {
   pluginId: string; novelPath: string; chapterPath: string; directory: string;
   storedContentType: string | null; contentBytes: number; mediaBytes: number;
+}
+export interface ScannedBackupStoredWork {
+  directory: string;
+  metadata: NovelMetadataV1;
+  coverDataUrl: string | null;
+  chapters: StoredNovelChapter[];
+  fingerprint: string;
 }
 type RestoredMetadataFile = WorkMetadataFileCacheRow;
 type RestoredChapterDirectory = WorkMetadataDirectoryCacheRow;
@@ -25,14 +32,45 @@ export interface BackupRestorePlan {
 const identityKey = (pluginId: string, path: string) => JSON.stringify([pluginId, path]);
 const chapterKey = (pluginId: string, novelPath: string, path: string) => JSON.stringify([pluginId, novelPath, path]);
 const chapterNumber = (chapter: BackupChapter) => Number(chapter.chapterNumber ?? chapter.position);
+let nextRestoreScanId = 0;
+
+async function scanStoredWorksForBackupRestore(signal?: AbortSignal): Promise<ScannedBackupStoredWork[]> {
+  throwIfAborted(signal, "Storage recovery cancelled.");
+  if (!isTauriRuntime()) return [];
+  const scanId = `backup-restore-${++nextRestoreScanId}-${Date.now()}`;
+  const onAbort = () => {
+    void invokeDbQuery<void>("backup_cancel_stored_works_scan", { scanId }).catch(() => undefined);
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const scanned = await invokeDbQuery<ScannedBackupStoredWork[]>(
+      "backup_scan_stored_works",
+      { scanId },
+    );
+    throwIfAborted(signal, "Storage recovery cancelled.");
+    return scanned.map(entry => ({ ...entry, metadata: parseNovelMetadata(entry.metadata) }));
+  } catch (error) {
+    throwIfAborted(signal, "Storage recovery cancelled.");
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
 
 /** Read original files before the native transaction; restoring never publishes files. */
-export async function prepareBackupRestore(snapshot: BackupManifest): Promise<BackupRestorePlan> {
-  const entries = await listStoredNovelMetadata();
-  const cached = await invokeDbQuery<CachedChapterDirectory[]>(
-    "backup_list_cached_chapter_directories",
-    { readMode: "queued" },
-  );
+export async function prepareBackupRestore(
+  snapshot: BackupManifest,
+  signal?: AbortSignal,
+): Promise<BackupRestorePlan> {
+  throwIfAborted(signal, "Storage recovery cancelled.");
+  const [entries, cached] = await Promise.all([
+    scanStoredWorksForBackupRestore(signal),
+    invokeDbQuery<CachedChapterDirectory[]>(
+      "backup_list_cached_chapter_directories",
+      { readMode: "queued" },
+    ),
+  ]);
+  throwIfAborted(signal, "Storage recovery cancelled.");
   const directories = new Map(cached.map(row => [chapterKey(row.pluginId, row.novelPath, row.chapterPath), row.directory]));
   const cachedByDirectory = new Map(cached.map(row => [chapterKey(row.pluginId, row.novelPath, row.directory), row]));
   const plan: BackupRestorePlan = {
@@ -50,7 +88,8 @@ export async function prepareBackupRestore(snapshot: BackupManifest): Promise<Ba
     chapters.push(chapter); chaptersByNovel.set(chapter.novelId, chapters);
   }
   const now = Math.floor(Date.now() / 1000);
-  for (const { directory, metadata } of entries) {
+  for (const { directory, metadata, coverDataUrl, chapters: scannedChapters, fingerprint } of entries) {
+    throwIfAborted(signal, "Storage recovery cancelled.");
     const { pluginId, novelPath } = metadata.identity;
     let novel = byIdentity.get(identityKey(pluginId, novelPath));
     if (!novel) {
@@ -61,9 +100,10 @@ export async function prepareBackupRestore(snapshot: BackupManifest): Promise<Ba
       byIdentity.set(identityKey(pluginId, novelPath), novel);
     }
     // A restored data URL must not later overwrite the retained cover file.
-    const cover = await readStoredNovelCover(directory, metadata);
-    Object.assign(novel, metadata.novel, { sourceNovelId: metadata.identity.novelId, cover: cover && metadata.cover
-      ? `data:${metadata.cover.contentType};base64,${bytesToBase64(cover)}` : null });
+    Object.assign(novel, metadata.novel, {
+      sourceNovelId: metadata.identity.novelId,
+      cover: coverDataUrl,
+    });
     const composition = metadata.chapterComposition ?? novel.chapterComposition;
     if (composition) novel.chapterComposition = parseChapterComposition(composition);
     const chapters = chaptersByNovel.get(novel.id) ?? [];
@@ -116,7 +156,7 @@ export async function prepareBackupRestore(snapshot: BackupManifest): Promise<Ba
     }
     const includedStorageNumbers = novel.chapterComposition
       ? new Set(includedChapterCompositionEntries(novel.chapterComposition).map(entry => entry.storageChapterNumber)) : null;
-    const storedChapters = (await listStoredNovelChapters(directory))
+    const storedChapters = scannedChapters
       .filter(chapter => !includedStorageNumbers || includedStorageNumbers.has(chapter.chapterNumber));
     const storedCounts = new Map<number, number>();
     for (const chapter of storedChapters) storedCounts.set(Number(chapter.chapterNumber), (storedCounts.get(Number(chapter.chapterNumber)) ?? 0) + 1);
@@ -144,7 +184,7 @@ export async function prepareBackupRestore(snapshot: BackupManifest): Promise<Ba
       used.add(chapter.id);
       plan.cache.chapters.push({ chapterId: chapter.id, novelId: novel.id, directory: absoluteDirectory });
     }
-    plan.cache.files.push({ pluginId, path: novelPath, novelId: novel.id, directory, fingerprint: await storedNovelMetadataFingerprint(metadata) });
+    plan.cache.files.push({ pluginId, path: novelPath, novelId: novel.id, directory, fingerprint });
   }
   return plan;
 }

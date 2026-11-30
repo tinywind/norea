@@ -83,6 +83,45 @@ interface MergeChapterResolution {
 }
 
 const STORAGE_RECONCILIATION_BATCH_SIZE = 16;
+export const NOVEL_MERGE_INVENTORY_CONCURRENCY = 6;
+
+async function mapWithBoundedConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  signal: AbortSignal,
+  mapper: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let firstError: unknown;
+  let hasError = false;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  const worker = async () => {
+    while (!hasError && nextIndex < items.length) {
+      if (signal.aborted) {
+        if (!hasError) {
+          hasError = true;
+          firstError = signal.reason ?? new DOMException("Novel merge was cancelled.", "AbortError");
+        }
+        return;
+      }
+      const index = nextIndex++;
+      try {
+        results[index] = await mapper(items[index]!);
+      } catch (error) {
+        if (!hasError) {
+          hasError = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, worker));
+  if (hasError) throw firstError;
+  return results;
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -423,7 +462,10 @@ async function mergeNovelStorageAndRecords(
     const decisionBySourceId = new Map(
       decisions.map((decision) => [decision.sourceChapterId, decision]),
     );
-    const preparedDownloads: PreparedNovelMergeDownload[] = await Promise.all(preparedEntries.map(
+    const preparedDownloads: PreparedNovelMergeDownload[] = await mapWithBoundedConcurrency(
+      preparedEntries,
+      NOVEL_MERGE_INVENTORY_CONCURRENCY,
+      signal,
       async (entry) => {
         const sourceChapterId = Number(entry.entryId);
         const source = sourceById.get(sourceChapterId);
@@ -468,7 +510,7 @@ async function mergeNovelStorageAndRecords(
           ...(targetInventoryBodyOnly ? { targetInventoryBodyOnly: true } : {}),
         };
       },
-    ));
+    );
     const preparedCompositionCopies = compiled ? preparedEntries.flatMap(transfer => {
       if (transfer.outcome !== "copiedSource" && transfer.outcome !== "movedSource" || transfer.replacedTarget) return [];
       const sourceChapterId = Number(transfer.entryId);

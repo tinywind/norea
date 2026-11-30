@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { NovelDownloadGoal, RememberedNovelChapter } from "../../db/queries/novel-download-goal";
+import { goalReadingChapterId, goalTargetChapters, type GoalChapter } from "./goal-targets";
 
 const mocks = vi.hoisted(() => ({
   novels: [] as unknown[],
-  chapters: new Map<number, unknown[]>(),
+  chapters: new Map<number, GoalChapter[]>(),
   queued: new Set<number>(),
   failed: [] as { chapterId: number }[],
   budget: { metered: false, powerSave: false, freeBytes: null as number | null },
@@ -15,20 +17,40 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../db/queries/chapter", () => ({
   hasStoredChapterContent: (row: { isDownloaded: boolean; contentBytes: number }) => row.isDownloaded || row.contentBytes > 0,
-  listLibraryDownloadChapters: vi.fn(async (novelId: number) => mocks.chapters.get(novelId) ?? []),
+  listDownloadGoalWindowChapters: vi.fn(
+    async (
+      novelIds: readonly number[],
+      goal: NovelDownloadGoal,
+      remembered: readonly RememberedNovelChapter[],
+    ) => {
+      const rememberedByNovel = new Map(remembered.map((entry) => [entry.novelId, entry.chapterId]));
+      const byNovel = new Map<number, GoalChapter[]>();
+      for (const novelId of novelIds) {
+        const chapters = mocks.chapters.get(novelId) ?? [];
+        const anchor = goalReadingChapterId(chapters, rememberedByNovel.get(novelId));
+        byNovel.set(novelId, goalTargetChapters(goal, chapters, anchor));
+      }
+      return byNovel;
+    },
+  ),
 }));
 vi.mock("../../db/queries/novel-download-goal", () => ({
   listDownloadGoalNovels: vi.fn(async (_since: number | null, ids?: readonly number[]) =>
     mocks.novels.filter(novel => !mocks.stopped.has((novel as { id: number }).id) && (!ids || ids.includes((novel as { id: number }).id)))),
   listGoalNovelIdsForDownloadScope: vi.fn(async () => [5]),
-  setNovelDownloadGoal: vi.fn(async (id: number, goal: { kind: string } | null) => {
-    if (goal?.kind === "none") mocks.stopped.add(id);
-    else mocks.stopped.delete(id);
-    return 1;
+  setNovelDownloadGoals: vi.fn(async (ids: readonly number[], goal: { kind: string } | null) => {
+    const unique = [...new Set(ids)].filter(Number.isSafeInteger);
+    for (const id of unique) {
+      if (goal?.kind === "none") mocks.stopped.add(id);
+      else mocks.stopped.delete(id);
+    }
+    return unique.length;
   }),
-  resumeStoppedNovelDownloadGoal: vi.fn(async (id: number) => (mocks.stopped.delete(id) ? 1 : 0)),
+  resumeStoppedNovelDownloadGoals: vi.fn(async (ids: readonly number[]) =>
+    [...new Set(ids)].filter((id) => Number.isSafeInteger(id) && mocks.stopped.delete(id)),
+  ),
   excludeChaptersFromDownloadGoals: vi.fn(async (ids: readonly number[]) => { for (const id of ids) mocks.excluded.add(id); }),
-  listDownloadGoalExcludedChapterIds: vi.fn(async () => [...mocks.excluded]),
+  listDownloadGoalExcludedChapterIdsByNovels: vi.fn(async () => [...mocks.excluded]),
 }));
 vi.mock("../../i18n", () => ({ translate: (_locale: string, key: string) => key }));
 vi.mock("../../store/appearance", () => ({ useAppearanceStore: { getState: () => ({ appLocale: "en" }) } }));
@@ -76,8 +98,13 @@ vi.mock("./budget", async (importOriginal) => ({
   readDownloadBudgetStatus: async () => mocks.budget,
 }));
 
-import { listLibraryDownloadChapters } from "../../db/queries/chapter";
-import { listGoalNovelIdsForDownloadScope, resumeStoppedNovelDownloadGoal, setNovelDownloadGoal } from "../../db/queries/novel-download-goal";
+import { listDownloadGoalWindowChapters } from "../../db/queries/chapter";
+import {
+  listDownloadGoalExcludedChapterIdsByNovels,
+  listGoalNovelIdsForDownloadScope,
+  resumeStoppedNovelDownloadGoals,
+  setNovelDownloadGoals,
+} from "../../db/queries/novel-download-goal";
 import { useDownloadGoalSettingsStore } from "../../store/download-goals";
 import { applySharedReaderState, useReaderStore } from "../../store/reader";
 import { cancelChapterDownloadTasks, discardQueuedChapterDownloads } from "../tasks/chapter-download";
@@ -100,7 +127,7 @@ import {
 
 const row = (id: number, extra: Record<string, unknown> = {}) => ({
   id, path: `/c/${id}`, name: `Chapter ${id}`, chapterNumber: String(id), contentType: "html",
-  isDownloaded: false, contentBytes: 0, mediaRepairNeeded: false, readAt: null, isDownloadQueued: false, ...extra,
+  isDownloaded: false, contentBytes: 0, mediaRepairNeeded: false, readAt: null, progress: 0, isDownloadQueued: false, ...extra,
 });
 
 async function settle(): Promise<void> {
@@ -153,6 +180,8 @@ it("queues the global range for each active novel, the most recently read first"
   await settle();
 
   expect(mocks.submitted.map((request) => request.novelIds)).toEqual([[1], [2]]);
+  expect(listDownloadGoalWindowChapters).toHaveBeenCalledTimes(1);
+  expect(listDownloadGoalExcludedChapterIdsByNovels).toHaveBeenCalledTimes(1);
   expect((await jobsOf(0)).map((job) => [job.id, job.priority, job.goal])).toEqual([
     [11, "deferred", true], [13, "deferred", true],
   ]);
@@ -211,7 +240,7 @@ it("withdraws queued goal work when a novel leaves the library", async () => {
   await vi.advanceTimersByTimeAsync(10);
   await cleared;
 
-  expect(setNovelDownloadGoal).toHaveBeenCalledWith(1, null);
+  expect(setNovelDownloadGoals).toHaveBeenCalledWith([1], null);
   expect(discardQueuedChapterDownloads).toHaveBeenCalledWith([11, 13]);
   expect(cancelChapterDownloadTasks).toHaveBeenCalledWith([11, 13]);
   expect(mocks.excluded).toEqual(new Set());
@@ -224,7 +253,7 @@ it("stores an explicit None when the user stops keeping a novel downloaded", asy
 
   await stopDownloadGoals([1]);
 
-  expect(setNovelDownloadGoal).toHaveBeenCalledWith(1, { kind: "none" });
+  expect(setNovelDownloadGoals).toHaveBeenCalledWith([1], { kind: "none" });
   expect(discardQueuedChapterDownloads).toHaveBeenCalledWith([11, 13]);
 });
 
@@ -266,7 +295,8 @@ it("keeps deleted and cancelled chapters excluded after restart and an explicit 
   await settle();
   expect(mocks.excluded).toEqual(new Set([11, 13]));
   expect(mocks.submitted).toEqual([]);
-  expect(resumeStoppedNovelDownloadGoal).toHaveBeenCalledTimes(3);
+  expect(resumeStoppedNovelDownloadGoals).toHaveBeenCalledTimes(1);
+  expect(resumeStoppedNovelDownloadGoals).toHaveBeenCalledWith([1, 1, 2, 99, Number.NaN]);
 });
 
 it.each([
@@ -303,7 +333,7 @@ it("changes future automatic selection without cancelling queued requests or cle
   expect(mocks.records).toHaveLength(1);
   expect(mocks.failed).toEqual([{ chapterId: 22 }]);
   expect(mocks.excluded).toEqual(new Set([15]));
-  expect(setNovelDownloadGoal).not.toHaveBeenCalled();
+  expect(setNovelDownloadGoals).not.toHaveBeenCalled();
   expect(discardQueuedChapterDownloads).not.toHaveBeenCalled();
   expect(cancelChapterDownloadTasks).not.toHaveBeenCalled();
   expect(cancelChapterDownloadRequest).not.toHaveBeenCalled();
@@ -329,8 +359,8 @@ it("resumes a stopped work while global downloads are off without adding or clea
 
 it("does not publish a stale automatic range after the global policy changes during a chapter read", async () => {
   let release!: () => void;
-  vi.mocked(listLibraryDownloadChapters).mockImplementationOnce(() => new Promise(resolve => {
-    release = () => resolve(mocks.chapters.get(1) as never);
+  vi.mocked(listDownloadGoalWindowChapters).mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve(new Map([[1, mocks.chapters.get(1) as never]]));
   }));
   startDownloadGoals();
   await vi.advanceTimersByTimeAsync(600);

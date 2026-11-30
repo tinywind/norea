@@ -19,10 +19,10 @@ import { useConfirm } from "../components/ui/ConfirmDialog";
 import { TrashIcon } from "../components/ui/icons";
 import { OverflowMenu } from "../components/ui/OverflowMenu";
 import {
+  clearAllHistory,
   clearNovelHistory,
   getAdjacentChapter,
   hasStoredChapterContent,
-  listRecentlyRead,
   type ChapterListRow,
   type RecentlyReadEntry,
 } from "../db/queries/chapter";
@@ -34,8 +34,6 @@ import {
 import { useTranslation, type TranslationKey } from "../i18n";
 import { describeError } from "../lib/errors";
 import "../styles/history.css";
-
-const HISTORY_LIMIT = 100;
 
 type DateBucket = "today" | "thisWeek" | "older";
 
@@ -85,21 +83,6 @@ function uniqueByNovel(entries: readonly RecentlyReadEntry[]): RecentlyReadEntry
     seen.add(entry.novelId);
     return true;
   });
-}
-
-/** Clears every novel's history, one novel at a time, until none is left. */
-async function clearAllHistory(): Promise<void> {
-  const cleared = new Set<number>();
-  for (;;) {
-    const pending = (await listRecentlyRead(HISTORY_LIMIT)).filter(
-      (entry) => !cleared.has(entry.novelId),
-    );
-    if (pending.length === 0) return;
-    for (const entry of pending) {
-      await clearNovelHistory(entry.novelId);
-      cleared.add(entry.novelId);
-    }
-  }
 }
 
 function groupByDateBucket(

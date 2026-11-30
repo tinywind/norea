@@ -10,13 +10,18 @@ vi.mock("../../lib/observability", () => ({
 import {
   excludeChaptersFromDownloadGoals,
   getNovelDownloadGoal,
+  isChapterProtectedByDownloadGoal,
   listDownloadGoalExcludedChapterIds,
+  listDownloadGoalExcludedChapterIdsByNovels,
   listDownloadGoalNovels,
+  listDownloadGoalProtectedChapterIds,
   listGoalNovelIdsForDownloadScope,
   listLibraryNovelsWithoutDownloadGoal,
   listNovelDownloadGoals,
   resumeStoppedNovelDownloadGoal,
+  resumeStoppedNovelDownloadGoals,
   setNovelDownloadGoal,
+  setNovelDownloadGoals,
 } from "./novel-download-goal";
 
 beforeEach(() => {
@@ -138,5 +143,83 @@ it("routes exclusions, resumeStoppedNovelDownloadGoal, and novels without goals"
     3,
     "db_novel_goal_resume_stopped",
     { novelId: 1 },
+  );
+});
+
+it("batches multi-novel goal writes, exclusions, and protection queries with short-circuiting", async () => {
+  await expect(setNovelDownloadGoals([], { kind: "none" }, 10)).resolves.toBe(0);
+  await expect(resumeStoppedNovelDownloadGoals([])).resolves.toEqual([]);
+  await expect(listDownloadGoalExcludedChapterIdsByNovels([])).resolves.toEqual([]);
+  await expect(
+    listDownloadGoalProtectedChapterIds({ kind: "none" }, { kind: "entire" }, [1], []),
+  ).resolves.toEqual([]);
+  await expect(
+    isChapterProtectedByDownloadGoal({ kind: "all" }, { kind: "none" }, 1, 10),
+  ).resolves.toBe(false);
+  expect(invokeMock).not.toHaveBeenCalled();
+
+  invokeMock
+    .mockResolvedValueOnce({ value: 2, effects: {} })
+    .mockResolvedValueOnce({ value: [1, 2], effects: {} })
+    .mockResolvedValueOnce([11, 21])
+    .mockResolvedValueOnce([12, 22])
+    .mockResolvedValueOnce(true);
+
+  await expect(setNovelDownloadGoals([1, 2, 1, Number.NaN], { kind: "none" }, 15)).resolves.toBe(2);
+  await expect(resumeStoppedNovelDownloadGoals([2, 1, 2])).resolves.toEqual([1, 2]);
+  await expect(listDownloadGoalExcludedChapterIdsByNovels([1, 2, 1])).resolves.toEqual([11, 21]);
+  await expect(
+    listDownloadGoalProtectedChapterIds(
+      { kind: "all" },
+      { kind: "keep_ahead", count: 2 },
+      [1, 2, 1],
+      [{ novelId: 1, chapterId: 10 }],
+    ),
+  ).resolves.toEqual([12, 22]);
+  await expect(
+    isChapterProtectedByDownloadGoal(
+      { kind: "all" },
+      { kind: "keep_ahead", count: 2 },
+      1,
+      12,
+      10,
+    ),
+  ).resolves.toBe(true);
+
+  expect(invokeMock).toHaveBeenNthCalledWith(1, "db_novel_goal_set_many", {
+    novelIds: [1, 2],
+    goal: { kind: "none" },
+    now: 15,
+  });
+  expect(invokeMock).toHaveBeenNthCalledWith(2, "db_novel_goal_resume_stopped_many", {
+    novelIds: [2, 1],
+  });
+  expect(invokeMock).toHaveBeenNthCalledWith(
+    3,
+    "db_novel_goal_list_excluded_chapter_ids_by_novels",
+    { novelIds: [1, 2], mode: "queued" },
+  );
+  expect(invokeMock).toHaveBeenNthCalledWith(
+    4,
+    "db_novel_goal_list_protected_chapter_ids",
+    {
+      activeFilter: { kind: "all" },
+      goal: { kind: "keep_ahead", count: 2 },
+      novelIds: [1, 2],
+      rememberedChapters: [{ novelId: 1, chapterId: 10 }],
+      mode: "queued",
+    },
+  );
+  expect(invokeMock).toHaveBeenNthCalledWith(
+    5,
+    "db_novel_goal_is_chapter_protected",
+    {
+      activeFilter: { kind: "all" },
+      goal: { kind: "keep_ahead", count: 2 },
+      novelId: 1,
+      chapterId: 12,
+      rememberedChapterId: 10,
+      mode: "queued",
+    },
   );
 });

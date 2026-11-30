@@ -107,7 +107,7 @@ import { saveNovelCoverFromSource } from "./novel-cover-storage";
 import { persistNovelCover, readStoredNovelCover, readStoredNovelMetadata, type NovelMetadataV1 } from "./work-metadata";
 import { runExclusiveChapterStorageOperation } from "./tasks/chapter-storage-operation";
 import { cancelNovelChapterDownloadWork } from "./tasks/download-cache-delete";
-import { executeNovelMerge, executeNovelMergeFromServer } from "./novel-merge";
+import { executeNovelMerge, executeNovelMergeFromServer, NOVEL_MERGE_INVENTORY_CONCURRENCY } from "./novel-merge";
 import { finishNovelMergeStorage } from "./novel-merge-storage";
 import { useContentSyncStore } from "../store/content-sync";
 import { syncContentServer, runContentSyncOperation } from "./content-sync/sync";
@@ -981,4 +981,76 @@ it("retains the original when another refresh replaces the confirmed plugin meta
   })).rejects.toThrow("target metadata changed after its source refresh");
   expect(mockedApplyNovelMergeInDb).not.toHaveBeenCalled();
   expect(mockedPrepareChapterStorageTransfer).not.toHaveBeenCalled();
+});
+
+it("bounds concurrent chapter payload inventory inspections during merge preparation", async () => {
+  const count = NOVEL_MERGE_INVENTORY_CONCURRENCY + 5;
+  const manySourceChapters = Array.from({ length: count }, (_, index) => ({
+    ...sourceChapter,
+    id: 100 + index,
+    novelId: 1,
+    path: `/a/${index + 1}`,
+    name: `A Chapter ${index + 1}`,
+    chapterNumber: String(index + 1),
+    position: index + 1,
+    isDownloaded: true,
+    contentBytes: 100,
+    mediaRepairNeeded: true,
+  }));
+  const manyTargetChapters = Array.from({ length: count }, (_, index) => ({
+    ...targetChapter,
+    id: 200 + index,
+    novelId: 2,
+    path: `/b/${index + 1}`,
+    name: `B Chapter ${index + 1}`,
+    chapterNumber: String(index + 1),
+    position: index + 1,
+    isDownloaded: false,
+    contentBytes: 0,
+  }));
+  mockedListChaptersByNovel.mockImplementation(async (novelId: number) =>
+    novelId === 1 ? manySourceChapters : manyTargetChapters,
+  );
+  mockedPrepareChapterStorageTransfer.mockResolvedValue({
+    token: "merge-token",
+    entries: manySourceChapters.map((chapter, index) => ({
+      entryId: String(chapter.id),
+      outcome: "copiedSource",
+      sourceRelativeDir: `contents/source-a/a-novel/${index + 1}`,
+      targetRelativeDir: `contents/source-b/b-novel/${index + 1}`,
+      contentFile: `contents/source-b/b-novel/${index + 1}/content.html`,
+      contentBytes: 100,
+      mediaBytes: 0,
+      replacedTarget: false,
+    })),
+  });
+  let inFlight = 0;
+  let peak = 0;
+  vi.mocked(inspectChapterPayloadInventory).mockImplementation(async () => {
+    inFlight += 1;
+    peak = Math.max(peak, inFlight);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    inFlight -= 1;
+    return {
+      ...incomingInventory,
+      fingerprint: "inventory",
+      payloadBytes: 100,
+      contentBytes: 100,
+      mediaBytes: 0,
+      mediaComplete: true,
+    };
+  });
+
+  await executeNovelMerge({
+    sourceNovelId: 1,
+    target: { pluginId: "source-b", item: { name: "Novel B", path: "/b-novel" } },
+    decisions: manySourceChapters.map((chapter, index) => ({
+      sourceChapterId: chapter.id,
+      kind: "map" as const,
+      targetChapterPath: `/b/${index + 1}`,
+    })),
+  });
+
+  expect(peak).toBe(NOVEL_MERGE_INVENTORY_CONCURRENCY);
+  expect(mockedApplyNovelMergeInDb).toHaveBeenCalledOnce();
 });

@@ -24,7 +24,7 @@ import { hasPendingReplaceServerUpload } from "../content-sync/sync";
 import { runWorkContentStorageOperation } from "../content-sync/storage-operation";
 import { getActiveReaderChapterIds } from "../reader-active-chapters";
 import { isTauriRuntime } from "../tauri-runtime";
-import { listGoalProtectedChapterIds } from "../download-goals/goal-protection";
+import { isChapterGoalProtected } from "../download-goals/goal-protection";
 import { cancelChapterDownloadTasks, discardQueuedChapterDownloads, waitForChapterDownloadQueueMutations } from "./chapter-download";
 import { taskScheduler, type TaskHandle, type TaskPriority } from "./scheduler";
 import { isTaskUserCancelledError } from "./task-errors";
@@ -67,8 +67,7 @@ async function eligibilityFailure(
   const rows = await listChapterCleanupCandidates(preview.filters, { chapterId, readMode: "queued" });
   if (rows.length !== 1 || !sameCandidate(rows[0]!, target.candidate)) return "changed";
   if (preview.filters.finished) {
-    const protectedIds = await listGoalProtectedChapterIds([target.candidate.identity.novel.id]);
-    if (protectedIds.has(chapterId)) return "changed";
+    if (await isChapterGoalProtected(target.candidate.identity.novel.id, chapterId)) return "changed";
   }
   return rows[0]!.storageAmbiguous ? "ambiguous-storage" : null;
 }
@@ -83,8 +82,7 @@ async function finishedEligibilityFailure(
   if (filters.server !== "any" && useContentSyncStore.getState().serverUrl !== serverSetting) return "changed";
   const rows = await listChapterCleanupCandidates(filters, { chapterId, readMode: "queued" });
   if (rows.length !== 1 || !sameCandidate(rows[0]!, candidate)) return "changed";
-  const protectedIds = await listGoalProtectedChapterIds([candidate.identity.novel.id]);
-  if (protectedIds.has(chapterId)) return "changed";
+  if (await isChapterGoalProtected(candidate.identity.novel.id, chapterId)) return "changed";
   return rows[0]!.storageAmbiguous ? "ambiguous-storage" : null;
 }
 

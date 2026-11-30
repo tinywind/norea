@@ -14,6 +14,7 @@ import {
 } from "../../lib/performance-budgets";
 import {
   adoptStoredChapterContentMetadata,
+  clearAllHistory,
   clearChapterContent,
   clearNovelHistory,
   findLocalImportedChapter,
@@ -349,7 +350,7 @@ describe("progress, history, relative read state, and bookmark mutations", () =>
     );
   });
 
-  it("invokes markChapterOpened, clearNovelHistory, and setChapterBookmark", async () => {
+  it("invokes markChapterOpened, clearNovelHistory, clearAllHistory, and setChapterBookmark", async () => {
     invokeMock.mockResolvedValue({ value: null, effects: {} });
     await markChapterOpened(17);
     expect(invokeMock).toHaveBeenCalledWith("db_chapter_mark_opened", {
@@ -360,6 +361,9 @@ describe("progress, history, relative read state, and bookmark mutations", () =>
     expect(invokeMock).toHaveBeenCalledWith("db_chapter_clear_novel_history", {
       novelId: 7,
     });
+
+    await clearAllHistory();
+    expect(invokeMock).toHaveBeenCalledWith("db_chapter_clear_all_history");
 
     await setChapterBookmark(11, false);
     expect(invokeMock).toHaveBeenCalledWith("db_chapter_set_bookmark", {

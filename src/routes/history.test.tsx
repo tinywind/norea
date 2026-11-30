@@ -24,11 +24,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../db/queries/chapter", () => ({
+  clearAllHistory: vi.fn(),
   clearNovelHistory: vi.fn(),
   getAdjacentChapter: mocks.getAdjacentChapter,
   hasStoredChapterContent: (chapter: { isDownloaded: boolean; contentBytes: number }) =>
     chapter.isDownloaded || chapter.contentBytes > 0,
-  listRecentlyRead: vi.fn(),
 }));
 vi.mock("../db/queries/history-search", () => ({
   listReadingHistoryPage: mocks.listReadingHistoryPage,
@@ -38,7 +38,12 @@ vi.mock("@tanstack/react-query", async () => {
   return {
     useMutation: (options: { mutationFn: unknown }) => ({
       isPending: false,
-      mutate: options.mutationFn === chapter.clearNovelHistory ? mocks.removeMutate : mocks.clearMutate,
+      mutate:
+        options.mutationFn === chapter.clearNovelHistory
+          ? mocks.removeMutate
+          : options.mutationFn === chapter.clearAllHistory
+            ? mocks.clearMutate
+            : vi.fn(),
     }),
     useInfiniteQuery: (options: (typeof mocks.queryOptions)[number]) => {
       mocks.queryOptions.push(options);

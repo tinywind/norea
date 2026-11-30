@@ -1,36 +1,88 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { bytesToBase64 } from "../base64";
+import { coverContentType, parseNovelMetadata } from "../work-metadata/schema";
 
 const storage = vi.hoisted(() => ({
   files: new Map<string, number[]>(),
   cachedDirectories: [] as unknown[],
   failPath: "",
   mutations: 0,
+  cancelledScanIds: [] as string[],
+  scanHook: null as null | ((scanId: string) => Promise<void>),
+  workMetadataOps: 0,
 }));
+const mediaInspections = vi.hoisted(() => new Map<string, boolean>());
 vi.mock("../tauri-runtime", () => ({ isTauriRuntime: () => true, isAndroidRuntime: () => false }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (command: string, args: Record<string, unknown> = {}) => {
     if (command === "backup_list_cached_chapter_directories") {
       return storage.cachedDirectories;
     }
-    const { input } = args as { input: { operation: string; path: string } };
-    if (input.operation === "write" || input.operation === "remove") {
-      storage.mutations++;
-      throw new Error("Restore attempted to change an original file");
+    if (command === "backup_cancel_stored_works_scan") {
+      storage.cancelledScanIds.push(args.scanId as string);
+      return null;
     }
-    if (input.operation === "list") {
-      return { paths: [...storage.files.keys()].filter(path => path.endsWith("/novel.json")) };
+    if (command === "backup_scan_stored_works") {
+      const scanId = args.scanId as string;
+      if (storage.scanHook) await storage.scanHook(scanId);
+      const scanned = [];
+      for (const [path, bytes] of storage.files.entries()) {
+        if (!path.endsWith("/novel.json")) continue;
+        if (path === storage.failPath) throw new Error("Storage unavailable");
+        const directory = path.slice(0, -"/novel.json".length);
+        const raw = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes)));
+        const metadata = parseNovelMetadata(raw);
+        const coverPath = [...storage.files.keys()].find(
+          filePath => filePath.startsWith(`${directory}/`) && /^cover\.[a-z]+$/.test(filePath.slice(directory.length + 1)),
+        );
+        if (coverPath) {
+          const fileName = coverPath.slice(directory.length + 1);
+          metadata.cover = {
+            fileName,
+            contentType: fileName === metadata.cover?.fileName
+              ? metadata.cover.contentType
+              : coverContentType(fileName),
+          };
+        } else {
+          metadata.cover = null;
+        }
+        const coverBytes = coverPath ? storage.files.get(coverPath) : undefined;
+        const coverDataUrl = coverBytes && metadata.cover?.contentType
+          ? `data:${metadata.cover.contentType};base64,${bytesToBase64(new Uint8Array(coverBytes))}`
+          : null;
+        const chapters = [];
+        for (const filePath of storage.files.keys()) {
+          if (!filePath.startsWith(`${directory}/`) || !/\/content\.(html|pdf)$/.test(filePath)) continue;
+          const rest = filePath.slice(directory.length + 1);
+          const [child, fileName] = rest.split("/");
+          chapters.push({
+            directory: child!,
+            chapterNumber: child!,
+            name: child!,
+            contentType: fileName!.endsWith(".pdf") ? "pdf" : "html",
+            contentBytes: 1,
+            mediaBytes: 0,
+            mediaComplete: mediaInspections.get(`${directory}/${child}`) ?? true,
+          });
+        }
+        chapters.sort((a, b) => Number(a.chapterNumber) - Number(b.chapterNumber));
+        scanned.push({
+          directory,
+          metadata,
+          coverDataUrl,
+          chapters,
+          fingerprint: `fp:${directory}`,
+        });
+      }
+      return scanned;
     }
-    if (input.operation === "read") {
-      if (input.path === storage.failPath) throw new Error("Storage unavailable");
-      return { body: storage.files.get(input.path) ?? null };
-    }
-    const directory = input.path.slice(0, -"novel.json".length);
-    if (input.operation === "cover") {
-      const cover = [...storage.files.keys()].find(path => path.startsWith(directory) && /^cover\.[a-z]+$/.test(path.slice(directory.length)));
-      return { cover: cover ? { fileName: cover.slice(directory.length), modifiedAt: 1 } : null };
-    }
-    if (input.operation === "chapters") {
-      return { paths: [...storage.files.keys()].filter(path => path.startsWith(directory) && /\/content\.(html|pdf)$/.test(path)) };
+    if (command === "work_metadata_operation") {
+      storage.workMetadataOps++;
+      const { input } = args as { input: { operation: string } };
+      if (input.operation === "write" || input.operation === "remove") {
+        storage.mutations++;
+        throw new Error("Restore attempted to change an original file");
+      }
     }
     return {};
   },
@@ -41,10 +93,6 @@ import type { BackupManifest } from "./format";
 
 const first = "contents/source/book";
 const absent = "contents/local/local";
-const mediaInspections = vi.hoisted(() => new Map<string, boolean>());
-vi.mock("../chapter-content/storage-platform", () => ({ inspectChapterContentArtifacts: async (input: { preferredChapterDir: string; preferredContentFileName: string }) => ({
-  status: "present", contentFile: `${input.preferredChapterDir}/${input.preferredContentFileName}`, contentBytes: 1, mediaBytes: 0, mediaComplete: mediaInspections.get(input.preferredChapterDir) ?? true,
-}) }));
 
 function save(path: string, value: unknown) {
   storage.files.set(path, [...new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value, null, 2))]);
@@ -63,6 +111,7 @@ function manifest(): BackupManifest {
 beforeEach(() => {
   mediaInspections.clear();
   storage.files.clear(); storage.cachedDirectories = []; storage.failPath = ""; storage.mutations = 0;
+  storage.cancelledScanIds = []; storage.scanHook = null; storage.workMetadataOps = 0;
   save(`${first}/novel.json`, { schemaVersion: 1, identity: { pluginId: "source", novelId: "book", novelPath: "/book" }, novel: {
     name: "Current title", summary: "Current summary", author: "Current author", rating: 4.5,
   }, cover: { fileName: "cover.png", contentType: "image/png" }, chapters: { "1": "Current opening", "2": "Only in the catalog", "3": "New chapter" } });
@@ -233,4 +282,20 @@ it("restores source provenance and custom order from novel.json while leaving ex
   expect(result.cache.chapters.some(chapter => chapter.directory === first + "/1")).toBe(false);
   expect(storage.files).toEqual(originals);
   expect(storage.mutations).toBe(0);
+  expect(storage.workMetadataOps).toBe(0);
+});
+
+it("cancels the batched Rust storage scan when aborted", async () => {
+  const controller = new AbortController();
+  let releaseScan!: () => void;
+  storage.scanHook = async () => {
+    await new Promise<void>(resolve => { releaseScan = resolve; });
+  };
+  const pending = prepareBackupRestore(manifest(), controller.signal);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  controller.abort();
+  releaseScan();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  expect(storage.cancelledScanIds).toHaveLength(1);
+  expect(storage.workMetadataOps).toBe(0);
 });

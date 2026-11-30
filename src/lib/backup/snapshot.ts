@@ -258,14 +258,22 @@ export async function gatherBackupSnapshot(): Promise<BackupManifest> {
  */
 export function applyBackupSnapshot(
   manifest: BackupManifest,
+  signal?: AbortSignal,
 ): Promise<void> {
-  return withUserStateRestore(() => runContentStorageOperation(() => restoreBackupSnapshot(manifest)));
+  return withUserStateRestore(() =>
+    runContentStorageOperation(() => restoreBackupSnapshot(manifest, signal)),
+  );
 }
 
-async function restoreBackupSnapshot(manifest: BackupManifest): Promise<void> {
+async function restoreBackupSnapshot(
+  manifest: BackupManifest,
+  signal?: AbortSignal,
+): Promise<void> {
   clearResolvedChapterStorageDirs();
   cancelWorkMetadataRecovery();
-  const plan = await prepareBackupRestore(manifest);
+  const plan = signal
+    ? await prepareBackupRestore(manifest, signal)
+    : await prepareBackupRestore(manifest);
   await invokeDbMutation("backup_restore_snapshot", {
     manifestJson: encodeBackupManifest(plan.manifest),
     cacheJson: JSON.stringify(plan.cache),

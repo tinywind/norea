@@ -46,6 +46,29 @@ export async function setNovelDownloadGoal(
   });
 }
 
+/**
+ * Stores or clears the download goal for multiple novels in a single transaction.
+ * Returns the number of affected goal rows.
+ */
+export async function setNovelDownloadGoals(
+  novelIds: readonly number[],
+  goal: NovelDownloadGoal | null,
+  now = Date.now(),
+): Promise<number> {
+  const unique = [...new Set(novelIds)].filter(Number.isSafeInteger);
+  if (unique.length === 0) return 0;
+  return invokeDbMutation<number>("db_novel_goal_set_many", {
+    novelIds: unique,
+    goal,
+    now,
+  });
+}
+
+export interface RememberedNovelChapter {
+  novelId: number;
+  chapterId: number;
+}
+
 export interface DownloadGoalNovel {
   id: number;
   pluginId: string;
@@ -121,11 +144,81 @@ export async function listDownloadGoalExcludedChapterIds(
   });
 }
 
+export async function listDownloadGoalExcludedChapterIdsByNovels(
+  novelIds: readonly number[],
+): Promise<number[]> {
+  const unique = [...new Set(novelIds)].filter(Number.isSafeInteger);
+  if (unique.length === 0) return [];
+  return invokeDbQuery<number[]>(
+    "db_novel_goal_list_excluded_chapter_ids_by_novels",
+    {
+      novelIds: unique,
+      mode: "queued",
+    },
+  );
+}
+
 /** Clears only an explicit per-novel pause; legacy positive goals, queues, failures and chapter exclusions stay intact. Returns the affected row count. */
 export async function resumeStoppedNovelDownloadGoal(
   novelId: number,
 ): Promise<number> {
   return invokeDbMutation<number>("db_novel_goal_resume_stopped", { novelId });
+}
+
+/** Clears explicit per-novel pauses across multiple novels in a single transaction. Returns the novel IDs that were resumed. */
+export async function resumeStoppedNovelDownloadGoals(
+  novelIds: readonly number[],
+): Promise<number[]> {
+  const unique = [...new Set(novelIds)].filter(Number.isSafeInteger);
+  if (unique.length === 0) return [];
+  return invokeDbMutation<number[]>("db_novel_goal_resume_stopped_many", {
+    novelIds: unique,
+  });
+}
+
+/** Chapter IDs across `novelIds` covered by the active global automatic download goal. */
+export async function listDownloadGoalProtectedChapterIds(
+  activeFilter: DownloadGoalActiveFilter,
+  goal: NovelDownloadGoal,
+  novelIds: readonly number[],
+  rememberedChapters: readonly RememberedNovelChapter[],
+): Promise<number[]> {
+  if (activeFilter.kind === "none" || goal.kind === "none") return [];
+  const unique = [...new Set(novelIds)].filter(Number.isSafeInteger);
+  if (unique.length === 0) return [];
+  return invokeDbQuery<number[]>("db_novel_goal_list_protected_chapter_ids", {
+    activeFilter,
+    goal,
+    novelIds: unique,
+    rememberedChapters: [...rememberedChapters],
+    mode: "queued",
+  });
+}
+
+/** Targeted single-chapter check for whether the active global automatic download goal covers `chapterId`. */
+export async function isChapterProtectedByDownloadGoal(
+  activeFilter: DownloadGoalActiveFilter,
+  goal: NovelDownloadGoal,
+  novelId: number,
+  chapterId: number,
+  rememberedChapterId?: number,
+): Promise<boolean> {
+  if (activeFilter.kind === "none" || goal.kind === "none") return false;
+  if (!Number.isSafeInteger(novelId) || !Number.isSafeInteger(chapterId)) {
+    return false;
+  }
+  return invokeDbQuery<boolean>("db_novel_goal_is_chapter_protected", {
+    activeFilter,
+    goal,
+    novelId,
+    chapterId,
+    rememberedChapterId:
+      rememberedChapterId !== undefined &&
+      Number.isSafeInteger(rememberedChapterId)
+        ? rememberedChapterId
+        : null,
+    mode: "queued",
+  });
 }
 
 /** Library source novels without their own goal, which follow the default keep-ahead. */

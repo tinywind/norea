@@ -17,6 +17,10 @@ import {
 } from "../../lib/performance-budgets";
 import type { DatabaseReadMode } from "../client";
 import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import type {
+  NovelDownloadGoal,
+  RememberedNovelChapter,
+} from "./novel-download-goal";
 
 export async function findLocalImportedChapter(
   pathKey: string,
@@ -88,6 +92,49 @@ export async function listLibraryDownloadChapters(
     "db_chapter_list_library_download",
     { novelId },
   );
+}
+
+function groupLibraryDownloadChaptersByNovel(
+  rows: readonly LibraryDownloadChapter[],
+): Map<number, LibraryDownloadChapter[]> {
+  const byNovel = new Map<number, LibraryDownloadChapter[]>();
+  for (const row of rows) {
+    const existing = byNovel.get(row.novelId);
+    if (existing) existing.push(row);
+    else byNovel.set(row.novelId, [row]);
+  }
+  return byNovel;
+}
+
+export async function listLibraryDownloadChaptersByNovels(
+  novelIds: readonly number[],
+): Promise<Map<number, LibraryDownloadChapter[]>> {
+  const unique = [...new Set(novelIds)].filter(Number.isSafeInteger);
+  if (unique.length === 0) return new Map();
+  const rows = await invokeDbQuery<LibraryDownloadChapter[]>(
+    "db_chapter_list_library_download_by_novels",
+    { novelIds: unique },
+  );
+  return groupLibraryDownloadChaptersByNovel(rows);
+}
+
+export async function listDownloadGoalWindowChapters(
+  novelIds: readonly number[],
+  goal: NovelDownloadGoal,
+  rememberedChapters: readonly RememberedNovelChapter[],
+): Promise<Map<number, LibraryDownloadChapter[]>> {
+  if (goal.kind === "none") return new Map();
+  const unique = [...new Set(novelIds)].filter(Number.isSafeInteger);
+  if (unique.length === 0) return new Map();
+  const rows = await invokeDbQuery<LibraryDownloadChapter[]>(
+    "db_chapter_list_goal_windows",
+    {
+      novelIds: unique,
+      goal,
+      rememberedChapters: [...rememberedChapters],
+    },
+  );
+  return groupLibraryDownloadChaptersByNovel(rows);
 }
 
 /** One page, in id order, of a source novel's chapters with no stored body and no persisted download. */
@@ -379,6 +426,10 @@ export async function markChapterOpened(chapterId: number): Promise<void> {
 
 export async function clearNovelHistory(novelId: number): Promise<void> {
   await invokeDbMutation<null>("db_chapter_clear_novel_history", { novelId });
+}
+
+export async function clearAllHistory(): Promise<void> {
+  await invokeDbMutation<null>("db_chapter_clear_all_history");
 }
 
 export async function setChapterBookmark(

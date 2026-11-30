@@ -24,6 +24,8 @@ import {
   listLibrarySourceFilters,
   listLibraryStatusFilters,
   listLibraryTagFilters,
+  listNovelsByIds,
+  listNovelsBySources,
   renumberLocalNovelChapters,
   reorderLocalNovelChapters,
   setNovelInLibrary,
@@ -395,6 +397,35 @@ describe("local novel mutations", () => {
       changedChapters: 1,
       novelId: 42,
       chapterCount: 1,
+    });
+  });
+
+  it("batches listNovelsByIds and listNovelsBySources with deduplication and empty short-circuiting", async () => {
+    await expect(listNovelsByIds([])).resolves.toEqual([]);
+    await expect(listNovelsBySources([])).resolves.toEqual([]);
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    invokeMock.mockResolvedValueOnce([{ id: 1 }]).mockResolvedValueOnce([{ id: 2 }]);
+
+    await expect(listNovelsByIds([1, 2, 1, Number.NaN])).resolves.toEqual([{ id: 1 }]);
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "db_novel_list_by_ids", {
+      ids: [1, 2],
+      mode: "queued",
+    });
+
+    await expect(
+      listNovelsBySources([
+        { pluginId: "src", path: "/a" },
+        { pluginId: "src", path: "/a" },
+        { pluginId: "src", path: "/b" },
+      ]),
+    ).resolves.toEqual([{ id: 2 }]);
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "db_novel_list_by_sources", {
+      sources: [
+        { pluginId: "src", path: "/a" },
+        { pluginId: "src", path: "/b" },
+      ],
+      mode: "queued",
     });
   });
 });

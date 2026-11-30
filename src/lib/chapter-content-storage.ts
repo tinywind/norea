@@ -392,32 +392,6 @@ export async function clearStoredChapterContentMirror(
   );
 }
 
-async function clearStoredChapterContentRow(
-  row: ChapterStorageRow,
-): Promise<void> {
-  await clearChapterContentFiles(row.chapterId, () => storageMetadata(row));
-}
-
-export async function clearStoredNovelChapterContentMirrors(
-  novelId: number,
-): Promise<void> {
-  if (!isTauriRuntime()) return;
-  const rows = await invokeDbQuery<ChapterStorageRow[]>(
-    "db_chapter_list_storage_rows",
-    { input: { downloadedByNovelId: novelId } },
-  );
-  await Promise.all(rows.map(clearStoredChapterContentRow));
-}
-
-export async function clearAllStoredChapterContentMirrors(): Promise<void> {
-  if (!isTauriRuntime()) return;
-  const rows = await invokeDbQuery<ChapterStorageRow[]>(
-    "db_chapter_list_storage_rows",
-    { input: { allDownloaded: true } },
-  );
-  await Promise.all(rows.map(clearStoredChapterContentRow));
-}
-
 export async function restoreChapterContentStorageMirror(
   options: ChapterStorageRestoreOptions = {},
 ): Promise<ChapterStorageRestoreResult> {

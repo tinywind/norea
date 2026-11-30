@@ -1,7 +1,14 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { hasStoredChapterContent, listLibraryDownloadChapters, listUnqueuedChapterDownloads, type ChapterListRow, type LibraryDownloadChapter } from "../../db/queries/chapter";
-import { getNovelById } from "../../db/queries/novel";
+import {
+  hasStoredChapterContent,
+  listLibraryDownloadChaptersByNovels,
+  listUnqueuedChapterDownloads,
+  type ChapterListRow,
+  type LibraryDownloadChapter,
+} from "../../db/queries/chapter";
+import { listNovelsByIds, type NovelDetailRecord } from "../../db/queries/novel";
 import type { TranslationKey } from "../../i18n";
+import { throwIfAborted } from "../../lib/abort";
 import { isChapterDownloadQueued, type ChapterDownloadJob } from "../../lib/tasks/chapter-download";
 import { submitChapterDownloadRequest } from "../../lib/tasks/chapter-download-requests";
 import { MAX_ROUTE_QUERY_ROWS } from "../../lib/performance-budgets";
@@ -10,6 +17,8 @@ import { readServerNovelSource } from "../../lib/content-sync/novel-source";
 import { useReaderStore } from "../../store/reader";
 
 type Translate = (key: TranslationKey, values?: Record<string, string | number>) => string;
+
+const DOWNLOAD_ONCE_LOOKUP_CONCURRENCY = 4;
 
 export type DownloadOnceSelection =
   | { kind: "afterLastDownloaded"; count: number }
@@ -65,6 +74,37 @@ export interface DownloadOnceOutcome {
   skippedLocal: number;
 }
 
+async function runBounded<T>(
+  items: readonly T[],
+  concurrency: number,
+  signal: AbortSignal | undefined,
+  task: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIndex = 0;
+  let firstError: unknown;
+  let hasError = false;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  const worker = async () => {
+    while (!hasError && nextIndex < items.length) {
+      if (signal?.aborted) return;
+      const item = items[nextIndex++]!;
+      try {
+        await task(item);
+      } catch (error) {
+        if (!hasError) {
+          hasError = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, worker));
+  throwIfAborted(signal, "Chapter download queueing cancelled.");
+  if (hasError) throw firstError;
+}
+
 /**
  * Queues the chosen range of each source novel once, skipping stored and queued
  * chapters, one request per novel at user priority. Missing novels and local-only
@@ -75,21 +115,69 @@ export async function queueChapterDownloadsOnce(
   t: Translate,
   queryClient: QueryClient,
   selection: DownloadOnceSelection = { kind: "all" },
+  signal?: AbortSignal,
 ): Promise<DownloadOnceOutcome> {
-  let queued = 0;
+  throwIfAborted(signal, "Chapter download queueing cancelled.");
+  const uniqueIds = [...new Set(novelIds)];
+  if (uniqueIds.length === 0) return { queued: 0, skippedLocal: 0 };
+
+  const novels = await listNovelsByIds(uniqueIds);
+  throwIfAborted(signal, "Chapter download queueing cancelled.");
+  const novelById = new Map(novels.map((novel) => [novel.id, novel]));
+  const orderedNovels: NovelDetailRecord[] = [];
+  for (const novelId of uniqueIds) {
+    const novel = novelById.get(novelId);
+    if (novel) orderedNovels.push(novel);
+  }
+  if (orderedNovels.length === 0) return { queued: 0, skippedLocal: 0 };
+
+  const localNovels = orderedNovels.filter((novel) => novel.isLocal);
+  const localHasServer = new Map<number, boolean>();
+  await runBounded(localNovels, DOWNLOAD_ONCE_LOOKUP_CONCURRENCY, signal, async (novel) => {
+    localHasServer.set(novel.id, Boolean(await readServerNovelSource(novel.id)));
+  });
+
   let skippedLocal = 0;
-  for (const novelId of new Set(novelIds)) {
-    const novel = await getNovelById(novelId);
-    if (!novel) continue;
-    if (novel.isLocal && !await readServerNovelSource(novel.id)) {
+  const eligibleNovels: NovelDetailRecord[] = [];
+  for (const novel of orderedNovels) {
+    if (novel.isLocal && !localHasServer.get(novel.id)) {
       skippedLocal += 1;
       continue;
     }
-    // The paged source query excludes local rows, including works restored from a content server.
+    eligibleNovels.push(novel);
+  }
+  if (eligibleNovels.length === 0) return { queued: 0, skippedLocal };
+
+  // The paged source query excludes local rows, including works restored from a content server.
+  const libraryChapterNovelIds = eligibleNovels
+    .filter((novel) => selection.kind !== "all" || novel.isLocal)
+    .map((novel) => novel.id);
+  const pagedSourceNovels = eligibleNovels.filter(
+    (novel) => selection.kind === "all" && !novel.isLocal,
+  );
+
+  const pagedChaptersByNovel = new Map<number, ChapterListRow[]>();
+  const [libraryChaptersByNovel] = await Promise.all([
+    libraryChapterNovelIds.length > 0
+      ? listLibraryDownloadChaptersByNovels(libraryChapterNovelIds)
+      : Promise.resolve(new Map<number, LibraryDownloadChapter[]>()),
+    runBounded(pagedSourceNovels, DOWNLOAD_ONCE_LOOKUP_CONCURRENCY, signal, async (novel) => {
+      pagedChaptersByNovel.set(novel.id, await listChaptersToDownloadOnce(novel.id, signal));
+    }),
+  ]);
+  throwIfAborted(signal, "Chapter download queueing cancelled.");
+
+  const lastReadByNovel = useReaderStore.getState().lastReadChapterByNovel;
+  let queued = 0;
+  for (const novel of eligibleNovels) {
+    throwIfAborted(signal, "Chapter download queueing cancelled.");
     const chapters = selection.kind === "all" && !novel.isLocal
-      ? (await listChaptersToDownloadOnce(novel.id)).filter(chapter => !isChapterDownloadQueued(chapter.id))
-      : selectDownloadChaptersOnce(await listLibraryDownloadChapters(novel.id), selection,
-          useReaderStore.getState().lastReadChapterByNovel[novel.id]);
+      ? (pagedChaptersByNovel.get(novel.id) ?? []).filter((chapter) => !isChapterDownloadQueued(chapter.id))
+      : selectDownloadChaptersOnce(
+          libraryChaptersByNovel.get(novel.id) ?? [],
+          selection,
+          lastReadByNovel[novel.id],
+        );
     if (chapters.length === 0) continue;
     const jobs: ChapterDownloadJob[] = chapters.map((chapter) => ({
       id: chapter.id,
@@ -140,9 +228,13 @@ export function downloadOnceNotice(t: Translate, { queued, skippedLocal }: Downl
 }
 
 /** Every chapter of a source novel with no stored body and no persisted download, in reading order. */
-async function listChaptersToDownloadOnce(novelId: number): Promise<ChapterListRow[]> {
+async function listChaptersToDownloadOnce(
+  novelId: number,
+  signal?: AbortSignal,
+): Promise<ChapterListRow[]> {
   const chapters: ChapterListRow[] = [];
   for (let afterChapterId = 0; ;) {
+    throwIfAborted(signal, "Chapter download queueing cancelled.");
     const page = await listUnqueuedChapterDownloads(novelId, afterChapterId);
     chapters.push(...page);
     if (page.length < MAX_ROUTE_QUERY_ROWS) break;

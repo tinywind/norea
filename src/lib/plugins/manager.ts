@@ -267,8 +267,13 @@ export class PluginManager {
    * Drops malformed entries silently. Throws PluginValidationError
    * if the response isn't valid JSON or isn't an array.
    */
-  async fetchRepository(repositoryUrl: string): Promise<PluginItem[]> {
-    const text = await appFetchText(repositoryUrl);
+  async fetchRepository(
+    repositoryUrl: string,
+    signal?: AbortSignal,
+  ): Promise<PluginItem[]> {
+    const text = signal
+      ? await appFetchText(repositoryUrl, { signal })
+      : await appFetchText(repositoryUrl);
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);

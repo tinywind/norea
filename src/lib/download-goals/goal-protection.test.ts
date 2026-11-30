@@ -1,21 +1,38 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import type {
+  DownloadGoalActiveFilter,
+  NovelDownloadGoal,
+  RememberedNovelChapter,
+} from "../../db/queries/novel-download-goal";
+import { goalReadingChapterId, goalTargetChapters } from "./goal-targets";
 
 const mocks = vi.hoisted(() => ({
-  novels: [{ id: 1, goal: { kind: "entire" } }],
-  chapters: [10, 11, 12, 13].map(id => ({ id, isDownloaded: true, contentBytes: 5, mediaRepairNeeded: false, readAt: null })),
-  listDownloadGoalNovels: vi.fn(),
+  chapters: [10, 11, 12, 13].map(id => ({ id, isDownloaded: true, contentBytes: 5, mediaRepairNeeded: false, readAt: null, progress: 0 })),
+  listProtected: vi.fn(),
+  isProtected: vi.fn(),
 }));
-vi.mock("../../db/queries/chapter", () => ({ listLibraryDownloadChapters: async () => mocks.chapters }));
 vi.mock("../../db/queries/novel-download-goal", () => ({
-  listDownloadGoalNovels: (...args: unknown[]) => mocks.listDownloadGoalNovels(...args),
+  listDownloadGoalProtectedChapterIds: (...args: unknown[]) => mocks.listProtected(...args),
+  isChapterProtectedByDownloadGoal: (...args: unknown[]) => mocks.isProtected(...args),
 }));
 
 import { useDownloadGoalSettingsStore } from "../../store/download-goals";
 import { useReaderStore } from "../../store/reader";
-import { listGoalProtectedChapterIds } from "./goal-protection";
+import { isChapterGoalProtected, listGoalProtectedChapterIds } from "./goal-protection";
 
 beforeEach(() => {
-  mocks.listDownloadGoalNovels.mockReset().mockImplementation(async () => mocks.novels);
+  mocks.listProtected.mockReset().mockImplementation(
+    async (
+      _filter: DownloadGoalActiveFilter,
+      goal: NovelDownloadGoal,
+      _novelIds: readonly number[],
+      remembered: readonly RememberedNovelChapter[],
+    ) => {
+      const anchor = goalReadingChapterId(mocks.chapters, remembered[0]?.chapterId);
+      return goalTargetChapters(goal, mocks.chapters, anchor).map((c) => c.id);
+    },
+  );
+  mocks.isProtected.mockReset().mockResolvedValue(true);
   useDownloadGoalSettingsStore.setState({
     automaticGoal: { kind: "keep_ahead", count: 1 },
     automaticActiveWindow: 14,
@@ -23,8 +40,9 @@ beforeEach(() => {
   useReaderStore.setState({ lastReadChapterByNovel: { 1: 11 } });
 });
 
-it("protects the global range rather than a retained positive per-work goal", async () => {
+it("protects the global range in one batched query rather than per-novel chapter loads", async () => {
   expect(await listGoalProtectedChapterIds([1])).toEqual(new Set([12]));
+  expect(mocks.listProtected).toHaveBeenCalledOnce();
 });
 
 it("protects every covered chapter from cleanup under the global entire policy", async () => {
@@ -35,17 +53,36 @@ it("protects every covered chapter from cleanup under the global entire policy",
 it("adds no global goal protection while the global policy is off", async () => {
   useDownloadGoalSettingsStore.getState().setAutomaticGoal({ kind: "none" });
   expect(await listGoalProtectedChapterIds([1])).toEqual(new Set());
+  expect(await isChapterGoalProtected(1, 12)).toBe(false);
+  expect(mocks.listProtected).not.toHaveBeenCalled();
+  expect(mocks.isProtected).not.toHaveBeenCalled();
 });
 
 it("shares the configured active window (including unlimited) with automatic download targeting", async () => {
   useDownloadGoalSettingsStore.getState().setAutomaticActiveWindow("unlimited");
   await listGoalProtectedChapterIds([1]);
-  expect(mocks.listDownloadGoalNovels).toHaveBeenCalledWith({ kind: "all" }, [1]);
+  expect(mocks.listProtected).toHaveBeenCalledWith(
+    { kind: "all" },
+    { kind: "keep_ahead", count: 1 },
+    [1],
+    [{ novelId: 1, chapterId: 11 }],
+  );
 
   useDownloadGoalSettingsStore.getState().setAutomaticActiveWindow(30);
   await listGoalProtectedChapterIds([1]);
-  expect(mocks.listDownloadGoalNovels).toHaveBeenLastCalledWith(
+  expect(mocks.listProtected).toHaveBeenLastCalledWith(
     { kind: "since", seconds: expect.any(Number) },
+    { kind: "keep_ahead", count: 1 },
     [1],
+    [{ novelId: 1, chapterId: 11 }],
+  );
+
+  await expect(isChapterGoalProtected(1, 12)).resolves.toBe(true);
+  expect(mocks.isProtected).toHaveBeenCalledWith(
+    { kind: "since", seconds: expect.any(Number) },
+    { kind: "keep_ahead", count: 1 },
+    1,
+    12,
+    11,
   );
 });

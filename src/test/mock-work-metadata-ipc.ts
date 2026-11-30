@@ -1,6 +1,7 @@
 import type { TestSqliteDatabase as Database } from "./sql/types";
-import { base64ToBytes } from "../lib/base64";
+import { base64ToBytes, bytesToBase64 } from "../lib/base64";
 import { currentChapterDownloadRevision } from "../lib/chapter-download-writes";
+import { storedNovelMetadataFingerprint } from "../db/work-metadata";
 import { reconcileImportedNovelIdentityInDb } from "./sql/novel-identity";
 import { mergeIncomingNovelMetadata } from "../lib/work-metadata/merge";
 import { createChapterIpcHandler } from "./mock-chapter-ipc";
@@ -12,6 +13,8 @@ import {
 import {
   availableNovelMetadataDirectory,
   discoverStoredNovelCover,
+  listStoredNovelChapters,
+  listStoredNovelMetadata,
   parseNovelMetadata,
   readStoredNovelCover,
   readStoredNovelMetadata,
@@ -1009,6 +1012,75 @@ export function createWorkMetadataIpcHandler(
               }
             : null,
         };
+      }
+
+      if (command === "db_novel_list_by_ids" || command === "db_novel_list_by_sources") {
+        const db = await options.getDb();
+        let rows: Array<Record<string, unknown>> = [];
+        if (command === "db_novel_list_by_ids") {
+          const ids = [...new Set((args.ids as number[] | undefined) ?? [])];
+          if (ids.length > 0) {
+            const placeholders = ids.map((_, i) => `$${i + 1}`).join(", ");
+            rows = await db.select<Array<Record<string, unknown>>>(
+              `SELECT n.id, n.source_novel_id AS sourceNovelId, n.plugin_id AS pluginId, ip.name AS pluginName,
+                      n.path, n.name, n.cover, n.summary, n.author, n.artist, n.status, n.genres, n.rating,
+                      n.in_library AS inLibrary, n.is_local AS isLocal, n.created_at AS createdAt,
+                      n.updated_at AS updatedAt, n.library_added_at AS libraryAddedAt, n.last_read_at AS lastReadAt
+               FROM novel n LEFT JOIN installed_plugin ip ON ip.id = n.plugin_id
+               WHERE n.id IN (${placeholders}) ORDER BY n.id`,
+              ids,
+            );
+          }
+        } else {
+          const sources = (args.sources as Array<{ pluginId: string; path: string }> | undefined) ?? [];
+          for (const source of sources) {
+            const matched = await db.select<Array<Record<string, unknown>>>(
+              `SELECT n.id, n.source_novel_id AS sourceNovelId, n.plugin_id AS pluginId, ip.name AS pluginName,
+                      n.path, n.name, n.cover, n.summary, n.author, n.artist, n.status, n.genres, n.rating,
+                      n.in_library AS inLibrary, n.is_local AS isLocal, n.created_at AS createdAt,
+                      n.updated_at AS updatedAt, n.library_added_at AS libraryAddedAt, n.last_read_at AS lastReadAt
+               FROM novel n LEFT JOIN installed_plugin ip ON ip.id = n.plugin_id
+               WHERE n.plugin_id = $1 AND n.path = $2`,
+              [source.pluginId, source.path],
+            );
+            rows.push(...matched);
+          }
+        }
+        const results = await Promise.all(
+          rows.map(async (row) => ({
+            ...row,
+            inLibrary: Boolean(row.inLibrary),
+            isLocal: row.pluginId === "local" && Boolean(row.isLocal),
+            statusOverride: await statusOverrideInDb(db, row.id),
+            coverOverride: await coverOverrideInDb(db, row.id),
+          })),
+        );
+        return { handled: true, result: results };
+      }
+
+      if (command === "backup_cancel_stored_works_scan") {
+        return { handled: true, result: null };
+      }
+
+      if (command === "backup_scan_stored_works") {
+        const entries = await listStoredNovelMetadata();
+        const scanned = [];
+        for (const { directory, metadata } of entries) {
+          const cover = await readStoredNovelCover(directory, metadata);
+          const chapters = await listStoredNovelChapters(directory);
+          const fingerprint = await storedNovelMetadataFingerprint(metadata);
+          scanned.push({
+            directory,
+            metadata,
+            coverDataUrl:
+              cover && metadata.cover?.contentType
+                ? `data:${metadata.cover.contentType};base64,${bytesToBase64(cover)}`
+                : null,
+            chapters,
+            fingerprint,
+          });
+        }
+        return { handled: true, result: scanned };
       }
 
       if (command === "backup_list_cached_chapter_directories") {

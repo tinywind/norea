@@ -3,15 +3,15 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { LibraryDownloadChapter } from "../../db/queries/chapter";
 
 const mocks = vi.hoisted(() => ({
-  chapters: [] as unknown[], libraryChapters: vi.fn(), unqueued: vi.fn(), getNovel: vi.fn(), queued: new Set<number>(),
+  chapters: [] as unknown[], libraryChaptersByNovels: vi.fn(), unqueued: vi.fn(), listNovels: vi.fn(), queued: new Set<number>(),
   reading: {} as Record<number, number>, serverSource: vi.fn(), available: vi.fn(), submit: vi.fn(), invalidate: vi.fn(async () => undefined),
 }));
 vi.mock("../../db/queries/chapter", async original => ({
   ...await original<typeof import("../../db/queries/chapter")>(),
-  listLibraryDownloadChapters: mocks.libraryChapters,
+  listLibraryDownloadChaptersByNovels: mocks.libraryChaptersByNovels,
   listUnqueuedChapterDownloads: mocks.unqueued,
 }));
-vi.mock("../../db/queries/novel", () => ({ getNovelById: mocks.getNovel }));
+vi.mock("../../db/queries/novel", () => ({ listNovelsByIds: mocks.listNovels }));
 vi.mock("../../lib/content-sync/novel-source", () => ({ readServerNovelSource: mocks.serverSource, listServerChapterAvailability: mocks.available }));
 vi.mock("../../lib/tasks/chapter-download", () => ({ isChapterDownloadQueued: (id: number) => mocks.queued.has(id) }));
 vi.mock("../../lib/tasks/chapter-download-requests", () => ({ submitChapterDownloadRequest: mocks.submit }));
@@ -29,8 +29,12 @@ beforeEach(() => {
   mocks.queued = new Set(); mocks.reading = { 1: 2 };
   mocks.chapters = [chapter(1), chapter(2), chapter(3, { contentBytes: 10, mediaRepairNeeded: true }),
     chapter(4, { isDownloadQueued: true }), chapter(5), chapter(6)];
-  mocks.getNovel.mockImplementation(async (id: number) => ({ id, pluginId: "source", name: "Book", path: "/book", isLocal: false }));
-  mocks.libraryChapters.mockImplementation(async () => mocks.chapters);
+  mocks.listNovels.mockImplementation(async (ids: readonly number[]) =>
+    ids.map((id) => ({ id, pluginId: "source", name: "Book", path: "/book", isLocal: false })),
+  );
+  mocks.libraryChaptersByNovels.mockImplementation(async (ids: readonly number[]) =>
+    new Map(ids.map((id) => [id, mocks.chapters])),
+  );
   mocks.unqueued.mockResolvedValue([]);
   mocks.serverSource.mockResolvedValue(null);
   mocks.available.mockReset().mockResolvedValue({ paths: new Map(), numbers: new Map() });
@@ -130,11 +134,17 @@ it("aggregates mixed multi-novel selections across gaps, already-at-end, empty, 
     [2, [chapter(21), chapter(22), chapter(23, { isDownloaded: true })]],
     [3, []],
   ]);
-  mocks.getNovel.mockImplementation(async (id: number) => ({ id, pluginId: "source", name: `Book ${id}`, path: `/book/${id}`, isLocal: id === 4 }));
-  mocks.libraryChapters.mockImplementation(async (id: number) => chaptersByNovel.get(id) ?? []);
+  mocks.listNovels.mockImplementation(async (ids: readonly number[]) =>
+    ids.map((id) => ({ id, pluginId: "source", name: `Book ${id}`, path: `/book/${id}`, isLocal: id === 4 })),
+  );
+  mocks.libraryChaptersByNovels.mockImplementation(async (ids: readonly number[]) =>
+    new Map(ids.map((id) => [id, chaptersByNovel.get(id) ?? []])),
+  );
 
   await expect(queueChapterDownloadsOnce([1, 2, 3, 4], t, client, { kind: "afterLastDownloaded", count: 2 }))
     .resolves.toEqual({ queued: 2, skippedLocal: 1 });
+  expect(mocks.listNovels).toHaveBeenCalledTimes(1);
+  expect(mocks.libraryChaptersByNovels).toHaveBeenCalledTimes(1);
   expect(mocks.submit).toHaveBeenCalledOnce();
   expect((await mocks.submit.mock.calls[0]![0].prepare()).jobs.map((job: { id: number }) => job.id)).toEqual([4, 5]);
 
@@ -148,7 +158,9 @@ it("aggregates mixed multi-novel selections across gaps, already-at-end, empty, 
 
 it("keeps the all-missing path paged and skips only local works without a remembered server", async () => {
   mocks.unqueued.mockResolvedValue([chapter(1), chapter(5)]);
-  mocks.getNovel.mockImplementation(async (id: number) => ({ id, pluginId: "source", name: "Book", path: "/book", isLocal: id === 2 }));
+  mocks.listNovels.mockImplementation(async (ids: readonly number[]) =>
+    ids.map((id) => ({ id, pluginId: "source", name: "Book", path: "/book", isLocal: id === 2 })),
+  );
   mocks.queued.add(5);
   await expect(queueChapterDownloadsOnce([1, 2], t, client, { kind: "all" })).resolves.toEqual({ queued: 1, skippedLocal: 1 });
   expect(mocks.serverSource).toHaveBeenCalledExactlyOnceWith(2);
@@ -161,14 +173,14 @@ it.each([
   { kind: "afterLastDownloaded", count: 4 } as const,
   { kind: "fromStartMissing", count: 4 } as const,
 ])("queues a local server-backed work through the existing user-request path for $kind", async selection => {
-  mocks.getNovel.mockResolvedValue({ id: 1, pluginId: "source", name: "Book", path: "/book", isLocal: true });
+  mocks.listNovels.mockResolvedValue([{ id: 1, pluginId: "source", name: "Book", path: "/book", isLocal: true }]);
   mocks.serverSource.mockResolvedValue({ serverUrl: "https://content.example", workId: "server-work" });
   mocks.chapters = [chapter(3, { contentBytes: 10 }), chapter(4, { isDownloadQueued: true }), chapter(5), chapter(6)];
 
   await expect(queueChapterDownloadsOnce([1], t, client, selection)).resolves.toEqual({ queued: 2, skippedLocal: 0 });
   expect(mocks.serverSource).toHaveBeenCalledExactlyOnceWith(1);
   expect(mocks.unqueued).not.toHaveBeenCalled();
-  expect(mocks.libraryChapters).toHaveBeenCalledExactlyOnceWith(1);
+  expect(mocks.libraryChaptersByNovels).toHaveBeenCalledExactlyOnceWith([1]);
   expect(mocks.submit).toHaveBeenCalledOnce();
   const batch = await mocks.submit.mock.calls[0]![0].prepare();
   expect(batch.jobs.map((job: { id: number }) => job.id)).toEqual([5, 6]);
@@ -187,4 +199,14 @@ it("queues server-bound works without filtering missing or partial server bodies
   expect(batch.jobs.map((job: { id: number }) => job.id)).toEqual([5, 6, 7]);
   expect(batch.jobs.every((job: { serverOnly?: boolean }) => job.serverOnly === undefined)).toBe(true);
   expect(mocks.available).not.toHaveBeenCalled();
+});
+
+it("stops before DB queries when aborted via AbortSignal", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await expect(
+    queueChapterDownloadsOnce([1, 2], t, client, { kind: "all" }, controller.signal),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(mocks.listNovels).not.toHaveBeenCalled();
+  expect(mocks.submit).not.toHaveBeenCalled();
 });

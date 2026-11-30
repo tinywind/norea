@@ -1,11 +1,11 @@
-import { listLibraryDownloadChapters, type LibraryDownloadChapter } from "../../db/queries/chapter";
+import { listDownloadGoalWindowChapters, type LibraryDownloadChapter } from "../../db/queries/chapter";
 import {
   excludeChaptersFromDownloadGoals,
-  listDownloadGoalExcludedChapterIds,
+  listDownloadGoalExcludedChapterIdsByNovels,
   listDownloadGoalNovels,
   listGoalNovelIdsForDownloadScope,
-  setNovelDownloadGoal,
-  resumeStoppedNovelDownloadGoal,
+  resumeStoppedNovelDownloadGoals,
+  setNovelDownloadGoals,
   type DownloadGoalNovel,
 } from "../../db/queries/novel-download-goal";
 import { translate } from "../../i18n";
@@ -39,7 +39,11 @@ import {
   readDownloadBudgetStatus,
   type DownloadGoalPause,
 } from "./budget";
-import { automaticDownloadActiveFilter, goalReadingChapterId, resolveGoalTargets } from "./goal-targets";
+import {
+  automaticDownloadActiveFilter,
+  partitionGoalTargets,
+  rememberedChaptersForNovels,
+} from "./goal-targets";
 import { recordChapterDownloadDuration } from "./download-eta";
 import { migrateLegacyReadAhead } from "./legacy-read-ahead";
 
@@ -169,19 +173,33 @@ async function runReconcile(novelIds: number[] | undefined): Promise<void> {
   // Candidates come most recently read first, so the first read one is the novel to keep ready first.
   const [latest] = novelIds ? await listDownloadGoalNovels(activeFilter) : novels;
   const focusNovelId = latest?.lastReadAt != null ? latest.id : undefined;
-  for (const novel of novels) {
-    const currentSettings = useDownloadGoalSettingsStore.getState();
-    if (currentSettings.automaticGoal !== goal || currentSettings.automaticActiveWindow !== activeWindow) return;
+  const currentSettings = useDownloadGoalSettingsStore.getState();
+  if (currentSettings.automaticGoal !== goal || currentSettings.automaticActiveWindow !== activeWindow) return;
+  const installedNovels = novels.flatMap((novel) => {
     const plugin = pluginManager.getPlugin(novel.pluginId);
-    if (!plugin) continue;
-    const chapters = await listLibraryDownloadChapters(novel.id);
-    const excluded = new Set(await listDownloadGoalExcludedChapterIds(novel.id));
-    const readingChapterId = goalReadingChapterId(chapters, useReaderStore.getState().lastReadChapterByNovel[novel.id]);
-    const targets = resolveGoalTargets(goal, chapters, readingChapterId, isOwned,
-      (chapter) => excluded.has(chapter.id) || failed.has(chapter.id));
-    const afterSettings = useDownloadGoalSettingsStore.getState();
-    if (afterSettings.automaticGoal !== goal || afterSettings.automaticActiveWindow !== activeWindow) return;
-    if (targets.pending.length > 0) submitGoalWork(novel, plugin.name, targets.pending, novel.id === focusNovelId);
+    return plugin ? [{ novel, pluginName: plugin.name }] : [];
+  });
+  if (installedNovels.length === 0) return;
+  const targetNovelIds = installedNovels.map(({ novel }) => novel.id);
+  const remembered = rememberedChaptersForNovels(
+    targetNovelIds,
+    useReaderStore.getState().lastReadChapterByNovel,
+  );
+  const [windowsByNovel, excludedIds] = await Promise.all([
+    listDownloadGoalWindowChapters(targetNovelIds, goal, remembered),
+    listDownloadGoalExcludedChapterIdsByNovels(targetNovelIds),
+  ]);
+  const afterSettings = useDownloadGoalSettingsStore.getState();
+  if (afterSettings.automaticGoal !== goal || afterSettings.automaticActiveWindow !== activeWindow) return;
+  const excluded = new Set(excludedIds);
+  for (const { novel, pluginName } of installedNovels) {
+    const windowChapters = windowsByNovel.get(novel.id) ?? [];
+    const targets = partitionGoalTargets(
+      windowChapters,
+      isOwned,
+      (chapter) => excluded.has(chapter.id) || failed.has(chapter.id),
+    );
+    if (targets.pending.length > 0) submitGoalWork(novel, pluginName, targets.pending, novel.id === focusNovelId);
   }
 }
 
@@ -236,23 +254,20 @@ function submitGoalWork(
 
 /** Explicitly resumes stopped novels under the current global policy without clearing their chapter exclusions or queued work. */
 export async function resumeStoppedDownloadGoals(novelIds: readonly number[]): Promise<number> {
-  const resumed: number[] = [];
-  for (const novelId of new Set(novelIds.filter(Number.isSafeInteger))) {
-    if ((await resumeStoppedNovelDownloadGoal(novelId)) > 0) resumed.push(novelId);
-  }
+  const resumed = await resumeStoppedNovelDownloadGoals(novelIds);
   if (resumed.length > 0) reconcileDownloadGoals(resumed);
   return resumed.length;
 }
 
 /** The user paused automatic downloads for these novels; downloaded content is kept. */
 export async function stopDownloadGoals(novelIds: readonly number[]): Promise<void> {
-  for (const novelId of novelIds) await setNovelDownloadGoal(novelId, { kind: "none" });
+  await setNovelDownloadGoals(novelIds, { kind: "none" });
   await withdrawGoalWork(novelIds);
 }
 
 /** Removing a novel from the library ends its goal; queued goal work is withdrawn, downloads are kept. */
 export async function removeDownloadGoals(novelIds: readonly number[]): Promise<void> {
-  for (const novelId of novelIds) await setNovelDownloadGoal(novelId, null);
+  await setNovelDownloadGoals(novelIds, null);
   await withdrawGoalWork(novelIds);
 }
 

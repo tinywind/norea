@@ -17,10 +17,9 @@ vi.mock("../../db/queries/repository", () => ({
   listRepositories: vi.fn(async () => db.repos),
 }));
 vi.mock("../../db/queries/repo-index-cache", () => ({
-  getCachedRepoIndex: vi.fn(async (url: string) => {
-    const row = db.cache.get(url);
-    return row ? { repoUrl: url, ...row } : null;
-  }),
+  listAllCachedRepoIndexes: vi.fn(async () =>
+    [...db.cache.entries()].map(([repoUrl, row]) => ({ repoUrl, ...row })),
+  ),
   setCachedRepoIndex: vi.fn(async (url: string, items: unknown[]) => {
     db.cache.set(url, { fetchedAt: NOW, items });
   }),
@@ -50,10 +49,14 @@ vi.mock("../tasks/main-tasks", () => ({
   })),
 }));
 
+import { listAllCachedRepoIndexes } from "../../db/queries/repo-index-cache";
 import { enqueueMainTask } from "../tasks/main-tasks";
 import {
   applyAutomaticExtensionUpdates,
+  fetchAllAvailable,
+  listCachedAvailableEntries,
   refreshStaleRepositoryIndexesAtLaunch,
+  REPOSITORY_FETCH_CONCURRENCY,
   resetLaunchRepositoryIndexRefreshForTests,
   sortPluginsByName,
 } from "./catalog";
@@ -242,5 +245,83 @@ describe("sortPluginsByName", () => {
       "source-a",
       "source-z",
     ]);
+  });
+});
+
+describe("fetchAllAvailable and listCachedAvailableEntries batching, concurrency, and cancellation", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    db.cache.clear();
+  });
+
+  it("loads all cached repo indexes in a single bulk query and preserves priority order", async () => {
+    const repos = [1, 2, 3].map((id) => ({
+      id,
+      url: `https://repo-${id}.example/plugins.json`,
+      name: null,
+      addedAt: 0,
+      priority: id,
+      enabled: true,
+    }));
+    db.repos = repos;
+    for (const repo of repos) {
+      db.cache.set(repo.url, {
+        fetchedAt: NOW,
+        items: [{ ...ITEM, id: `plugin-${repo.id}` }],
+      });
+    }
+
+    const cached = await listCachedAvailableEntries();
+    expect(cached.map((entry) => entry.item.id)).toEqual([
+      "plugin-1",
+      "plugin-2",
+      "plugin-3",
+    ]);
+    expect(listAllCachedRepoIndexes).toHaveBeenCalledTimes(1);
+
+    vi.mocked(listAllCachedRepoIndexes).mockClear();
+    const available = await fetchAllAvailable(repos, false);
+    expect(available.entries.map((entry) => entry.item.id)).toEqual([
+      "plugin-1",
+      "plugin-2",
+      "plugin-3",
+    ]);
+    expect(listAllCachedRepoIndexes).toHaveBeenCalledTimes(1);
+    expect(pluginManager.fetchRepository).not.toHaveBeenCalled();
+  });
+
+  it("bounds multi-repo network fetches while preserving repository priority order and supporting cancellation", async () => {
+    const count = REPOSITORY_FETCH_CONCURRENCY + 3;
+    const repos = Array.from({ length: count }, (_, idx) => ({
+      id: idx + 1,
+      url: `https://repo-${idx + 1}.example/plugins.json`,
+      name: null,
+      addedAt: 0,
+      priority: idx + 1,
+      enabled: true,
+    }));
+    let inFlight = 0;
+    let peak = 0;
+    vi.mocked(pluginManager.fetchRepository).mockImplementation(async (url) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      const id = Number(url.match(/repo-(\d+)/)?.[1] ?? 0);
+      await new Promise((resolve) => setTimeout(resolve, (count - id) * 3));
+      inFlight -= 1;
+      return [{ ...ITEM, id: `plugin-${id}` }];
+    });
+
+    const result = await fetchAllAvailable(repos, true);
+    expect(peak).toBe(REPOSITORY_FETCH_CONCURRENCY);
+    expect(result.entries.map((entry) => entry.item.id)).toEqual(
+      repos.map((repo) => `plugin-${repo.id}`),
+    );
+    expect(result.failures).toEqual([]);
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(fetchAllAvailable(repos, true, controller.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    });
   });
 });

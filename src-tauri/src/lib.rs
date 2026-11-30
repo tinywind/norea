@@ -147,6 +147,7 @@ pub fn run() {
         .manage(native_stream::NativeStreamState::default())
         .manage(db::chapter_digest::ChapterDigestScanState::default())
         .manage(db::work_metadata::WorkMetadataRecoveryState::default())
+        .manage(backup::BackupRestoreScanState::default())
         .manage(task_notifications::TaskNotificationState::default())
         .manage(plugin_vpn)
         .manage(download_vpn_workers)
@@ -252,7 +253,9 @@ pub fn run() {
             db::novel::db_novel_list_library_refresh_targets,
             db::novel::db_novel_list_for_update_check,
             db::novel::db_novel_get_by_id,
+            db::novel::db_novel_list_by_ids,
             db::novel::db_novel_find_by_source,
+            db::novel::db_novel_list_by_sources,
             db::novel::db_novel_count,
             db::novel::db_novel_set_in_library,
             db::novel::db_novel_insert_if_absent,
@@ -270,11 +273,16 @@ pub fn run() {
             db::novel::db_novel_goal_get,
             db::novel::db_novel_goal_list,
             db::novel::db_novel_goal_set,
+            db::novel::db_novel_goal_set_many,
             db::novel::db_novel_goal_list_novels,
             db::novel::db_novel_goal_list_ids_for_scope,
             db::novel::db_novel_goal_exclude_chapters,
             db::novel::db_novel_goal_list_excluded_chapter_ids,
+            db::novel::db_novel_goal_list_excluded_chapter_ids_by_novels,
             db::novel::db_novel_goal_resume_stopped,
+            db::novel::db_novel_goal_resume_stopped_many,
+            db::novel::db_novel_goal_list_protected_chapter_ids,
+            db::novel::db_novel_goal_is_chapter_protected,
             db::novel::db_novel_goal_list_library_without_goal,
             db::novel_override::db_novel_override_get,
             db::novel_override::db_novel_override_list,
@@ -284,6 +292,8 @@ pub fn run() {
             db::chapter::db_chapter_find_local_imported,
             db::chapter::db_chapter_list_by_novel,
             db::chapter::db_chapter_list_library_download,
+            db::chapter::db_chapter_list_library_download_by_novels,
+            db::chapter::db_chapter_list_goal_windows,
             db::chapter::db_chapter_list_unqueued_downloads,
             db::chapter::db_chapter_get_by_id,
             db::chapter::db_chapter_list_existing_ids,
@@ -301,6 +311,7 @@ pub fn run() {
             db::chapter::db_chapter_set_relative_read_state,
             db::chapter::db_chapter_mark_opened,
             db::chapter::db_chapter_clear_novel_history,
+            db::chapter::db_chapter_clear_all_history,
             db::chapter::db_chapter_set_bookmark,
             db::chapter::db_chapter_save_content_metadata,
             db::chapter::db_chapter_save_partial_content_metadata,
@@ -403,6 +414,8 @@ pub fn run() {
             android_content_io::local_file_read,
             android_file_open::android_open_file_url_take,
             backup::backup_gather_snapshot,
+            backup::backup_scan_stored_works,
+            backup::backup_cancel_stored_works_scan,
             backup::backup_list_cached_chapter_directories,
             backup::backup_pack,
             backup::backup_pack_bytes,

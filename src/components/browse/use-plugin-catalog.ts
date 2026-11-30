@@ -62,15 +62,15 @@ export function useAvailablePlugins(
   return useQuery({
     meta: { errorPresentation: "inline" },
     queryKey: AVAILABLE_QUERY_KEY,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const force = forceRefreshNext;
       forceRefreshNext = false;
       const current = await listRepositories();
-      if (force === false) return fetchAllAvailable(current, false);
+      if (force === false) return fetchAllAvailable(current, false, signal);
       return enqueueMainTask({
         kind: "repository.refreshIndex",
         title: t("browse.repositoryIndex"),
-        run: () => fetchAllAvailable(current, force),
+        run: (context) => fetchAllAvailable(current, force, context.signal),
       }).promise;
     },
     enabled: enabled && !!repos && repos.length > 0,

@@ -1,12 +1,14 @@
 import {
-  getCachedRepoIndex,
+  listAllCachedRepoIndexes,
   setCachedRepoIndex,
+  type RepositoryIndexCacheRow,
 } from "../../db/queries/repo-index-cache";
 import {
   addRepository,
   listRepositories,
   type PluginRepository,
 } from "../../db/queries/repository";
+import { isAbortError, throwIfAborted } from "../abort";
 import { enqueueMainTask } from "../tasks/main-tasks";
 import {
   isPluginSourceInstanceOf,
@@ -69,10 +71,19 @@ export interface RefreshStaleRepositoryIndexesOptions {
 
 const REPOSITORY_INDEX_MAX_AGE_SECONDS = 24 * 60 * 60;
 const DEFAULT_REPOSITORY_INDEX_TASK_TITLE = "Repository index";
+/** Maximum concurrent app-side repository JSON index fetches. */
+export const REPOSITORY_FETCH_CONCURRENCY = 4;
 let launchIndexRefresh: Promise<boolean> | null = null;
 
 function debugRepositoryFlow(message: string, data?: unknown): void {
   console.debug("[browse:repository]", message, data);
+}
+
+async function listCachedRepoIndexMap(): Promise<
+  Map<string, RepositoryIndexCacheRow>
+> {
+  const rows = await listAllCachedRepoIndexes();
+  return new Map(rows.map((row) => [row.repoUrl, row]));
 }
 
 /**
@@ -84,49 +95,113 @@ function debugRepositoryFlow(message: string, data?: unknown): void {
 export async function fetchAllAvailable(
   allRepos: readonly PluginRepository[],
   forceRefresh: boolean | string,
+  signal?: AbortSignal,
 ): Promise<AvailableResult> {
+  throwIfAborted(signal, "Repository index refresh cancelled.");
   const repos = allRepos.filter((repo) => repo.enabled);
   debugRepositoryFlow("available fetch start", {
     forceRefresh,
     repositoryCount: repos.length,
   });
-  const entries: AvailableEntry[] = [];
-  const failures: RepoFetchFailure[] = [];
-  for (const repo of repos) {
-    try {
-      let items: PluginItem[] | null = null;
-      if (forceRefresh !== true && forceRefresh !== repo.url) {
-        const cached = await getCachedRepoIndex(repo.url);
-        if (cached) items = cached.items.filter(isValidPluginItem);
-        debugRepositoryFlow(
-          cached ? "available repo cache hit" : "available repo cache miss",
-          {
-            repoId: repo.id,
-            repoUrl: repo.url,
-          },
-        );
+  if (repos.length === 0) {
+    debugRepositoryFlow("available fetch complete", {
+      entryCount: 0,
+      failureCount: 0,
+    });
+    return { entries: [], failures: [] };
+  }
+
+  const cachedByUrl =
+    forceRefresh === true ? new Map<string, RepositoryIndexCacheRow>() : await listCachedRepoIndexMap();
+  throwIfAborted(signal, "Repository index refresh cancelled.");
+
+  const perRepoResults = new Array<{
+    entries: AvailableEntry[];
+    failure?: RepoFetchFailure;
+  }>(repos.length);
+  const pendingNetworkIndices: number[] = [];
+
+  for (let index = 0; index < repos.length; index += 1) {
+    const repo = repos[index]!;
+    if (forceRefresh !== true && forceRefresh !== repo.url) {
+      const cached = cachedByUrl.get(repo.url);
+      debugRepositoryFlow(
+        cached ? "available repo cache hit" : "available repo cache miss",
+        {
+          repoId: repo.id,
+          repoUrl: repo.url,
+        },
+      );
+      if (cached) {
+        const items = cached.items.filter(isValidPluginItem);
+        perRepoResults[index] = {
+          entries: items.map((item) => ({ item, repoUrl: repo.url })),
+        };
+        continue;
       }
-      if (items === null) {
-        items = await pluginManager.fetchRepository(repo.url);
+    }
+    pendingNetworkIndices.push(index);
+  }
+
+  let nextPending = 0;
+  let abortedError: unknown = null;
+  const workerCount = Math.min(
+    REPOSITORY_FETCH_CONCURRENCY,
+    pendingNetworkIndices.length,
+  );
+  const worker = async () => {
+    while (abortedError === null && nextPending < pendingNetworkIndices.length) {
+      if (signal?.aborted) {
+        abortedError =
+          signal.reason ?? new DOMException("Task was cancelled.", "AbortError");
+        return;
+      }
+      const repoIndex = pendingNetworkIndices[nextPending++]!;
+      const repo = repos[repoIndex]!;
+      try {
+        const items = signal
+          ? await pluginManager.fetchRepository(repo.url, signal)
+          : await pluginManager.fetchRepository(repo.url);
+        throwIfAborted(signal, "Repository index refresh cancelled.");
         await setCachedRepoIndex(repo.url, items);
         debugRepositoryFlow("available repo network fetch complete", {
           repoId: repo.id,
           repoUrl: repo.url,
           itemCount: items.length,
         });
+        perRepoResults[repoIndex] = {
+          entries: items.map((item) => ({ item, repoUrl: repo.url })),
+        };
+      } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+          abortedError ??= error;
+          return;
+        }
+        console.warn("[browse:repository] available repo failed", {
+          repoId: repo.id,
+          repoUrl: repo.url,
+          error,
+        });
+        perRepoResults[repoIndex] = {
+          entries: [],
+          failure: {
+            repoUrl: repo.url,
+            message: error instanceof Error ? error.message : String(error),
+          },
+        };
       }
-      for (const item of items) entries.push({ item, repoUrl: repo.url });
-    } catch (error) {
-      console.warn("[browse:repository] available repo failed", {
-        repoId: repo.id,
-        repoUrl: repo.url,
-        error,
-      });
-      failures.push({
-        repoUrl: repo.url,
-        message: error instanceof Error ? error.message : String(error),
-      });
     }
+  };
+  await Promise.all(Array.from({ length: workerCount }, worker));
+  if (abortedError !== null) throw abortedError;
+  throwIfAborted(signal, "Repository index refresh cancelled.");
+
+  const entries: AvailableEntry[] = [];
+  const failures: RepoFetchFailure[] = [];
+  for (const result of perRepoResults) {
+    if (!result) continue;
+    entries.push(...result.entries);
+    if (result.failure) failures.push(result.failure);
   }
   debugRepositoryFlow("available fetch complete", {
     entryCount: entries.length,
@@ -136,10 +211,14 @@ export async function fetchAllAvailable(
 }
 
 export async function listCachedAvailableEntries(): Promise<AvailableEntry[]> {
+  const [repos, cachedByUrl] = await Promise.all([
+    listRepositories(),
+    listCachedRepoIndexMap(),
+  ]);
   const entries: AvailableEntry[] = [];
-  for (const repo of await listRepositories()) {
+  for (const repo of repos) {
     if (!repo.enabled) continue;
-    const cached = await getCachedRepoIndex(repo.url);
+    const cached = cachedByUrl.get(repo.url);
     for (const item of cached?.items.filter(isValidPluginItem) ?? []) {
       entries.push({ item, repoUrl: repo.url });
     }
@@ -344,13 +423,12 @@ async function hasStaleRepositoryIndex(
   repos: readonly PluginRepository[],
   nowSeconds: number,
 ): Promise<boolean> {
-  for (const repo of repos) {
-    const cached = await getCachedRepoIndex(repo.url);
-    if (!cached || nowSeconds - cached.fetchedAt >= REPOSITORY_INDEX_MAX_AGE_SECONDS) {
-      return true;
-    }
-  }
-  return false;
+  if (repos.length === 0) return false;
+  const cachedByUrl = await listCachedRepoIndexMap();
+  return repos.some((repo) => {
+    const cached = cachedByUrl.get(repo.url);
+    return !cached || nowSeconds - cached.fetchedAt >= REPOSITORY_INDEX_MAX_AGE_SECONDS;
+  });
 }
 
 /**
@@ -371,7 +449,7 @@ export function refreshStaleRepositoryIndexesAtLaunch(
     const result = await enqueueMainTask({
       kind: "repository.refreshIndex",
       title: taskTitle,
-      run: () => fetchAllAvailable(repos, true),
+      run: (context) => fetchAllAvailable(repos, true, context?.signal),
     }).promise;
     options.onRefreshed?.(result);
     return true;

@@ -10,10 +10,12 @@
 //! and chapter download metadata. Chapter bodies and media stay in chapter
 //! storage. Only the current manifest-only archive format is supported.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Cursor, Read, Seek, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use sqlx::{AssertSqlSafe, Row, Sqlite, SqlitePool};
@@ -1462,6 +1464,183 @@ pub async fn backup_gather_snapshot(
     }
 }
 
+const MAX_PRE_CANCELLED_SCAN_IDS: usize = 256;
+
+#[derive(Default)]
+pub struct BackupRestoreScanState {
+    active: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pre_cancelled: Mutex<HashSet<String>>,
+}
+
+struct BackupScanRegistrationGuard<'a> {
+    state: &'a BackupRestoreScanState,
+    scan_id: String,
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for BackupScanRegistrationGuard<'_> {
+    fn drop(&mut self) {
+        self.state.unregister(&self.scan_id, &self.flag);
+    }
+}
+
+impl BackupRestoreScanState {
+    fn register(&self, scan_id: &str) -> Arc<AtomicBool> {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pre = self.pre_cancelled.lock().unwrap_or_else(|e| e.into_inner());
+        let already_cancelled = pre.remove(scan_id);
+        let flag = Arc::new(AtomicBool::new(already_cancelled));
+        active.insert(scan_id.to_string(), Arc::clone(&flag));
+        flag
+    }
+
+    fn unregister(&self, scan_id: &str, flag: &Arc<AtomicBool>) {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        if active
+            .get(scan_id)
+            .is_some_and(|existing| Arc::ptr_eq(existing, flag))
+        {
+            active.remove(scan_id);
+        }
+    }
+
+    pub fn cancel(&self, scan_id: &str) {
+        let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(flag) = active.get(scan_id) {
+            flag.store(true, Ordering::Release);
+            return;
+        }
+        drop(active);
+        let mut pre = self.pre_cancelled.lock().unwrap_or_else(|e| e.into_inner());
+        if pre.len() >= MAX_PRE_CANCELLED_SCAN_IDS {
+            pre.clear();
+        }
+        pre.insert(scan_id.to_string());
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupScannedStoredWorkDto {
+    pub directory: String,
+    pub metadata: crate::db::work_metadata::NovelMetadataV1Dto,
+    pub cover_data_url: Option<String>,
+    pub chapters: Vec<crate::db::work_metadata::StoredNovelChapterDto>,
+    pub fingerprint: String,
+}
+
+pub(crate) fn scan_stored_works_at(
+    root: &Path,
+    cancelled: &AtomicBool,
+) -> Result<Vec<BackupScannedStoredWorkDto>, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Storage recovery cancelled.".to_string());
+    }
+    let paths = crate::chapter_media::list_work_metadata_files_at(root)?;
+    let mut identities = HashSet::<(String, String)>::new();
+    let mut scanned = Vec::new();
+    for path in paths {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("Storage recovery cancelled.".to_string());
+        }
+        let Some(bytes) = crate::chapter_media::read_work_metadata_bytes_at(root, &path)? else {
+            continue;
+        };
+        let Ok((mut metadata, _)) = crate::db::work_metadata::parse_novel_metadata_bytes(&bytes)
+        else {
+            log::warn!("[work-metadata] skipped invalid metadata {path}");
+            continue;
+        };
+        let directory = path
+            .strip_suffix("/novel.json")
+            .unwrap_or(&path)
+            .to_string();
+        let expected_directory = format!(
+            "contents/{}/{}",
+            metadata.identity.plugin_id, metadata.identity.novel_id
+        );
+        if directory != expected_directory {
+            continue;
+        }
+        let identity = (
+            metadata.identity.plugin_id.clone(),
+            metadata.identity.novel_path.clone(),
+        );
+        if !identities.insert(identity) {
+            return Err(format!("work metadata: duplicate work {path}"));
+        }
+        metadata.cover = crate::db::work_metadata::discover_stored_novel_cover_at(
+            root,
+            &directory,
+            metadata.cover.as_ref(),
+        )?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err("Storage recovery cancelled.".to_string());
+        }
+        let cover_bytes =
+            crate::db::work_metadata::read_stored_novel_cover_at(root, &directory, &metadata)?;
+        let cover_data_url = match (
+            cover_bytes,
+            metadata
+                .cover
+                .as_ref()
+                .and_then(|cover| cover.content_type.as_deref()),
+        ) {
+            (Some(data), Some(content_type)) => Some(format!(
+                "data:{content_type};base64,{}",
+                crate::db::work_metadata::encode_base64(&data)
+            )),
+            _ => None,
+        };
+        let chapters = crate::db::work_metadata::list_stored_novel_chapters_cancellable_at(
+            root,
+            &directory,
+            Some(cancelled),
+        )?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err("Storage recovery cancelled.".to_string());
+        }
+        let fingerprint = crate::db::work_metadata::stored_novel_metadata_fingerprint(&metadata)?;
+        scanned.push(BackupScannedStoredWorkDto {
+            directory,
+            metadata,
+            cover_data_url,
+            chapters,
+            fingerprint,
+        });
+    }
+    Ok(scanned)
+}
+
+#[tauri::command]
+pub async fn backup_scan_stored_works(
+    app: AppHandle,
+    scan_state: State<'_, BackupRestoreScanState>,
+    scan_id: String,
+) -> Result<Vec<BackupScannedStoredWorkDto>, String> {
+    let flag = scan_state.register(&scan_id);
+    let _guard = BackupScanRegistrationGuard {
+        state: &scan_state,
+        scan_id,
+        flag: Arc::clone(&flag),
+    };
+    let Some(root) = crate::chapter_media::optional_media_root(&app)? else {
+        return Ok(Vec::new());
+    };
+    async_runtime::spawn_blocking(move || scan_stored_works_at(&root, &flag))
+        .await
+        .map_err(|err| format!("backup_scan_stored_works: scan task failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn backup_cancel_stored_works_scan(
+    scan_state: State<'_, BackupRestoreScanState>,
+    scan_id: String,
+) -> Result<(), String> {
+    scan_state.cancel(&scan_id);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn backup_list_cached_chapter_directories(
     db: State<'_, AppDatabase>,
@@ -2711,6 +2890,46 @@ mod tests {
         tx.commit().await.expect("commit gather");
         assert_eq!(gathered.novels.len(), 1);
         assert_eq!(gathered.novels[0].rating, Some(4.25));
+    }
+
+    #[test]
+    fn backup_scan_stored_works_batches_metadata_covers_chapters_and_honors_cancellation() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let work_dir = root.path().join("contents/source/book");
+        fs::create_dir_all(work_dir.join("1")).expect("create chapter dir");
+        fs::write(
+            work_dir.join("novel.json"),
+            br#"{"schemaVersion":1,"identity":{"pluginId":"source","novelId":"book","novelPath":"/book"},"novel":{"name":"Book","isLocal":false},"cover":{"fileName":"cover.png","contentType":"image/png"},"chapters":{"1":"Opening"}}"#,
+        )
+        .expect("write novel.json");
+        fs::write(work_dir.join("cover.png"), [1u8, 4, 8, 0]).expect("write cover");
+        fs::write(work_dir.join("1/content.html"), b"<p>Hello</p>").expect("write chapter");
+
+        // Invalid metadata in another folder is skipped without failing the scan.
+        let invalid_dir = root.path().join("contents/source/broken");
+        fs::create_dir_all(&invalid_dir).expect("create invalid dir");
+        fs::write(invalid_dir.join("novel.json"), b"not-json").expect("write broken");
+
+        let flag = AtomicBool::new(false);
+        let works = scan_stored_works_at(root.path(), &flag).expect("scan works");
+        assert_eq!(works.len(), 1);
+        let work = &works[0];
+        assert_eq!(work.directory, "contents/source/book");
+        assert_eq!(work.metadata.novel.name, "Book");
+        assert_eq!(
+            work.cover_data_url.as_deref(),
+            Some("data:image/png;base64,AQQIAA==")
+        );
+        assert_eq!(work.chapters.len(), 1);
+        assert_eq!(work.chapters[0].chapter_number, "1");
+        assert_eq!(work.chapters[0].content_type, "html");
+        assert!(work.chapters[0].media_complete);
+        assert!(!work.fingerprint.is_empty());
+
+        // Pre-cancelled flag stops immediately.
+        let cancelled = AtomicBool::new(true);
+        let err = scan_stored_works_at(root.path(), &cancelled).unwrap_err();
+        assert!(err.contains("cancelled"), "unexpected error: {err}");
     }
 
 }

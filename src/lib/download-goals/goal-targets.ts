@@ -1,5 +1,9 @@
 import { hasStoredChapterContent, type ChapterListRow } from "../../db/queries/chapter";
-import type { DownloadGoalActiveFilter, NovelDownloadGoal } from "../../db/queries/novel-download-goal";
+import type {
+  DownloadGoalActiveFilter,
+  NovelDownloadGoal,
+  RememberedNovelChapter,
+} from "../../db/queries/novel-download-goal";
 import { DEFAULT_AUTOMATIC_ACTIVE_WINDOW, type AutomaticActiveWindowChoice } from "../../store/download-goals";
 
 const DAY_SECONDS = 24 * 60 * 60;
@@ -91,19 +95,31 @@ export function goalTargetChapters<C extends GoalChapter>(
   return goal.kind === "keep_ahead" ? after.slice(0, goal.count) : after;
 }
 
+/** Extracts remembered reading anchors only for `novelIds` that have one in the reader store. */
+export function rememberedChaptersForNovels(
+  novelIds: readonly number[],
+  lastReadChapterByNovel: Readonly<Record<number, number>>,
+): RememberedNovelChapter[] {
+  const remembered: RememberedNovelChapter[] = [];
+  for (const novelId of novelIds) {
+    const chapterId = lastReadChapterByNovel[novelId];
+    if (chapterId !== undefined && Number.isSafeInteger(chapterId)) {
+      remembered.push({ novelId, chapterId });
+    }
+  }
+  return remembered;
+}
+
 /**
- * Splits a goal's chapters into what is satisfied, already owned by queued work,
- * deliberately excluded and still to request, keeping reading order.
+ * Splits already-resolved goal window chapters into what is satisfied, already owned
+ * by queued work, deliberately excluded, and still to request, keeping reading order.
  */
-export function resolveGoalTargets<C extends GoalChapter>(
-  goal: NovelDownloadGoal,
-  readingOrder: readonly C[],
-  readingChapterId: number | undefined,
+export function partitionGoalTargets<C extends GoalChapter>(
+  targets: readonly C[],
   isOwned: (chapter: C) => boolean,
   isExcluded: (chapter: C) => boolean,
 ): GoalTargets<C> {
-  const targets = goalTargetChapters(goal, readingOrder, readingChapterId);
-  const result: GoalTargets<C> = { targets, stored: 0, missingMedia: [], inFlight: 0, excluded: 0, pending: [] };
+  const result: GoalTargets<C> = { targets: [...targets], stored: 0, missingMedia: [], inFlight: 0, excluded: 0, pending: [] };
   for (const chapter of targets) {
     if (hasStoredChapterContent(chapter)) {
       result.stored += 1;
@@ -117,4 +133,22 @@ export function resolveGoalTargets<C extends GoalChapter>(
     }
   }
   return result;
+}
+
+/**
+ * Splits a goal's chapters into what is satisfied, already owned by queued work,
+ * deliberately excluded and still to request, keeping reading order.
+ */
+export function resolveGoalTargets<C extends GoalChapter>(
+  goal: NovelDownloadGoal,
+  readingOrder: readonly C[],
+  readingChapterId: number | undefined,
+  isOwned: (chapter: C) => boolean,
+  isExcluded: (chapter: C) => boolean,
+): GoalTargets<C> {
+  return partitionGoalTargets(
+    goalTargetChapters(goal, readingOrder, readingChapterId),
+    isOwned,
+    isExcluded,
+  );
 }

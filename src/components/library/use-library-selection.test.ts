@@ -46,9 +46,17 @@ vi.mock("../../lib/android-back-navigation", () => ({ useOverlayBackNavigation: 
 vi.mock("@mantine/notifications", () => ({ notifications: { show: vi.fn() } }));
 vi.mock("../../i18n", () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock("../../db/queries/category", () => ({ addNovelsToCategory: mocks.addCategory, removeNovelsFromCategory: mocks.removeCategory }));
-vi.mock("../../db/queries/novel", () => ({ getNovelById: mocks.getNovel, listLibraryNovelIds: mocks.listIds, setNovelInLibrary: vi.fn() }));
+vi.mock("../../db/queries/novel", () => ({
+  getNovelById: mocks.getNovel,
+  listLibraryNovelIds: mocks.listIds,
+  listNovelsByIds: async (ids: number[]) => (await Promise.all(ids.map((id) => mocks.getNovel(id)))).filter(Boolean),
+  setNovelInLibrary: vi.fn(),
+}));
 vi.mock("../../store/content-deletion", () => ({ confirmContentDeletion: vi.fn() }));
 vi.mock("../../db/queries/chapter", () => ({
+  hasStoredChapterContent: (chapter: { isDownloaded?: boolean; contentBytes?: number; mediaBytes?: number }) =>
+    Boolean(chapter.isDownloaded) || (chapter.contentBytes ?? 0) > 0 || (chapter.mediaBytes ?? 0) > 0,
+  listLibraryDownloadChaptersByNovels: vi.fn(async () => new Map()),
   listUnqueuedChapterDownloads: mocks.listUnqueued,
   restoreChapterReadStates: mocks.restoreRead,
   setNovelsReadState: mocks.setNovelsRead,
@@ -217,7 +225,9 @@ it("queues every unqueued chapter of each selected source novel once at user pri
   const mutation = mocks.mutations[4] as unknown as DownloadOnceMutation;
 
   await expect(mutation.mutationFn({ novelIds: [1, 2, 3, 9] })).resolves.toEqual({ queued: 502, skippedLocal: 1 });
-  expect(mocks.listUnqueued.mock.calls).toEqual([[1, 0], [1, 599], [2, 0]]);
+  expect(mocks.listUnqueued.mock.calls.filter(([novelId]) => novelId === 1)).toEqual([[1, 0], [1, 599]]);
+  expect(mocks.listUnqueued.mock.calls.filter(([novelId]) => novelId === 2)).toEqual([[2, 0]]);
+  expect(mocks.listUnqueued.mock.calls).toHaveLength(3);
   expect(mocks.submit).toHaveBeenCalledTimes(2);
   const calls = mocks.submit.mock.calls as unknown as [{ novelIds: number[]; prepare: () => Promise<{ jobs: Array<{ id: number; priority: string }>; materializeAllTasks?: boolean }> }][];
   const first = await calls[0]![0].prepare();

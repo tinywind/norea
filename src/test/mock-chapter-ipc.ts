@@ -495,6 +495,106 @@ export function createChapterIpcHandler(options: ChapterIpcBridgeOptions) {
         return { handled: true, result: mapped };
       }
 
+      if (command === "db_chapter_list_library_download_by_novels") {
+        const db = await options.getDb();
+        const novelIds = [...new Set((args.novelIds as number[] | undefined) ?? [])];
+        if (novelIds.length === 0) return { handled: true, result: [] };
+        const placeholders = novelIds.map((_, i) => `$${i + 1}`).join(", ");
+        const rows = await db.select<
+          Array<RawChapterListRow & { isDownloadQueued: unknown }>
+        >(
+          `SELECT ${CHAPTER_LIST_SELECT_FIELDS},
+             EXISTS(SELECT 1 FROM chapter_download_queue q WHERE q.chapter_id = chapter.id) AS isDownloadQueued
+           FROM chapter
+           WHERE novel_id IN (${placeholders})
+           ORDER BY novel_id, position, id`,
+          novelIds,
+        );
+        const mapped: LibraryDownloadChapter[] = await withCompositionDisplay(
+          db,
+          rows.map((row) => ({
+            ...normalizeChapterListRow(row),
+            isDownloadQueued: sqliteBoolean(row.isDownloadQueued),
+          })),
+        );
+        return { handled: true, result: mapped };
+      }
+
+      if (command === "db_chapter_list_goal_windows") {
+        const db = await options.getDb();
+        const novelIds = [...new Set((args.novelIds as number[] | undefined) ?? [])];
+        const goal = args.goal as { kind: string; count?: number };
+        const rememberedEntries =
+          (args.rememberedChapters as Array<{ novelId: number; chapterId: number }> | undefined) ??
+          [];
+        const remembered = new Map(
+          rememberedEntries.map((entry) => [entry.novelId, entry.chapterId]),
+        );
+        if (
+          novelIds.length === 0 ||
+          goal.kind === "none" ||
+          (goal.kind === "keep_ahead" && (goal.count ?? 0) <= 0)
+        ) {
+          return { handled: true, result: [] };
+        }
+        const placeholders = novelIds.map((_, i) => `$${i + 1}`).join(", ");
+        const rows = await db.select<
+          Array<RawChapterListRow & { isDownloadQueued: unknown }>
+        >(
+          `SELECT ${CHAPTER_LIST_SELECT_FIELDS},
+             EXISTS(SELECT 1 FROM chapter_download_queue q WHERE q.chapter_id = chapter.id) AS isDownloadQueued
+           FROM chapter
+           WHERE novel_id IN (${placeholders})
+           ORDER BY novel_id, position, id`,
+          novelIds,
+        );
+        const allMapped: LibraryDownloadChapter[] = await withCompositionDisplay(
+          db,
+          rows.map((row) => ({
+            ...normalizeChapterListRow(row),
+            isDownloadQueued: sqliteBoolean(row.isDownloadQueued),
+          })),
+        );
+        if (goal.kind === "entire") return { handled: true, result: allMapped };
+        const byNovel = new Map<number, LibraryDownloadChapter[]>();
+        for (const row of allMapped) {
+          const list = byNovel.get(row.novelId);
+          if (list) list.push(row);
+          else byNovel.set(row.novelId, [row]);
+        }
+        const out: LibraryDownloadChapter[] = [];
+        for (const novelId of novelIds) {
+          const list = byNovel.get(novelId) ?? [];
+          const rememberedId = remembered.get(novelId);
+          let anchorIdx =
+            rememberedId !== undefined
+              ? list.findIndex((c) => c.id === rememberedId)
+              : -1;
+          if (anchorIdx < 0) {
+            let bestReadAt = -Infinity;
+            for (let i = 0; i < list.length; i += 1) {
+              const readAt = list[i]!.readAt;
+              if (readAt !== null && readAt > bestReadAt) {
+                bestReadAt = readAt;
+                anchorIdx = i;
+              }
+            }
+          }
+          if (anchorIdx < 0) {
+            for (let i = 0; i < list.length; i += 1) {
+              if (list[i]!.progress >= 100) anchorIdx = i;
+            }
+          }
+          const after = list.slice(anchorIdx + 1);
+          out.push(
+            ...(goal.kind === "keep_ahead"
+              ? after.slice(0, goal.count ?? 0)
+              : after),
+          );
+        }
+        return { handled: true, result: out };
+      }
+
       if (command === "db_chapter_list_unqueued_downloads") {
         const db = await options.getDb();
         const rows = await db.select<RawChapterListRow[]>(
@@ -1099,6 +1199,36 @@ export function createChapterIpcHandler(options: ChapterIpcBridgeOptions) {
           );
           await recordPublicNovelReadingInDb(db, [novelId], true);
           await recordResumeClearedInDb(db, [novelId]);
+        });
+        return {
+          handled: true,
+          result: { value: null, effects: {} } satisfies DbMutationEnvelope<null>,
+        };
+      }
+
+      if (command === "db_chapter_clear_all_history") {
+        await options.runTransaction(async (db) => {
+          const affected = await db.select<Array<{ id: number }>>(
+            `SELECT DISTINCT id FROM (
+               SELECT id FROM novel WHERE last_read_at IS NOT NULL
+               UNION
+               SELECT novel_id AS id FROM chapter WHERE read_at IS NOT NULL
+             ) ORDER BY id`,
+          );
+          const novelIds = affected.map((row) => row.id);
+          if (novelIds.length === 0) return;
+          await db.execute(
+            `UPDATE chapter
+             SET read_at = NULL, updated_at = unixepoch()
+             WHERE read_at IS NOT NULL`,
+          );
+          await db.execute(
+            `UPDATE novel
+             SET last_read_at = NULL, updated_at = unixepoch()
+             WHERE last_read_at IS NOT NULL`,
+          );
+          await recordPublicNovelReadingInDb(db, novelIds, true);
+          await recordResumeClearedInDb(db, novelIds);
         });
         return {
           handled: true,
