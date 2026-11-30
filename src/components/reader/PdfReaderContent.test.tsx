@@ -212,15 +212,23 @@ describe("PDF progress readiness", () => {
     const ref = { current: null as ReaderContentHandle | null };
     const onProgressChange = vi.fn();
     const props: ComponentProps<typeof PdfReaderContent> = {
-      appearanceSettings: appearanceSettings
-        ? { ...READER_APPEARANCE_DEFAULTS, ...appearanceSettings }
-        : undefined,
-      chromeVisible,
-      dataUrl,
-      generalSettings: { ...READER_GENERAL_DEFAULTS, pageReader, ...generalSettings },
-      initialProgress,
-      onProgressChange,
-      onToggleChrome,
+      document: {
+        dataUrl,
+        initialProgress,
+      },
+      settings: {
+        appearance: appearanceSettings
+          ? { ...READER_APPEARANCE_DEFAULTS, ...appearanceSettings }
+          : undefined,
+        general: { ...READER_GENERAL_DEFAULTS, pageReader, ...generalSettings },
+      },
+      chrome: {
+        visible: chromeVisible,
+        onToggle: onToggleChrome,
+      },
+      navigation: {
+        onProgressChange,
+      },
     };
     const renderComponent = (PdfReaderContent as unknown as {
       render: (props: ComponentProps<typeof PdfReaderContent>, ref: { current: ReaderContentHandle | null }) => ReactNode;

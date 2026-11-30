@@ -20,46 +20,69 @@ export function mergeTargetKey(candidate: Pick<MergeTargetCandidate, "item" | "p
   return `${candidate.pluginId}:${candidate.item.path}`;
 }
 
-interface MergeChooseStepProps {
-  noTargetPlugins: boolean;
-  onCancelSearch: () => void;
-  onContinue: () => void;
-  onPick: (candidate: MergeTargetCandidate) => void;
-  onSearch: () => void;
-  onSearchTextChange: (value: string) => void;
-  pluginsError: string | null;
-  previewError: string | null;
-  previewingKey: string | null;
-  results: readonly GlobalSearchResult[];
-  searchError: string | null;
-  searchSettled: boolean;
-  searchText: string;
+export interface MergeChooseSource {
+  name: string;
+}
+
+export interface MergeChoosePlugins {
+  empty: boolean;
+  error: string | null;
+}
+
+export interface MergeChooseSearch {
+  text: string;
   searching: boolean;
-  selectedKey: string | null;
-  sourceName: string;
+  settled: boolean;
+  error: string | null;
+  results: readonly GlobalSearchResult[];
   /** Target sources whose search has not settled yet. */
   waitingSources: readonly Pick<Plugin, "id" | "name">[];
+  onTextChange: (value: string) => void;
+  onSubmit: () => void;
+  onCancel: () => void;
+}
+
+export interface MergeChooseSelection {
+  selectedKey: string | null;
+  previewingKey: string | null;
+  previewError: string | null;
+  onPick: (candidate: MergeTargetCandidate) => void;
+  onContinue: () => void;
+}
+
+interface MergeChooseStepProps {
+  source: MergeChooseSource;
+  plugins: MergeChoosePlugins;
+  search: MergeChooseSearch;
+  selection: MergeChooseSelection;
 }
 
 export function MergeChooseStep({
-  noTargetPlugins,
-  onCancelSearch,
-  onContinue,
-  onPick,
-  onSearch,
-  onSearchTextChange,
-  pluginsError,
-  previewError,
-  previewingKey,
-  results,
-  searchError,
-  searchSettled,
-  searchText,
-  searching,
-  selectedKey,
-  sourceName,
-  waitingSources,
+  source,
+  plugins,
+  search,
+  selection,
 }: MergeChooseStepProps) {
+  const { name: sourceName } = source;
+  const { empty: noTargetPlugins, error: pluginsError } = plugins;
+  const {
+    text: searchText,
+    searching,
+    settled: searchSettled,
+    error: searchError,
+    results,
+    waitingSources,
+    onTextChange: onSearchTextChange,
+    onSubmit: onSearch,
+    onCancel: onCancelSearch,
+  } = search;
+  const {
+    selectedKey,
+    previewingKey,
+    previewError,
+    onPick,
+    onContinue,
+  } = selection;
   const { t } = useTranslation();
   const withNovels = results.filter((result) => !result.error && result.novels.length > 0);
   const failed = results.filter((result) => result.error);

@@ -61,7 +61,19 @@ afterEach(async () => {
 });
 
 function EditorProbe({ sheetOpen }: { sheetOpen: boolean }) {
-  tree = NovelCategoryEditor({ active: true, initialCategories: [{ id: 12, name: "Current assignment" }], novelId: 3, novelName: "Saved novel", onCloseSheet, onOpenSheet, sheetOpen });
+  tree = NovelCategoryEditor({
+    active: true,
+    novel: {
+      id: 3,
+      name: "Saved novel",
+      initialCategories: [{ id: 12, name: "Current assignment" }],
+    },
+    sheet: {
+      opened: sheetOpen,
+      onClose: onCloseSheet,
+      onOpen: onOpenSheet,
+    },
+  });
   return null;
 }
 
@@ -149,4 +161,19 @@ it("shows a save failure inline in the sheet", async () => {
   await render(true);
   const alert = sheetElements().find((element) => element.props.role === "alert")!;
   expect(alert.props.children).toBe("Disk full");
+});
+
+it("renders only the sheet without an inline trigger in sheet-only mode", async () => {
+  harness ??= mountBackNavigationHarness();
+  function SheetOnlyProbe() {
+    tree = NovelCategoryEditor({
+      active: true,
+      novel: { id: 3, name: "Saved novel" },
+      sheet: { mode: "sheet-only", opened: true, onClose: onCloseSheet },
+    });
+    return null;
+  }
+  await harness.render(<SheetOnlyProbe />);
+  expect(editButtons()).toHaveLength(0);
+  expect(sheet().props.opened).toBe(true);
 });

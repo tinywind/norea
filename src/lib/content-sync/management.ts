@@ -19,11 +19,11 @@ export async function loadServerWorkIdentity(source: ServerNovelSource, token: s
   const capabilities = await getContentServerCapabilities(source.serverUrl, signal);
   try {
     if (capabilities.workCatalogSummaryVersion === 1) {
-      const work = await contentServerRequest<ServerWorkSummary>(source.serverUrl, `/catalog/works/${id}`, token, "GET", undefined, signal);
+      const work = await contentServerRequest<ServerWorkSummary>(source.serverUrl, `/catalog/works/${id}`, { token, ...(signal ? { signal } : {}) });
       if (work.id !== source.workId) throw new Error("Server work identity does not match the requested work.");
       return work.identity;
     }
-    const work = await contentServerRequest<WorkCatalogEntry>(source.serverUrl, `/works/${id}`, token, "GET", undefined, signal);
+    const work = await contentServerRequest<WorkCatalogEntry>(source.serverUrl, `/works/${id}`, { token, ...(signal ? { signal } : {}) });
     if (work.id !== source.workId) throw new Error("Server work identity does not match the requested work.");
     return work.deleted ? null : work.metadata.identity;
   } catch (error) {
@@ -56,7 +56,7 @@ export async function deleteSelectedServerChapters(source: Pick<ServerNovelSourc
   if (!chapterIds.length) return;
   const token = await registerContentDevice(source.serverUrl, useContentSyncStore.getState().deviceName);
   for (const id of new Set(chapterIds)) {
-    try { await contentServerRequest(source.serverUrl, `/chapters/${encodeURIComponent(id)}`, token, "DELETE"); }
+    try { await contentServerRequest(source.serverUrl, `/chapters/${encodeURIComponent(id)}`, { token, method: "DELETE" }); }
     catch (error) { if (!(error instanceof ContentServerError && error.status === 404)) throw error; }
   }
 }
@@ -73,7 +73,7 @@ export async function deleteServerWork(source: ServerNovelSource, onDeleted?: (e
         if (!verified) return null;
         if (verified.workId !== source.workId) throw new Error("Server work identity does not match the requested work.");
       }
-      return contentServerRequest<WorkCatalogEntry>(server, path, token, "DELETE");
+      return contentServerRequest<WorkCatalogEntry>(server, path, { token, method: "DELETE" });
     };
     let entry: WorkCatalogEntry | null;
     try {
@@ -81,8 +81,13 @@ export async function deleteServerWork(source: ServerNovelSource, onDeleted?: (e
         const query = new URLSearchParams({ pluginId: expectedIdentity.pluginId, novelPath: expectedIdentity.novelPath });
         if (expectedIdentity.novelId != null) query.set("novelId", expectedIdentity.novelId);
         try {
-          entry = await contentServerRequest<WorkCatalogEntry>(server, `${path}?${query}`, token, "DELETE", {}, undefined, 30,
-            { headers: { "Content-Type": conditionalDeleteContentType } });
+          entry = await contentServerRequest<WorkCatalogEntry>(server, `${path}?${query}`, {
+            token,
+            method: "DELETE",
+            body: {},
+            timeoutSeconds: 30,
+            headers: { "Content-Type": conditionalDeleteContentType },
+          });
         } catch (error) {
           if (!(error instanceof ContentServerError && error.status === 415)) throw error;
           // An older server rejects the versioned media type even if it ignores the query parameters.

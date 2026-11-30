@@ -64,8 +64,12 @@ export async function syncServerNovelOnOpen(
       deadline.throwIfAborted();
       let entry: WorkCatalogEntry | undefined;
       try {
-        entry = await contentServerRequest<WorkCatalogEntry | undefined>(server, `/works/${workId}`, token, "GET", undefined, deadline, 30,
-          { headers: { "If-None-Match": etag }, acceptNotModified: true });
+        entry = await contentServerRequest<WorkCatalogEntry | undefined>(server, `/works/${workId}`, {
+          token,
+          signal: deadline,
+          headers: { "If-None-Match": etag },
+          acceptNotModified: true,
+        });
       } catch (error) {
         if (error instanceof ContentServerError && error.status === 404) return null;
         throw error;
@@ -95,11 +99,17 @@ export async function syncServerNovelOnOpen(
     const local = stored.metadata;
     const remote = result.metadata;
     const reconciliation = Object.keys(local.chapters).some(number => !Object.hasOwn(remote.chapters, number))
-      ? await (await import("./incoming-chapter-number-reconciliation")).prepareIncomingChapterNumberReconciliation(
-        server, result.token, result.entry, local, () => {
+      ? await (await import("./incoming-chapter-number-reconciliation")).prepareIncomingChapterNumberReconciliation({
+        server,
+        token: result.token,
+        entry: result.entry,
+        current: local,
+        assertCurrent: () => {
           signal?.throwIfAborted();
           if (isDeleted() || !canApplyMetadata()) throw new Error("The work changed before incoming chapter numbers could be applied.");
-        }, { allowUnmappedLocalAdditions: !mayApplyMetadata })
+        },
+        allowUnmappedLocalAdditions: !mayApplyMetadata,
+      })
       : undefined;
     const metadata = { ...mergeIncomingNovelMetadata(reconciliation?.previousMetadata ?? local, remote), cover: result.cover ? remote.cover : local.cover };
     const coverBytes = result.cover?.bytes ?? localCover;

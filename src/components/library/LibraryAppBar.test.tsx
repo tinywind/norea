@@ -28,9 +28,12 @@ function AppBarProbe({ wide, search = "", refreshDisabled = false, refreshing = 
   wide: boolean; search?: string; refreshDisabled?: boolean; refreshing?: boolean;
 }) {
   tree = LibraryAppBar({
+    actions: { onManageCategories, onOpenViewOptions: vi.fn() },
     categoryTabs: wide ? null : <div />,
-    onManageCategories, onOpenViewOptions: vi.fn(), onRefresh, onSearchChange,
-    overflowItems: [], refreshDisabled, refreshing, search, wide,
+    overflowItems: [],
+    refresh: { disabled: refreshDisabled, onRefresh, refreshing },
+    search: { onChange: onSearchChange, value: search },
+    wide,
   });
   return null;
 }

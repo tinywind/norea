@@ -224,23 +224,28 @@ describe("SearchResultSection", () => {
       renderToStaticMarkup(
         <MantineProvider>
           <SearchResultSection
-            categoriesOf={(pluginId, path) =>
-              pluginId === "bookkor" && path === "/0"
-                ? ["5 Stars", "Reading"]
-                : []
-            }
-            isInLibrary={() => false}
-            isQuickAddPending={() => false}
-            onMore={vi.fn()}
-            onOpen={vi.fn()}
-            onOpenSite={vi.fn()}
-            onOpenSource={vi.fn()}
-            onQuickAdd={vi.fn()}
-            onTogglePinned={vi.fn()}
-            openingKey={null}
-            pinned={false}
-            plugin={plugin("bookkor")}
+            actions={{
+              isQuickAddPending: () => false,
+              onMore: vi.fn(),
+              onOpen: vi.fn(),
+              onQuickAdd: vi.fn(),
+              openingKey: null,
+            }}
+            library={{
+              categoriesOf: (pluginId, path) =>
+                pluginId === "bookkor" && path === "/0"
+                  ? ["5 Stars", "Reading"]
+                  : [],
+              isInLibrary: () => false,
+            }}
             result={result("bookkor", 2)}
+            source={{
+              onOpenSite: vi.fn(),
+              onOpenSource: vi.fn(),
+              onTogglePinned: vi.fn(),
+              pinned: false,
+              plugin: plugin("bookkor"),
+            }}
           />
         </MantineProvider>,
       ),

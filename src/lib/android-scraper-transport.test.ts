@@ -47,7 +47,7 @@ describe("Android browser VPN diagnostics wiring", () => {
     mocks.enabled = false;
     const worker = { rangeId: "range-transport", slot: 6, generation: 87 } as const;
     await androidConfigureVpnDownloadWorker(worker, { sourceId: "source", profileId: "profile-a", profileHash: "a".repeat(64), proxyPort: 18080 });
-    await expect(androidWebviewExtract("https://source.test/chapter", null, 1000, null, "source", "vpn:6:87"))
+    await expect(androidWebviewExtract({ url: "https://source.test/chapter", beforeScript: null, timeoutMs: 1000, userAgent: null, sourceId: "source", executor: "vpn:6:87" }))
       .rejects.toMatchObject({ code: "plugin-vpn-transport", failure: dns });
     expect(requests.map(({ method }) => method)).toEqual(["configureWorker", "extract"]);
     expect(mocks.invoke.mock.calls).toEqual([

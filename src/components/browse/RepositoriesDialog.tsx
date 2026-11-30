@@ -41,14 +41,18 @@ export interface RepositoryListStatus {
   busyUrls: ReadonlySet<string>;
 }
 
-interface RepositoriesDialogProps {
-  error: unknown;
+export interface RepositoryListActions {
   onAdd: () => void;
-  onClose: () => void;
   onMove: (repository: PluginRepository, offset: -1 | 1) => void;
   onRefresh: (repository: PluginRepository) => void;
   onRemove: (repository: PluginRepository) => void;
   onToggle: (repository: PluginRepository, enabled: boolean) => void;
+}
+
+interface RepositoriesDialogProps {
+  actions: RepositoryListActions;
+  error: unknown;
+  onClose: () => void;
   opened: boolean;
   repositories: readonly PluginRepository[];
   status: RepositoryListStatus;
@@ -59,13 +63,9 @@ interface RepositoriesDialogProps {
  * The first enabled repository listing a plugin id provides it.
  */
 export function RepositoriesDialog({
+  actions,
   error,
-  onAdd,
   onClose,
-  onMove,
-  onRefresh,
-  onRemove,
-  onToggle,
   opened,
   repositories,
   status,
@@ -82,7 +82,7 @@ export function RepositoriesDialog({
       <div className="norea-extension-section">
         <div className="norea-extension-section-header">
           <p className="norea-extension-section-note">{t("extensions.repositories.priorityNote")}</p>
-          <IconButton label={t("extensions.repositories.add")} onClick={onAdd} size="lg">
+          <IconButton label={t("extensions.repositories.add")} onClick={actions.onAdd} size="lg">
             <PlusIcon />
           </IconButton>
         </div>
@@ -126,7 +126,7 @@ export function RepositoriesDialog({
                     <Switch
                       aria-label={t("extensions.repositories.enable", { name: label })}
                       checked={repository.enabled}
-                      onChange={(event) => onToggle(repository, event.currentTarget.checked)}
+                      onChange={(event) => actions.onToggle(repository, event.currentTarget.checked)}
                     />
                     {status.busyUrls.has(repository.url) ? (
                       <span
@@ -141,7 +141,7 @@ export function RepositoriesDialog({
                         <IconButton
                           disabled={!repository.enabled}
                           label={t("extensions.repositories.refresh", { name: label })}
-                          onClick={() => onRefresh(repository)}
+                          onClick={() => actions.onRefresh(repository)}
                           size="lg"
                         >
                           <RefreshIcon />
@@ -152,21 +152,21 @@ export function RepositoriesDialog({
                               ? [{
                                   icon: ChevronUpIcon,
                                   label: t("extensions.repositories.moveUp"),
-                                  onClick: () => onMove(repository, -1),
+                                  onClick: () => actions.onMove(repository, -1),
                                 }]
                               : []),
                             ...(index < repositories.length - 1
                               ? [{
                                   icon: ChevronDownIcon,
                                   label: t("extensions.repositories.moveDown"),
-                                  onClick: () => onMove(repository, 1),
+                                  onClick: () => actions.onMove(repository, 1),
                                 }]
                               : []),
                             {
                               danger: true,
                               icon: TrashIcon,
                               label: t("common.remove"),
-                              onClick: () => onRemove(repository),
+                              onClick: () => actions.onRemove(repository),
                             },
                           ]}
                           label={t("extensions.repositoryActions")}

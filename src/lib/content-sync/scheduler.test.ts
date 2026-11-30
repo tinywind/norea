@@ -50,8 +50,8 @@ beforeEach(() => {
   vi.mocked(syncContentServer).mockReset().mockResolvedValue();
   vi.mocked(syncReceivedWorkMigrations).mockReset().mockResolvedValue({ applied: 0, pending: 0 });
   vi.mocked(getContentSyncCursors).mockReset().mockResolvedValue({ catalogCursor: 3, workCursor: 2 });
-  vi.mocked(contentServerRequest).mockImplementation((_server, _path, _token, _method, _body, signal) => new Promise((_resolve, reject) => {
-    signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+  vi.mocked(contentServerRequest).mockImplementation((_server, _path, options) => new Promise((_resolve, reject) => {
+    options?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
   }));
 });
 afterEach(() => {
@@ -118,7 +118,7 @@ it("syncs a server notification using the saved cursors", async () => {
   vi.mocked(contentServerRequest).mockResolvedValueOnce({ catalogCursor: 4, workCursor: 2 });
   cleanup = startContentServerSync();
   await vi.advanceTimersByTimeAsync(10);
-  expect(contentServerRequest).toHaveBeenCalledWith("http://server", "/changes?catalogAfter=3&workAfter=2&waitSeconds=20", "device-key", "GET", undefined, expect.any(AbortSignal));
+  expect(contentServerRequest).toHaveBeenCalledWith("http://server", "/changes?catalogAfter=3&workAfter=2&waitSeconds=20", { token: "device-key", signal: expect.any(AbortSignal) });
   expect(syncContentServer).toHaveBeenCalledTimes(2);
 });
 
@@ -142,10 +142,7 @@ it("sends overrideAfter when supported and wakes sync when overrideCursor advanc
   expect(contentServerRequest).toHaveBeenCalledWith(
     "http://server",
     "/changes?catalogAfter=3&workAfter=2&overrideAfter=7&waitSeconds=20",
-    "device-key",
-    "GET",
-    undefined,
-    expect.any(AbortSignal),
+    { token: "device-key", signal: expect.any(AbortSignal) },
   );
   expect(syncContentServer).toHaveBeenCalledTimes(2);
 });
@@ -154,14 +151,14 @@ it("cancels change waiting on manual mode, hiding, and disposal", async () => {
   useContentSyncStore.setState({ syncMode: "changes" });
   cleanup = startContentServerSync();
   await vi.advanceTimersByTimeAsync(0);
-  const firstSignal = vi.mocked(contentServerRequest).mock.calls[0]![5]!;
+  const firstSignal = vi.mocked(contentServerRequest).mock.calls[0]![2]!.signal!;
   useContentSyncStore.getState().setSyncMode("manual");
   expect(firstSignal.aborted).toBe(true);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(syncContentServer).toHaveBeenCalledTimes(1);
   useContentSyncStore.getState().setSyncMode("changes");
   await vi.advanceTimersByTimeAsync(0);
-  const secondSignal = vi.mocked(contentServerRequest).mock.calls[1]![5]!;
+  const secondSignal = vi.mocked(contentServerRequest).mock.calls[1]![2]!.signal!;
   page.visibilityState = "hidden";
   page.dispatchEvent(new Event("visibilitychange"));
   expect(secondSignal.aborted).toBe(true);

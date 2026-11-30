@@ -75,7 +75,9 @@ beforeEach(() => {
   saved = initialJob(); source = sourceSnapshot(); target = targetSnapshot(); postFailure = undefined; posts.length = 0; coverDeletes.length = 0; coverDeleteFailure = undefined; copyRequests.length = 0; copyFailure = undefined;
   vi.mocked(listNovelMigrations).mockImplementation(async () => saved.status === "completed" ? [] : [structuredClone(saved)]);
   vi.mocked(saveNovelMigration).mockImplementation(async job => { saved = structuredClone(job); });
-  vi.mocked(contentServerRequest).mockImplementation(async (_server, path, _token, method, body) => {
+  vi.mocked(contentServerRequest).mockImplementation(async (_server, path, options) => {
+    const method = options?.method;
+    const body = options?.body;
     if (method === "DELETE" && path === "/works/target-work/cover") {
       expect(body).toEqual({ revision: target.work.revision });
       coverDeletes.push(structuredClone(body));
@@ -122,7 +124,7 @@ it("persists the exact conditional request before finalization and preserves cop
       { sourceChapterId: "old-two", targetChapterId: "new-two", targetRevision: "new-r2", decision: "keep-target", expectedTargetInventory: inventory },
     ],
   }]);
-  expect(contentServerRequest).toHaveBeenCalledWith(server, "/works/source-work/finalize-migration", "test-device", "POST", posts[0], undefined, 300);
+  expect(contentServerRequest).toHaveBeenCalledWith(server, "/works/source-work/finalize-migration", { token: "test-device", method: "POST", body: posts[0], timeoutSeconds: 300 });
   expect(recordDeletedWorkMetadata).toHaveBeenCalledOnce();
   expect(saved.status).toBe("completed");
 });
@@ -228,7 +230,7 @@ it("leaves a durable pending job when the server has not upgraded", async () => 
 
 it("captures the source baseline before the local merge without downloading chapter content", async () => {
   expect(await captureNovelMigrationSourceSnapshot(server, sourceIdentity)).toEqual(source);
-  expect(contentServerRequest).toHaveBeenCalledWith(server, "/works/source-work/migration-snapshot", "test-device", "GET", undefined, undefined);
+  expect(contentServerRequest).toHaveBeenCalledWith(server, "/works/source-work/migration-snapshot", { token: "test-device" });
   expect(posts).toEqual([]);
 });
 
@@ -430,7 +432,7 @@ it.each(["workMigrationLineageVersion", "workMigrationCopyVersion", "workCoverDe
   vi.mocked(contentServerRequest).mockResolvedValue({ workMigrationVersion: 1, workMigrationLineageVersion: 1, workMigrationCopyVersion: 1, workCoverDeletionVersion: 1, [capability]: undefined } as never);
   await expect(captureNovelMigrationSourceSnapshot(server, sourceIdentity)).rejects.toThrow("Update the content server before merging works");
   expect(contentServerRequest).toHaveBeenCalledTimes(1);
-  expect(contentServerRequest).toHaveBeenCalledWith(server, "/capabilities", "test-device", "GET", undefined, undefined);
+  expect(contentServerRequest).toHaveBeenCalledWith(server, "/capabilities", { token: "test-device" });
 });
 
 it("blocks unapproved discardSourceContent on an available server chapter and only forwards inventory-bound explicit discards", async () => {
@@ -507,7 +509,9 @@ it("preserves all 10 server-only chapters when local downloads are 0 or 2 out of
         targetChapter: { name: `Fresh ${idx + 1}`, position: idx + 1, page: "1" },
       })),
     };
-    vi.mocked(contentServerRequest).mockImplementation(async (_srv, path, _tok, method, body) => {
+    vi.mocked(contentServerRequest).mockImplementation(async (_srv, path, options) => {
+      const method = options?.method;
+      const body = options?.body;
       if (method === "POST" && path === "/works/source-work/migration-copy") {
         const req = body as CopyWorkMigrationChapterRequest;
         copyRequests.push(structuredClone(req));
@@ -572,7 +576,9 @@ it("blocks source deletion on partial copy failure and resumes on retry without 
     })),
   };
   let shouldFailOnFourth = true;
-  vi.mocked(contentServerRequest).mockImplementation(async (_srv, path, _tok, method, body) => {
+  vi.mocked(contentServerRequest).mockImplementation(async (_srv, path, options) => {
+    const method = options?.method;
+    const body = options?.body;
     if (method === "POST" && path === "/works/source-work/migration-copy") {
       const req = body as CopyWorkMigrationChapterRequest;
       copyRequests.push(structuredClone(req));

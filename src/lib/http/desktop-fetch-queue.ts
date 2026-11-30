@@ -153,14 +153,23 @@ export function enqueueDesktopExecutorOperation<T>(
   });
 }
 
-export function enqueueDesktopFetch(
-  executor: ScraperExecutorId,
-  priority: TaskPriority | undefined,
-  signal: AbortSignal | undefined,
-  run: () => Promise<FetchResultWire>,
-  cancelActive: () => Promise<unknown>,
-  ownerSignal: AbortSignal | undefined = signal,
-): Promise<FetchResultWire> {
+export interface DesktopFetchJob {
+  readonly executor: ScraperExecutorId;
+  readonly priority?: TaskPriority;
+  readonly signal?: AbortSignal;
+  readonly ownerSignal?: AbortSignal;
+  readonly run: () => Promise<FetchResultWire>;
+  readonly cancelActive: () => Promise<unknown>;
+}
+
+export function enqueueDesktopFetch({
+  executor,
+  priority,
+  signal,
+  ownerSignal = signal,
+  run,
+  cancelActive,
+}: DesktopFetchJob): Promise<FetchResultWire> {
   return enqueueDesktopExecutorOperation(executor, run, cancelActive, {
     ownerSignal,
     priority,

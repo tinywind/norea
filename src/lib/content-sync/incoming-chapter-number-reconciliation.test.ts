@@ -232,7 +232,7 @@ async function rememberLocalBaseline(): Promise<void> {
   }, Boolean(local.metadata.cover));
 }
 
-async function pull() { return syncWorkMetadata(server, "test-device", false); }
+async function pull() { return syncWorkMetadata(server, "test-device", { upload: false }); }
 
 function expectCanonical(before: unknown): void {
   expect(personalState()).toEqual(before);
@@ -568,7 +568,7 @@ it("reconciles server chapter numbers and uploads offline-downloaded chapters on
     return originalFetch(input, init);
   });
 
-  await syncWorkMetadata(server, "test-device", true);
+  await syncWorkMetadata(server, "test-device", { upload: true });
   expect(numbers()).toEqual([
     { id: 11, path: "/chapter/1000", chapter_number: "1", position: 1 },
     { id: 12, path: "/chapter/2000", chapter_number: "2", position: 2 },

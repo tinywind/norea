@@ -67,13 +67,15 @@ function Probe({
     novelId: 1,
     source: { serverUrl: "https://server.test", workId: "work-1" },
     differences: [],
+    scan: {
+      refreshing,
+      progress: scanProgress,
+      errors: 0,
+      error: null,
+      onRefresh: vi.fn(),
+      onCancel: onCancelScan,
+    },
     onClose,
-    onRefresh: vi.fn(),
-    onCancelScan,
-    refreshing,
-    scanProgress,
-    scanErrors: 0,
-    scanError: null,
   });
   return null;
 }

@@ -1225,11 +1225,23 @@ function isFallbackEligibleContentServerError(error: unknown, signal: AbortSigna
   );
 }
 
-function tryStartChapterSourceAccess(
-  start: TaskRunContext["tryStartSourceAccess"], ownerPluginId: string,
-  sourceJob: Pick<ChapterDownloadJob, "id" | "pluginId" | "pluginName">,
-  worker?: VpnDownloadWorkerRef, kind = "chapter.download", composed = false,
-): boolean {
+interface TryStartChapterSourceAccessOptions {
+  start: TaskRunContext["tryStartSourceAccess"];
+  ownerPluginId: string;
+  sourceJob: Pick<ChapterDownloadJob, "id" | "pluginId" | "pluginName">;
+  worker?: VpnDownloadWorkerRef;
+  kind?: string;
+  composed?: boolean;
+}
+
+function tryStartChapterSourceAccess({
+  start,
+  ownerPluginId,
+  sourceJob,
+  worker,
+  kind = "chapter.download",
+  composed = false,
+}: TryStartChapterSourceAccessOptions): boolean {
   if (!start) return true;
   if (!composed && sourceJob.pluginId === ownerPluginId) return start();
   return start({ source: { id: sourceJob.pluginId, name: sourceJob.pluginName?.trim() || sourceJob.pluginId },
@@ -1441,7 +1453,14 @@ function enqueueChapterDownloadForExecutor(
           sourceJob = chapterDownloadSourceJob(job, chapter);
           sourcePluginId = sourceJob.pluginId;
           downloadRecovery.setSource(sourceJob);
-          if (!tryStartChapterSourceAccess(tryStartSourceAccess, job.pluginId, sourceJob, options.vpnWorker, "chapter.download", Boolean(chapter.compositionSource))) {
+          if (!tryStartChapterSourceAccess({
+            start: tryStartSourceAccess,
+            ownerPluginId: job.pluginId,
+            sourceJob,
+            worker: options.vpnWorker,
+            kind: "chapter.download",
+            composed: Boolean(chapter.compositionSource),
+          })) {
             return { handled: true, value: undefined };
           }
           setChapterDownloadPhase?.("source-download");
@@ -2097,7 +2116,13 @@ export function enqueueChapterMediaRepair(
             throw new Error(`No source is available to repair media asset: ${file.fileName}`);
           }
           if (!sourceAccessStarted) {
-            if (!tryStartChapterSourceAccess(tryStartSourceAccess, job.pluginId, sourceJob, undefined, "chapter.repairMedia", Boolean(sourceChapter?.compositionSource))) {
+            if (!tryStartChapterSourceAccess({
+              start: tryStartSourceAccess,
+              ownerPluginId: job.pluginId,
+              sourceJob,
+              kind: "chapter.repairMedia",
+              composed: Boolean(sourceChapter?.compositionSource),
+            })) {
               sourceAccessDeferred = true;
               throw new DOMException(TASK_PAUSE_ABORT_MESSAGE, "AbortError");
             }

@@ -12,29 +12,38 @@ import { StatusAlert } from "../ui/StatusAlert";
 
 type Scope = "all" | "deviceLarger" | "serverLarger" | "sameSize" | "range" | "selected";
 
+export interface ChapterDifferenceScanControl {
+  refreshing: boolean;
+  progress: { checked: number; total: number };
+  errors: number;
+  error: Error | null;
+  onRefresh: () => void;
+  onCancel: () => void;
+}
+
+interface ChapterDifferenceManagerProps {
+  novelId: number;
+  source: ServerNovelSource;
+  differences: readonly ChapterDifference[];
+  scan: ChapterDifferenceScanControl;
+  onClose: () => void;
+}
+
 export function ChapterDifferenceManager({
   novelId,
   source,
   differences,
+  scan,
   onClose,
-  onRefresh,
-  onCancelScan,
-  refreshing,
-  scanProgress,
-  scanErrors,
-  scanError,
-}: {
-  novelId: number;
-  source: ServerNovelSource;
-  differences: readonly ChapterDifference[];
-  onClose: () => void;
-  onRefresh: () => void;
-  onCancelScan: () => void;
-  refreshing: boolean;
-  scanProgress: { checked: number; total: number };
-  scanErrors: number;
-  scanError: Error | null;
-}) {
+}: ChapterDifferenceManagerProps) {
+  const {
+    refreshing,
+    progress: scanProgress,
+    errors: scanErrors,
+    error: scanError,
+    onRefresh,
+    onCancel: onCancelScan,
+  } = scan;
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [scope, setScope] = useState<Scope>("all");

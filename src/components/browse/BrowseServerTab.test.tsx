@@ -158,11 +158,11 @@ const filters = (elements: ReactElement<ControlProps>[]) =>
 
 it("names server sources after installed plugins and falls back to the id", () => {
   const props = filters(render());
-  expect(props.sources.map(source => props.sourceName(source.id))).toEqual(["Source A", "source-b"]);
-  expect(props.categories).toEqual([{ id: "cat-1", name: "Reading", workCount: 2 }]);
-  expect(props.statuses).toEqual([{ status: "Ongoing", workCount: 2 }, { status: "Completed", workCount: 1 }]);
-  expect(props.tags).toEqual([{ tag: "Fantasy", workCount: 2 }]);
-  expect(props.uncategorizedCount).toBe(1);
+  expect(props.catalogFilters?.sources.map(source => props.sourceName(source.id))).toEqual(["Source A", "source-b"]);
+  expect(props.catalogFilters?.categories).toEqual([{ id: "cat-1", name: "Reading", workCount: 2 }]);
+  expect(props.catalogFilters?.statuses).toEqual([{ status: "Ongoing", workCount: 2 }, { status: "Completed", workCount: 1 }]);
+  expect(props.catalogFilters?.tags).toEqual([{ tag: "Fantasy", workCount: 2 }]);
+  expect(props.catalogFilters?.uncategorizedCount).toBe(1);
   expect(props.filter).toEqual({
     categories: [],
     query: "",

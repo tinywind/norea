@@ -80,7 +80,7 @@ function targetMapping(decision: MigrationLineageChapterDecision, mappings: read
 }
 
 async function currentTarget(server: string, token: string, resolved: ResolvedIncomingNovelMigration, signal: AbortSignal): Promise<WorkMigrationSnapshot & { work: { metadata: NonNullable<WorkMigrationSnapshot["work"]["metadata"]> } }> {
-  const target = await contentServerRequest<WorkMigrationSnapshot>(server, `/works/${resolved.targetWork.id}/migration-snapshot`, token, "GET", undefined, signal);
+  const target = await contentServerRequest<WorkMigrationSnapshot>(server, `/works/${resolved.targetWork.id}/migration-snapshot`, { token, signal });
   const metadata = parseNovelMetadata(target.work?.metadata);
   if (target.work?.id !== resolved.targetWork.id || await contentWorkId(metadata.identity) !== target.work.id || !target.work.revision || !sameIdentity(target.work.identity, resolved.targetWork.identity)
     || !sameIdentity(metadata.identity, resolved.targetWork.identity) || metadata.novel.isLocal || !Array.isArray(target.chapters)
@@ -101,14 +101,23 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(bytes).buffer)), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function resolveTargetCoverBytes(
-  server: string,
-  token: string,
-  workId: string,
-  live: Awaited<ReturnType<typeof currentTarget>>,
-  hasExistingTarget: boolean,
-  signal: AbortSignal,
-): Promise<Uint8Array | undefined> {
+interface ResolveTargetCoverBytesRequest {
+  server: string;
+  token: string;
+  workId: string;
+  live: Awaited<ReturnType<typeof currentTarget>>;
+  hasExistingTarget: boolean;
+  signal: AbortSignal;
+}
+
+async function resolveTargetCoverBytes({
+  server,
+  token,
+  workId,
+  live,
+  hasExistingTarget,
+  signal,
+}: ResolveTargetCoverBytesRequest): Promise<Uint8Array | undefined> {
   const expectedCover = live.work.metadata.cover;
   const expectedDigest = live.work.coverSha256;
   if (!expectedCover || !expectedDigest) return undefined;
@@ -206,7 +215,7 @@ export async function repairCompletedIncomingMigrationCovers(
           const wasSynced = await canPullWorkMetadata(server, syncFile, await workMetadataFingerprint(stored.metadata, null));
           let entry: WorkCatalogEntry;
           try {
-            entry = await contentServerRequest<WorkCatalogEntry>(server, `/works/${encodeURIComponent(targetId)}`, token, "GET", undefined, signal);
+            entry = await contentServerRequest<WorkCatalogEntry>(server, `/works/${encodeURIComponent(targetId)}`, { token, signal });
           } catch (error) {
             if (error instanceof ContentServerError && error.status === 404) {
               markChecked(group);
@@ -294,7 +303,14 @@ export async function applyIncomingNovelMigration(
   });
   const live = await currentTarget(server, token, resolved, signal);
   await check();
-  const targetCoverBytes = await resolveTargetCoverBytes(server, token, resolved.targetWork.id, live, previousTarget !== null, signal);
+  const targetCoverBytes = await resolveTargetCoverBytes({
+    server,
+    token,
+    workId: resolved.targetWork.id,
+    live,
+    hasExistingTarget: previousTarget !== null,
+    signal,
+  });
   await check();
   await installStoredNovelMetadata(live.work.metadata, targetCoverBytes, undefined, { authoritative: true });
   const target = await findNovelBySource(resolved.targetWork.identity.pluginId, resolved.targetWork.identity.novelPath);

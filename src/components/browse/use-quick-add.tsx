@@ -157,12 +157,12 @@ export function useQuickAddToLibrary(): {
     <NovelCategoryEditor
       key={categoryTarget.id}
       active
-      novelId={categoryTarget.id}
-      novelName={categoryTarget.name}
-      onCloseSheet={() => setCategoryTarget(null)}
-      onOpenSheet={() => undefined}
-      sheetOpen
-      sheetOnly
+      novel={{ id: categoryTarget.id, name: categoryTarget.name }}
+      sheet={{
+        mode: "sheet-only",
+        opened: true,
+        onClose: () => setCategoryTarget(null),
+      }}
     />
   ) : null;
 

@@ -1,6 +1,6 @@
 import { formatUserCategoryName } from "../UserCategoryName";
 import { Skeleton, VisuallyHidden } from "@mantine/core";
-import { memo, type CSSProperties, type MouseEvent } from "react";
+import { memo, useMemo, type CSSProperties, type MouseEvent } from "react";
 import type { LibraryNovel } from "../../db/queries/novel";
 import type { DownloadGoalOfflineState } from "../../lib/download-goals/goal-offline-state";
 import { useTranslation, type TranslationKey } from "../../i18n";
@@ -16,58 +16,113 @@ const LONG_PRESS_MS = 500;
 const SKELETON_ITEMS = 12;
 const LIBRARY_GRID_COLUMNS_CSS_VAR = "--norea-library-grid-columns";
 
-interface LibraryGridProps {
-  novels: readonly LibraryNovel[];
+export interface LibraryGridDisplayOptions {
   displayMode: LibraryDisplayMode;
   novelsPerRow: number;
-  /** Currently active category tab; omitted from item labels so the tab's own category is not repeated. */
-  selectedCategoryId?: number | null;
   showDownloadBadges: boolean;
-  showUnreadBadges: boolean;
   showNumberBadges: boolean;
-  /** Offline state of novels with a download goal in effect, shown on the downloaded badge. */
-  offlineStates?: ReadonlyMap<number, DownloadGoalOfflineState>;
+  showUnreadBadges: boolean;
+}
+
+export interface LibraryGridSelection {
   selectedIds?: ReadonlySet<number>;
   /** Taps toggle selection and every item shows its check state. */
   selectionMode?: boolean;
+}
+
+export interface LibraryGridActions {
   onActivate?: (id: number) => void;
   onLongPress?: (id: number) => void;
 }
 
+interface LibraryGridProps {
+  actions?: LibraryGridActions;
+  display: LibraryGridDisplayOptions;
+  novels: readonly LibraryNovel[];
+  /** Offline state of novels with a download goal in effect, shown on the downloaded badge. */
+  offlineStates?: ReadonlyMap<number, DownloadGoalOfflineState>;
+  /** Currently active category tab; omitted from item labels so the tab's own category is not repeated. */
+  selectedCategoryId?: number | null;
+  selection?: LibraryGridSelection;
+}
+
+interface LibraryItemDisplayOptions {
+  displayMode: LibraryDisplayMode;
+  showDownloadBadges: boolean;
+  showNumberBadges: boolean;
+  showUnreadBadges: boolean;
+}
+
+interface LibraryItemSelection {
+  selected: boolean;
+  selectionMode: boolean;
+}
+
+const ITEM_SELECTION_STATE = {
+  idle: { selected: false, selectionMode: false },
+  idleSelected: { selected: true, selectionMode: false },
+  selectingUnchecked: { selected: false, selectionMode: true },
+  selectingChecked: { selected: true, selectionMode: true },
+} as const satisfies Record<string, LibraryItemSelection>;
+
+function getItemSelectionState(selectionMode: boolean, selected: boolean): LibraryItemSelection {
+  if (selectionMode) {
+    return selected
+      ? ITEM_SELECTION_STATE.selectingChecked
+      : ITEM_SELECTION_STATE.selectingUnchecked;
+  }
+  return selected
+    ? ITEM_SELECTION_STATE.idleSelected
+    : ITEM_SELECTION_STATE.idle;
+}
+
 export function LibraryGrid({
+  actions,
+  display,
   novels,
-  displayMode,
-  novelsPerRow,
-  selectedCategoryId = null,
-  showDownloadBadges,
-  showUnreadBadges,
-  showNumberBadges,
   offlineStates,
-  selectedIds,
-  selectionMode = false,
-  onActivate,
-  onLongPress,
+  selectedCategoryId = null,
+  selection,
 }: LibraryGridProps) {
-  const itemProps = (novel: LibraryNovel, index: number): LibraryItemProps => ({
-    index,
-    novel,
-    offlineState: offlineStates?.get(novel.id),
-    onActivate,
-    onLongPress,
-    selected: selectedIds?.has(novel.id) ?? false,
-    selectedCategoryId,
-    selectionMode,
-    showDownloadBadges,
-    showNumberBadges,
-    showUnreadBadges,
-  });
+  const { displayMode, novelsPerRow, showDownloadBadges, showNumberBadges, showUnreadBadges } =
+    display;
+  const selectedIds = selection?.selectedIds;
+  const selectionMode = selection?.selectionMode ?? false;
+  const onActivate = actions?.onActivate;
+  const onLongPress = actions?.onLongPress;
+
+  // Preserve memoized item equality across renders when callers construct fresh option bags.
+  const itemDisplay = useMemo<LibraryItemDisplayOptions>(
+    () => ({
+      displayMode,
+      showDownloadBadges,
+      showNumberBadges,
+      showUnreadBadges,
+    }),
+    [displayMode, showDownloadBadges, showNumberBadges, showUnreadBadges],
+  );
+  const itemActions = useMemo<LibraryGridActions>(
+    () => ({
+      onActivate,
+      onLongPress,
+    }),
+    [onActivate, onLongPress],
+  );
 
   if (displayMode === "list") {
     return (
       <ul className="norea-library-list">
         {novels.map((novel, index) => (
           <li key={novel.id}>
-            <LibraryListRow {...itemProps(novel, index)} />
+            <LibraryListRow
+              actions={itemActions}
+              display={itemDisplay}
+              index={index}
+              novel={novel}
+              offlineState={offlineStates?.get(novel.id)}
+              selectedCategoryId={selectedCategoryId}
+              selection={getItemSelectionState(selectionMode, selectedIds?.has(novel.id) ?? false)}
+            />
           </li>
         ))}
       </ul>
@@ -86,7 +141,15 @@ export function LibraryGrid({
     >
       {novels.map((novel, index) => (
         <li className="norea-library-grid-item" key={novel.id}>
-          <LibraryCard displayMode={displayMode} {...itemProps(novel, index)} />
+          <LibraryCard
+            actions={itemActions}
+            display={itemDisplay}
+            index={index}
+            novel={novel}
+            offlineState={offlineStates?.get(novel.id)}
+            selectedCategoryId={selectedCategoryId}
+            selection={getItemSelectionState(selectionMode, selectedIds?.has(novel.id) ?? false)}
+          />
           {selectionMode || !onLongPress ? null : (
             <SelectToggle name={novel.name} onSelect={() => onLongPress(novel.id)} />
           )}
@@ -146,17 +209,13 @@ export function LibraryGridSkeleton({
 }
 
 interface LibraryItemProps {
+  actions: LibraryGridActions;
+  display: LibraryItemDisplayOptions;
   index: number;
   novel: LibraryNovel;
   offlineState: DownloadGoalOfflineState | undefined;
-  onActivate?: (id: number) => void;
-  onLongPress?: (id: number) => void;
-  selected: boolean;
   selectedCategoryId: number | null;
-  selectionMode: boolean;
-  showDownloadBadges: boolean;
-  showNumberBadges: boolean;
-  showUnreadBadges: boolean;
+  selection: LibraryItemSelection;
 }
 
 /**
@@ -214,13 +273,19 @@ function useLibraryItemPress(
   };
 }
 
-const LibraryCard = memo(function LibraryCard({ displayMode, ...item }: LibraryItemProps & { displayMode: LibraryDisplayMode }) {
-  const {
-    index, novel, offlineState, onActivate, onLongPress, selected, selectedCategoryId,
-    selectionMode, showDownloadBadges, showNumberBadges, showUnreadBadges,
-  } = item;
+const LibraryCard = memo(function LibraryCard({
+  actions,
+  display,
+  index,
+  novel,
+  offlineState,
+  selectedCategoryId,
+  selection,
+}: LibraryItemProps) {
+  const { displayMode, showDownloadBadges, showNumberBadges, showUnreadBadges } = display;
+  const { selected, selectionMode } = selection;
   const { t } = useTranslation();
-  const press = useLibraryItemPress(novel.id, onActivate, onLongPress);
+  const press = useLibraryItemPress(novel.id, actions.onActivate, actions.onLongPress);
   const coverSource = useNovelCoverSource(novel, { allowSourceFallback: true });
   const progress = readingPercent(novel.readingProgress);
   const coverOnly = displayMode === "cover-only";
@@ -240,7 +305,12 @@ const LibraryCard = memo(function LibraryCard({ displayMode, ...item }: LibraryI
           <ConsoleCover alt={novel.name} height="auto" src={coverSource} width="100%" />
         </span>
         {coverOnly ? (
-          <LibraryBadges {...item} />
+          <LibraryBadges
+            display={display}
+            index={index}
+            novel={novel}
+            offlineState={offlineState}
+          />
         ) : showUnreadBadges && novel.chaptersUnread > 0 ? (
           <UnreadBadge count={novel.chaptersUnread} />
         ) : null}
@@ -280,10 +350,18 @@ const LibraryCard = memo(function LibraryCard({ displayMode, ...item }: LibraryI
   );
 });
 
-const LibraryListRow = memo(function LibraryListRow(item: LibraryItemProps) {
-  const { novel, onActivate, onLongPress, selected, selectedCategoryId, selectionMode } = item;
+const LibraryListRow = memo(function LibraryListRow({
+  actions,
+  display,
+  index,
+  novel,
+  offlineState,
+  selectedCategoryId,
+  selection,
+}: LibraryItemProps) {
+  const { selected, selectionMode } = selection;
   const { t } = useTranslation();
-  const press = useLibraryItemPress(novel.id, onActivate, onLongPress);
+  const press = useLibraryItemPress(novel.id, actions.onActivate, actions.onLongPress);
   const coverSource = useNovelCoverSource(novel, { allowSourceFallback: true });
   const progress = readingPercent(novel.readingProgress);
   const categoryText = formatVisibleCategories(novel, selectedCategoryId);
@@ -320,22 +398,36 @@ const LibraryListRow = memo(function LibraryListRow(item: LibraryItemProps) {
         </>
       }
       title={novel.name}
-      trailing={<LibraryBadges {...item} />}
+      trailing={
+        <LibraryBadges
+          display={display}
+          index={index}
+          novel={novel}
+          offlineState={offlineState}
+        />
+      }
       {...press}
     />
   );
 });
 
-function LibraryBadges({ index, novel, offlineState, showDownloadBadges, showNumberBadges, showUnreadBadges }: LibraryItemProps) {
+interface LibraryBadgesProps {
+  display: LibraryItemDisplayOptions;
+  index: number;
+  novel: LibraryNovel;
+  offlineState: DownloadGoalOfflineState | undefined;
+}
+
+function LibraryBadges({ display, index, novel, offlineState }: LibraryBadgesProps) {
   return (
     <span className="norea-library-badges">
-      {showNumberBadges ? <NumberBadge index={index} /> : null}
+      {display.showNumberBadges ? <NumberBadge index={index} /> : null}
       <ChapterCountBadges
         downloaded={novel.chaptersDownloaded}
         unread={novel.chaptersUnread}
         offlineState={offlineState}
-        showDownloaded={showDownloadBadges}
-        showUnread={showUnreadBadges}
+        showDownloaded={display.showDownloadBadges}
+        showUnread={display.showUnreadBadges}
       />
     </span>
   );

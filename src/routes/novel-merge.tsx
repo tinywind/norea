@@ -721,74 +721,86 @@ export function NovelMergePage({ sourceNovelId }: NovelMergePageProps) {
 
       {step === "choose" || !selectedTarget ? (
         <MergeChooseStep
-          noTargetPlugins={
-            installedPluginsQuery.isSuccess && targetPlugins.length === 0
-          }
-          onCancelSearch={() => searchAbortRef.current?.abort()}
-          onContinue={() => setStep("map")}
-          onPick={(candidate) => void pickTarget(candidate)}
-          onSearch={submitSearch}
-          onSearchTextChange={setSearchText}
-          pluginsError={
-            installedPluginsQuery.isError
+          source={{ name: sourceName }}
+          plugins={{
+            empty: installedPluginsQuery.isSuccess && targetPlugins.length === 0,
+            error: installedPluginsQuery.isError
               ? describeError(installedPluginsQuery.error)
-              : null
-          }
-          previewError={
-            previewTarget.isError
-              ? formatNovelMergeError(previewTarget.error, t)
-              : null
-          }
-          previewingKey={previewingKey}
-          results={searchResults}
-          searchError={
-            searchTargets.isError ? describeError(searchTargets.error) : null
-          }
-          searchSettled={searchTargets.isSuccess}
-          searchText={searchText}
-          searching={searchTargets.isPending}
-          waitingSources={
-            searchTargets.isPending
+              : null,
+          }}
+          search={{
+            error: searchTargets.isError ? describeError(searchTargets.error) : null,
+            results: searchResults,
+            searching: searchTargets.isPending,
+            settled: searchTargets.isSuccess,
+            text: searchText,
+            waitingSources: searchTargets.isPending
               ? targetPlugins.filter((plugin) =>
                 !searchResults.some((result) => result.pluginId === plugin.id))
-              : []
-          }
-          selectedKey={selectedTarget ? mergeTargetKey(selectedTarget) : null}
-          sourceName={sourceName}
+              : [],
+            onCancel: () => searchAbortRef.current?.abort(),
+            onSubmit: submitSearch,
+            onTextChange: setSearchText,
+          }}
+          selection={{
+            previewError: previewTarget.isError
+              ? formatNovelMergeError(previewTarget.error, t)
+              : null,
+            previewingKey,
+            selectedKey: selectedTarget ? mergeTargetKey(selectedTarget) : null,
+            onContinue: () => setStep("map"),
+            onPick: (candidate) => void pickTarget(candidate),
+          }}
         />
       ) : step === "map" ? (
         <MergeMapStep
-          canContinue={canConfirm}
+          source={{
+            chapters: reviewedSourceChapters,
+            name: sourceNovel.name,
+            pluginName: sourceName,
+          }}
+          target={{
+            chapters: selectedTarget.novel.chapters,
+            name: selectedTarget.novel.name,
+            pluginName: selectedTarget.pluginName,
+          }}
           composition={composition}
           matching={selectedTarget.matching}
           onCompositionChange={changeComposition}
-          onContinue={() => setStep("confirm")}
-          sourceChapters={reviewedSourceChapters}
-          sourceName={sourceNovel.name}
-          sourcePluginName={sourceName}
-          targetChapters={selectedTarget.novel.chapters}
-          targetName={selectedTarget.novel.name}
-          targetPluginName={selectedTarget.pluginName}
+          navigation={{
+            canContinue: canConfirm,
+            onContinue: () => setStep("confirm"),
+          }}
         />
       ) : (
         <MergeConfirmStep
-          compositionSummary={compositionSummary}
-          error={catalogChanged
-            ? [t("novelMerge.catalog.changed"), previewTarget.isError ? formatNovelMergeError(previewTarget.error, t) : null].filter(Boolean).join("\n")
-            : mergeNovel.isError ? formatNovelMergeError(mergeNovel.error, t) : null}
-          onReloadCatalog={catalogChanged ? () => {
-            if (!previewTarget.isPending) previewTarget.mutate({ ...selectedTarget, preserveComposition: true });
-          } : undefined}
-          reloadingCatalog={previewTarget.isPending}
-          onConfirm={() => {
-            if (!mergeNovel.isPending) mergeNovel.mutate();
+          source={{
+            name: sourceNovel.name,
+            pluginName: sourceName,
           }}
-          pending={mergeNovel.isPending}
-          sourceName={sourceNovel.name}
-          sourcePluginName={sourceName}
-          summary={summary}
-          targetName={selectedTarget.novel.name}
-          targetPluginName={selectedTarget.pluginName}
+          target={{
+            name: selectedTarget.novel.name,
+            pluginName: selectedTarget.pluginName,
+          }}
+          summary={{
+            composition: compositionSummary,
+            decisions: summary,
+          }}
+          confirm={{
+            error: catalogChanged
+              ? [t("novelMerge.catalog.changed"), previewTarget.isError ? formatNovelMergeError(previewTarget.error, t) : null].filter(Boolean).join("\n")
+              : mergeNovel.isError ? formatNovelMergeError(mergeNovel.error, t) : null,
+            pending: mergeNovel.isPending,
+            onConfirm: () => {
+              if (!mergeNovel.isPending) mergeNovel.mutate();
+            },
+          }}
+          catalog={catalogChanged ? {
+            reloading: previewTarget.isPending,
+            onReload: () => {
+              if (!previewTarget.isPending) previewTarget.mutate({ ...selectedTarget, preserveComposition: true });
+            },
+          } : undefined}
         />
       )}
     </div>

@@ -11,6 +11,7 @@ import {
   MinusIcon, ResetIcon, SearchIcon, UnlinkIcon,
 } from "../ui/icons";
 import { MergeVirtualRows } from "./MergeVirtualRows";
+import type { MergeNovelIdentity } from "./MergeConfirmStep";
 import {
   createInitialComposition, excludeCompositionOrigins,
   includeSourceChapters, includeTargetChapters, moveCompositionEntries,
@@ -236,25 +237,39 @@ function SelectionPane<K extends string | number>({
   );
 }
 
-export interface MergeMapStepProps {
+export interface MergeMapSource extends MergeNovelIdentity {
+  chapters: readonly ChapterListRow[];
+}
+
+export interface MergeMapTarget extends MergeNovelIdentity {
+  chapters: readonly ChapterItem[];
+}
+
+export interface MergeMapNavigation {
   canContinue: boolean;
+  onContinue: () => void;
+}
+
+export interface MergeMapStepProps {
+  source: MergeMapSource;
+  target: MergeMapTarget;
   composition: readonly NovelMergeCompositionEntry[];
   matching: NovelMergeChapterMatching;
   onCompositionChange: (entries: NovelMergeCompositionEntry[]) => void;
-  onContinue: () => void;
-  sourceChapters: readonly ChapterListRow[];
-  sourceName: string;
-  sourcePluginName: string;
-  targetChapters: readonly ChapterItem[];
-  targetName: string;
-  targetPluginName: string;
+  navigation: MergeMapNavigation;
 }
 
 export function MergeMapStep({
-  canContinue, composition, matching, onCompositionChange, onContinue,
-  sourceChapters, sourceName, sourcePluginName,
-  targetChapters, targetName, targetPluginName,
+  source,
+  target,
+  composition,
+  matching,
+  onCompositionChange,
+  navigation,
 }: MergeMapStepProps) {
+  const { chapters: sourceChapters, name: sourceName, pluginName: sourcePluginName } = source;
+  const { chapters: targetChapters, name: targetName, pluginName: targetPluginName } = target;
+  const { canContinue, onContinue } = navigation;
   const { t } = useTranslation();
   const [selectedSources, setSelectedSources] = useState<Set<number>>(new Set());
   const [selectedTargets, setSelectedTargets] = useState<Set<string>>(new Set());

@@ -356,7 +356,7 @@ export async function applyChapterDifferences(
         if (remote.id !== difference.remote.id || remote.revision !== difference.remote.revision
           || remoteHash !== difference.remote.payloadHash) throw new Error("Server chapter changed. Compare again.");
         const query = new URLSearchParams({ pluginId: row.pluginId, novelPath: row.novelPath, chapterPath: remote.identity.chapterPath });
-        const entry = await contentServerRequest<CatalogEntry>(source.serverUrl, `/catalog/chapter?${query}`, token);
+        const entry = await contentServerRequest<CatalogEntry>(source.serverUrl, `/catalog/chapter?${query}`, { token });
         if (entry.id !== remote.id || entry.revision !== remote.revision || entry.deleted) throw new Error("Server chapter changed. Compare again.");
         if (action === "download") {
           await downloadServerChapterFromServer(entry, source.serverUrl, { token,

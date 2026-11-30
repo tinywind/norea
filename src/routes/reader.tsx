@@ -30,7 +30,12 @@ import { type ReaderSavedScrollAnchor } from "../components/reader/use-reader-pr
 import { useReaderSettings } from "../components/reader/use-reader-settings";
 import {
   ReaderContent,
+  type ReaderChromeContract,
   type ReaderContentHandle,
+  type ReaderHtmlDocumentContract,
+  type ReaderHtmlNavigationContract,
+  type ReaderSeekbarContract,
+  type ReaderSettingsContract,
 } from "../components/reader/ReaderContent";
 import { hasStoredChapterContent, listChaptersByNovel, setChapterBookmark } from "../db/queries/chapter";
 import { getNovelById } from "../db/queries/novel";
@@ -70,6 +75,8 @@ import { useReaderStore } from "../store/reader";
 import { useReaderLayoutStore } from "../store/reader-layout";
 import { OVERLAY_MOTION } from "../theme/motion";
 import "../styles/reader.css";
+
+const FULL_HEIGHT_READER_VIEWPORT = { height: "100%" } as const;
 
 interface ReaderPageProps {
   chapterId: number;
@@ -641,6 +648,71 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
     () => getReaderChromeThemeStyle(effectiveReaderAppearance),
     [effectiveReaderAppearance],
   );
+  const readerSettings = useMemo<ReaderSettingsContract>(
+    () => ({
+      appearance: effectiveReaderAppearance,
+      general: effectiveReaderGeneral,
+    }),
+    [effectiveReaderAppearance, effectiveReaderGeneral],
+  );
+  const readerChrome = useMemo<ReaderChromeContract>(
+    () => ({
+      dismissible: readerChromeDismissible,
+      visible: readerChromeVisible,
+      onToggle: handleReaderMenuTap,
+    }),
+    [handleReaderMenuTap, readerChromeDismissible, readerChromeVisible],
+  );
+  const readerSeekbar = useMemo<ReaderSeekbarContract>(
+    () => ({
+      container: seekbarContainer,
+      onActivity: handleReaderActivity,
+      onActiveChange: handleReaderSeekbarActiveChange,
+    }),
+    [handleReaderActivity, handleReaderSeekbarActiveChange, seekbarContainer],
+  );
+  const readerNavigation = useMemo<ReaderHtmlNavigationContract>(
+    () => ({
+      onBoundaryPage: handleBoundaryPage,
+      onPageIndexChange: handlePageIndexChange,
+      onProgressChange: readerProgressPersistenceReady
+        ? handleProgressChange
+        : undefined,
+      onScrollAnchorChange: readerProgressPersistenceReady
+        ? handleScrollAnchorChange
+        : undefined,
+    }),
+    [
+      handleBoundaryPage,
+      handlePageIndexChange,
+      handleProgressChange,
+      handleScrollAnchorChange,
+      readerProgressPersistenceReady,
+    ],
+  );
+  const preparedNextDocument = useMemo<ReaderHtmlDocumentContract | null>(
+    () =>
+      preparedNextChapter && currentNovel
+        ? {
+            contentKey: getReaderContentPhaseKey(preparedNextChapter.chapter.id, true),
+            html: preparedNextChapter.chapter.content ?? "",
+            initialProgress: 0,
+            localMediaContext: {
+              chapterId: preparedNextChapter.chapter.id,
+              chapterName: preparedNextChapter.chapter.name,
+              chapterNumber: preparedNextChapter.chapter.chapterNumber,
+              chapterPosition: preparedNextChapter.chapter.position,
+              novelId: currentNovel.id,
+              novelName: currentNovel.name,
+              sourceNovelId: currentNovel.sourceNovelId,
+              sourceId: currentNovel.pluginId,
+            },
+            preparedDocument: preparedNextChapter.document,
+            preparing: true,
+          }
+        : null,
+    [currentNovel, preparedNextChapter],
+  );
   const retryChapterQuery = () => {
     void chapterQuery.refetch();
   };
@@ -769,52 +841,35 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
     <PdfReaderContent
       key={readerContentKey}
       ref={contentRef}
-      appearanceSettings={effectiveReaderAppearance}
-      chromeDismissible={readerChromeDismissible}
-      chromeVisible={readerChromeVisible}
-      dataUrl={content}
-      generalSettings={effectiveReaderGeneral}
-      initialProgress={readerProgress}
-      localMediaContext={readerLocalMediaContext}
-      onToggleChrome={handleReaderMenuTap}
-      onProgressChange={
-        readerProgressPersistenceReady ? handleProgressChange : undefined
-      }
-      onPageIndexChange={handlePageIndexChange}
-      onBoundaryPage={handleBoundaryPage}
-      onSeekbarActivity={handleReaderActivity}
-      onSeekbarActiveChange={handleReaderSeekbarActiveChange}
-      seekbarContainer={seekbarContainer}
+      document={{
+        dataUrl: content,
+        initialProgress: readerProgress,
+        localMediaContext: readerLocalMediaContext,
+      }}
+      settings={readerSettings}
+      chrome={readerChrome}
+      seekbar={readerSeekbar}
+      navigation={readerNavigation}
       viewportHeight="100%"
     />
   ) : (
     <ReaderContent
       key={readerContentKey}
       ref={contentRef}
-      appearanceSettings={effectiveReaderAppearance}
-      chromeDismissible={readerChromeDismissible}
-      chromeVisible={readerChromeVisible}
-      contentKey={readerContentKey}
-      generalSettings={effectiveReaderGeneral}
-      html={content}
-      preparedDocument={readerPreparation.document}
-      initialProgress={readerProgress}
-      initialScrollAnchor={readerScrollAnchor}
-      localMediaContext={readerLocalMediaContext}
-      onToggleChrome={handleReaderMenuTap}
-      onProgressChange={
-        readerProgressPersistenceReady ? handleProgressChange : undefined
-      }
-      onScrollAnchorChange={
-        readerProgressPersistenceReady ? handleScrollAnchorChange : undefined
-      }
-      onPageIndexChange={handlePageIndexChange}
-      onBoundaryPage={handleBoundaryPage}
-      onMediaError={handleRemoteMediaError}
-      onSeekbarActivity={handleReaderActivity}
-      onSeekbarActiveChange={handleReaderSeekbarActiveChange}
-      seekbarContainer={seekbarContainer}
-      viewportHeight="100%"
+      document={{
+        contentKey: readerContentKey,
+        html: content,
+        initialProgress: readerProgress,
+        initialScrollAnchor: readerScrollAnchor,
+        localMediaContext: readerLocalMediaContext,
+        onMediaError: handleRemoteMediaError,
+        preparedDocument: readerPreparation.document,
+      }}
+      settings={readerSettings}
+      chrome={readerChrome}
+      seekbar={readerSeekbar}
+      navigation={readerNavigation}
+      viewport={FULL_HEIGHT_READER_VIEWPORT}
     />
   );
 
@@ -830,22 +885,30 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
       onWheel={handleFrequentReaderActivity}
     >
       <ReaderTopBar
-        bookmarked={Boolean(chapter?.bookmark)}
-        bookmarkDisabled={!chapter}
-        bookmarkLoading={bookmarkMutation.isPending}
-        chapterName={chapter?.name}
-        focusHandlers={chromeFocusHandlers}
-        incognitoMode={incognitoMode}
-        novelName={currentNovel?.name}
-        onBack={handleReaderBack}
-        onOpenSettings={toggleReaderSettings}
-        onRepairMedia={() => repairMediaMutation.mutate()}
-        onToggleBookmark={() => bookmarkMutation.mutate()}
-        repairMediaDisabled={!chapter || !currentNovel}
-        repairMediaLoading={repairMediaMutation.isPending}
-        repairMediaAttention={mediaRepairAttention}
-        settingsOpen={readerSettingsOpen}
-        showMediaRepair={showMediaRepair}
+        reader={{
+          chapterName: chapter?.name,
+          incognitoMode,
+          novelName: currentNovel?.name,
+        }}
+        navigation={{
+          focusHandlers: chromeFocusHandlers,
+          settingsOpen: readerSettingsOpen,
+          onBack: handleReaderBack,
+          onOpenSettings: toggleReaderSettings,
+        }}
+        bookmark={{
+          active: Boolean(chapter?.bookmark),
+          disabled: !chapter,
+          loading: bookmarkMutation.isPending,
+          onToggle: () => bookmarkMutation.mutate(),
+        }}
+        mediaRepair={{
+          attention: mediaRepairAttention,
+          disabled: !chapter || !currentNovel,
+          loading: repairMediaMutation.isPending,
+          visible: showMediaRepair,
+          onRepair: () => repairMediaMutation.mutate(),
+        }}
       />
       <Box className="norea-reader-body">
         {showChapterPanel ? (
@@ -869,27 +932,12 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
               onRepairMedia={() => repairMediaMutation.mutate()}
             />
           ) : null}
-          {preparedNextChapter && currentNovel && effectiveReaderAppearance.customJs.trim() === "" ? (
+          {preparedNextDocument && effectiveReaderAppearance.customJs.trim() === "" ? (
             <ReaderContent
-              key={getReaderContentPhaseKey(preparedNextChapter.chapter.id, true)}
-              appearanceSettings={effectiveReaderAppearance}
-              contentKey={getReaderContentPhaseKey(preparedNextChapter.chapter.id, true)}
-              generalSettings={effectiveReaderGeneral}
-              html={preparedNextChapter.chapter.content ?? ""}
-              preparedDocument={preparedNextChapter.document}
-              preparing
-              initialProgress={0}
-              localMediaContext={{
-                chapterId: preparedNextChapter.chapter.id,
-                chapterName: preparedNextChapter.chapter.name,
-                chapterNumber: preparedNextChapter.chapter.chapterNumber,
-                chapterPosition: preparedNextChapter.chapter.position,
-                novelId: currentNovel.id,
-                novelName: currentNovel.name,
-                sourceNovelId: currentNovel.sourceNovelId,
-                sourceId: currentNovel.pluginId,
-              }}
-              viewportHeight="100%"
+              key={preparedNextDocument.contentKey}
+              document={preparedNextDocument}
+              settings={readerSettings}
+              viewport={FULL_HEIGHT_READER_VIEWPORT}
             />
           ) : null}
           {showNovelEnd ? (

@@ -57,7 +57,7 @@ export function forgetContentServerCapabilities(serverUrl: string): void {
 }
 
 async function fetchCapabilities(server: string, signal?: AbortSignal): Promise<ContentCapabilities> {
-  const capabilities = await contentServerRequest<ContentCapabilities>(server, "/capabilities", undefined, "GET", undefined, signal);
+  const capabilities = await contentServerRequest<ContentCapabilities>(server, "/capabilities", signal ? { signal } : undefined);
   signal?.throwIfAborted();
   capabilitiesByServer.set(server, { capabilities, expiresAt: Date.now() + 5 * 60_000 });
   return capabilities;
@@ -101,7 +101,7 @@ export function registerContentDevice(serverUrl: string, deviceName: string, sig
       // Persist before registration so a failed response cannot create a second device.
       shared.throwIfAborted();
       const deviceKey = deviceKeyForServer(server);
-      await contentServerRequest<RegisteredDevice>(server, "/devices/register", undefined, "POST", { deviceKey, deviceName: registrationName }, shared);
+      await contentServerRequest<RegisteredDevice>(server, "/devices/register", { method: "POST", body: { deviceKey, deviceName: registrationName }, signal: shared });
       shared.throwIfAborted();
       registeredDevices.set(server, { deviceName, deviceKey });
       return deviceKey;

@@ -57,19 +57,28 @@ function validateSnapshot(value: MappingSnapshot, expected: WorkCatalogEntry): M
   return value;
 }
 
+export interface PrepareIncomingChapterNumberReconciliationRequest {
+  server: string;
+  token: string;
+  entry: WorkCatalogEntry;
+  current: NovelMetadataV1;
+  assertCurrent: () => void;
+  allowUnmappedLocalAdditions?: boolean;
+}
+
 /** Prove all replaced local identities before copying files or unioning incoming catalog keys. */
-export async function prepareIncomingChapterNumberReconciliation(
-  server: string,
-  token: string,
-  entry: WorkCatalogEntry,
-  current: NovelMetadataV1,
-  assertCurrent: () => void,
-  options: { allowUnmappedLocalAdditions?: boolean } = {},
-): Promise<IncomingChapterNumberReconciliation | undefined> {
+export async function prepareIncomingChapterNumberReconciliation({
+  server,
+  token,
+  entry,
+  current,
+  assertCurrent,
+  allowUnmappedLocalAdditions = false,
+}: PrepareIncomingChapterNumberReconciliationRequest): Promise<IncomingChapterNumberReconciliation | undefined> {
   if (!mayHaveIncomingChapterNumberChanges(current, entry.metadata)) return;
   let capabilities: { chapterNumberReconciliationVersion?: number; chapterNumberMappingsVersion?: number };
   try {
-    capabilities = await contentServerRequest(server, "/capabilities", token);
+    capabilities = await contentServerRequest(server, "/capabilities", { token });
   } catch (error) {
     // A legacy server without this capability endpoint cannot have committed the
     // new renumber protocol; retain its ordinary partial-catalog merge behavior.
@@ -86,7 +95,7 @@ export async function prepareIncomingChapterNumberReconciliation(
   }
 
   const path = "/works/" + entry.id + "/chapter-number-mappings";
-  const proof = validateSnapshot(await contentServerRequest<MappingSnapshot>(server, path, token), entry);
+  const proof = validateSnapshot(await contentServerRequest<MappingSnapshot>(server, path, { token }), entry);
   assertCurrent();
   if (!proof.mappings.length) return; // Partial catalogs are legitimate without a recorded renumber.
 
@@ -116,7 +125,7 @@ export async function prepareIncomingChapterNumberReconciliation(
       }
       continue;
     }
-    const addedChapter = options.allowUnmappedLocalAdditions && !newNumbers.has(number) && matches.length === 1
+    const addedChapter = allowUnmappedLocalAdditions && !newNumbers.has(number) && matches.length === 1
       ? matches[0]
       : undefined;
     if (!addedChapter || addedChapter.path.startsWith("norea-folder:") || mappedPaths.has(addedChapter.path)) {
@@ -153,7 +162,7 @@ export async function prepareIncomingChapterNumberReconciliation(
       assertCurrent();
       // SAF preparation can take time. Recheck the opaque server revision and
       // exact proof before committing the local catalog, without a second POST.
-      const latest = validateSnapshot(await contentServerRequest<MappingSnapshot>(server, path, token), entry);
+      const latest = validateSnapshot(await contentServerRequest<MappingSnapshot>(server, path, { token }), entry);
       assertCurrent();
       if (latest.work.revision !== proof.work.revision || canonical(latest.mappings) !== canonical(proof.mappings)) {
         throw new Error("The server chapter number proof changed while local storage was prepared.");

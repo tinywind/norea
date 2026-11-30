@@ -126,20 +126,20 @@ it.each(["metadata", "cover"])("keeps a work deleted during its %s upload exclud
     return result;
   });
 
-  await syncWorkMetadata("http://server", "device", true, undefined, true);
+  await syncWorkMetadata("http://server", "device", { upload: true, rescan: true });
   expect(remote?.novel.name).toBe("Other work");
   expect(local.map(work => work.metadata.novel.name)).toEqual(["Book", "Other work"]);
   expect(JSON.parse(memory.get("norea-content-works:http://server")!).deleted[id]).toBe(true);
   if (phase === "metadata") expect(vi.mocked(nativeFetch).mock.calls.filter(([url, init]) => String(url).endsWith(`/works/${id}/cover`) && init?.method === "PUT")).toHaveLength(0);
   const before = puts;
-  await syncWorkMetadata("http://server", "device", true, undefined, true);
+  await syncWorkMetadata("http://server", "device", { upload: true, rescan: true });
   expect(puts - before).toBe(1);
 });
 
 it("uploads metadata and cover without any downloaded chapter and skips unchanged uploads", async () => {
   const chapters = { "1": "Opening", "2": "Not downloaded", "1000": "Latest chapter" };
   local = [{ directory: "contents/example/book", metadata: { ...metadata(), chapters } }];
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(remote?.chapters).toEqual(chapters);
   expect(remote).not.toHaveProperty("updatedAt");
   expect(remote?.novel.rating).toBe(4.5);
@@ -147,12 +147,12 @@ it("uploads metadata and cover without any downloaded chapter and skips unchange
   expect(remote?.novel.author).toBe("Author");
   const changed = vi.fn();
   window.addEventListener("norea-content-state-changed", changed);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(puts).toBe(1);
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
   expect(changed).not.toHaveBeenCalled();
   local = []; memory.clear(); revisions.clear(); localCovers.clear();
-  await syncWorkMetadata("http://server", "device", false);
+  await syncWorkMetadata("http://server", "device", { upload: false });
   expect(local).toEqual([]);
 });
 
@@ -162,7 +162,7 @@ it("does not upload an old file over the last indexed metadata and names it inst
   vi.mocked(readWorkMetadataSyncFiles).mockResolvedValue(files);
   vi.mocked(readWorkMetadataSyncFile).mockResolvedValue(files[0]!);
   local[0]!.metadata = metadata("Older title");
-  const result = await syncWorkMetadata("http://server", "device", true);
+  const result = await syncWorkMetadata("http://server", "device", { upload: true });
   expect(result.changedOutsideCache).toEqual(["Older title"]);
   expect(remote).toBeUndefined();
 });
@@ -172,14 +172,14 @@ it("retains populated local fields during a sparse server catalog update", async
   saved.novel.artist = "Saved artist";
   saved.chapters = { "1": "Opening" };
   local = [{ directory: "contents/example/book", metadata: saved }];
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   remote = {
     ...metadata("New title"),
     novel: { ...metadata("New title").novel, author: "", artist: " \t ", summary: null, status: "", genres: null, rating: null },
     chapters: { "2": "Second" },
   };
   sequence++;
-  await syncWorkMetadata("http://server", "device", false);
+  await syncWorkMetadata("http://server", "device", { upload: false });
   expect(local[0].metadata).toEqual({
     ...saved,
     novel: { ...saved.novel, name: "New title" },
@@ -190,7 +190,7 @@ it("retains populated local fields during a sparse server catalog update", async
 
   remote = { ...remote, novel: { ...remote.novel, summary: "Updated summary", rating: 0 } };
   sequence++;
-  await syncWorkMetadata("http://server", "device", false);
+  await syncWorkMetadata("http://server", "device", { upload: false });
   expect(local[0].metadata.novel).toEqual({ ...saved.novel, name: "New title", summary: "Updated summary", rating: 0 });
 });
 
@@ -203,18 +203,18 @@ it("keeps local metadata after server work deletion and restores only on explici
     if (url.pathname.endsWith("/works")) return Response.json({ items: Number(url.searchParams.get("after")) < 1 ? [{ id, sequence: 1, deleted: true, metadata: metadata(), hasCover: false }] : [], cursor: 1, hasMore: false });
     return original(input, init);
   });
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(puts).toBe(0);
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
   expect(local).toHaveLength(1);
-  await syncWorkMetadata("http://server", "device", true, undefined, true);
+  await syncWorkMetadata("http://server", "device", { upload: true, rescan: true });
   expect(puts).toBe(1);
   expect(nativeFetch).toHaveBeenCalledWith(`http://server/api/v1/works/${id}?restore=true`, expect.objectContaining({ method: "PUT" }));
 });
 
 it("records an app-initiated work deletion without advancing past unseen changes or touching local files", async () => {
   local = [{ directory: "contents/example/book", metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   const originalLocal = structuredClone(local);
   const id = await contentWorkId(metadata().identity);
   const key = "norea-content-works:http://server";
@@ -224,7 +224,7 @@ it("records an app-initiated work deletion without advancing past unseen changes
   expect(saved.cursor).toBe(cursor);
   expect(await canPullWorkMetadata("http://server", (await readWorkMetadataSyncFiles())[0], await workMetadataFingerprint(metadata(), new Uint8Array([1, 2, 3])))).toBe(false);
   remote = undefined;
-  expect((await syncWorkMetadata("http://server", "device", true)).deletedWorks).toEqual(new Set([id]));
+  expect((await syncWorkMetadata("http://server", "device", { upload: true })).deletedWorks).toEqual(new Set([id]));
   expect(puts).toBe(1);
   expect(local).toEqual(originalLocal);
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
@@ -237,13 +237,13 @@ it("keeps explicitly deleted work excluded after reloading sync caches and resca
   memory.delete("norea-content-works:http://server/");
   memory.delete("norea-content-works:http://server");
 
-  expect((await syncWorkMetadata("http://server", "device", true, undefined, true)).deletedWorks).toEqual(new Set([id]));
-  expect((await syncWorkMetadata("http://server", "device", true, undefined, true)).deletedWorks).toEqual(new Set([id]));
+  expect((await syncWorkMetadata("http://server", "device", { upload: true, rescan: true })).deletedWorks).toEqual(new Set([id]));
+  expect((await syncWorkMetadata("http://server", "device", { upload: true, rescan: true })).deletedWorks).toEqual(new Set([id]));
   expect(puts).toBe(0);
   expect(remote).toBeUndefined();
   expect(local).toHaveLength(1);
 
-  await syncWorkMetadata("http://other-server", "device", true, undefined, true);
+  await syncWorkMetadata("http://other-server", "device", { upload: true, rescan: true });
   expect(puts).toBe(1);
 });
 
@@ -257,7 +257,7 @@ it("excludes an explicitly deleted work by plugin-owned ID across source-path al
   remote = original;
   sequence = 1;
 
-  const { deletedWorks: excluded } = await syncWorkMetadata("http://server", "device", true, undefined, true);
+  const { deletedWorks: excluded } = await syncWorkMetadata("http://server", "device", { upload: true, rescan: true });
 
   expect(excluded).toEqual(new Set([id, aliasId]));
   expect(puts).toBe(0);
@@ -271,7 +271,7 @@ it("lifts an explicit deletion exclusion when a newer server restoration arrives
   remote = metadata();
   sequence = 2;
 
-  expect((await syncWorkMetadata("http://server", "device", false, undefined, true)).deletedWorks).toEqual(new Set());
+  expect((await syncWorkMetadata("http://server", "device", { upload: false, rescan: true })).deletedWorks).toEqual(new Set());
   expect(await readServerWorkDeletionExclusions("http://server")).toEqual(new Set());
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
   expect(local).toEqual([]);
@@ -284,7 +284,7 @@ it("lifts a legacy explicit deletion exclusion when the server restores the work
   remote = metadata("Restored on server");
   sequence = 5;
 
-  const result = await syncWorkMetadata("http://server", "device", true);
+  const result = await syncWorkMetadata("http://server", "device", { upload: true });
 
   expect(result.deletedWorks).toEqual(new Set());
   expect(await readServerWorkDeletionExclusions("http://server")).toEqual(new Set());
@@ -300,7 +300,7 @@ it("keeps a migration hold excluded even when a newer non-deleted server revisio
   remote = metadata("Restored on server");
   sequence = 2;
 
-  const result = await syncWorkMetadata("http://server", "device", true, undefined, true);
+  const result = await syncWorkMetadata("http://server", "device", { upload: true, rescan: true });
 
   expect(result.deletedWorks).toEqual(new Set([id]));
   expect(await readServerWorkDeletionExclusions("http://server")).toEqual(new Set(["contents/example/book"]));
@@ -320,7 +320,7 @@ it("records an explicit exclusion without rewriting the active synchronization c
   expect(failed).toBe(false);
   vi.mocked(writeWorkSyncCache).mockImplementation(save);
 
-  expect((await syncWorkMetadata("http://server", "device", true, undefined, true)).deletedWorks).toEqual(new Set([id]));
+  expect((await syncWorkMetadata("http://server", "device", { upload: true, rescan: true })).deletedWorks).toEqual(new Set([id]));
   expect(puts).toBe(0);
 });
 
@@ -345,7 +345,7 @@ it("tracks a remote work without requesting its advertised cover", async () => {
     if (url.pathname.endsWith("/works")) return Response.json({ items: [{ id, sequence: 1, metadata: metadata(), hasCover: true }], cursor: 1, hasMore: false });
     return new Response(null, { status: 404 });
   });
-  const { deletedWorks } = await syncWorkMetadata("http://server", "device", true);
+  const { deletedWorks } = await syncWorkMetadata("http://server", "device", { upload: true });
   expect(deletedWorks.has(id)).toBe(false);
   expect(nativeFetch).toHaveBeenCalledOnce();
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
@@ -354,7 +354,7 @@ it("tracks a remote work without requesting its advertised cover", async () => {
 
 it("does not grant restore permission to active works during a rescan", async () => {
   local = [{ directory: "contents/example/book", metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true, undefined, true);
+  await syncWorkMetadata("http://server", "device", { upload: true, rescan: true });
   const writes = vi.mocked(nativeFetch).mock.calls.filter(([, init]) => init?.method === "PUT");
   expect(writes.length).toBeGreaterThan(0);
   expect(writes.every(([url]) => !String(url).includes("restore=true"))).toBe(true);
@@ -362,12 +362,12 @@ it("does not grant restore permission to active works during a rescan", async ()
 
 it("does not traverse work files or read covers during an unchanged sync", async () => {
   local = [{ directory: "contents/example/book", metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
+  await syncWorkMetadata("http://server", "device", { upload: true });
   vi.mocked(listStoredNovelMetadata).mockClear();
   vi.mocked(readStoredNovelMetadata).mockClear();
   vi.mocked(readStoredNovelCover).mockClear();
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(listStoredNovelMetadata).not.toHaveBeenCalled();
   expect(readStoredNovelMetadata).not.toHaveBeenCalled();
   expect(readStoredNovelCover).not.toHaveBeenCalled();
@@ -375,7 +375,7 @@ it("does not traverse work files or read covers during an unchanged sync", async
 });
 
 it("does not enumerate an empty local store during a normal sync", async () => {
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(listStoredNovelMetadata).not.toHaveBeenCalled();
   expect(readStoredNovelMetadata).not.toHaveBeenCalled();
   expect(readStoredNovelCover).not.toHaveBeenCalled();
@@ -384,13 +384,13 @@ it("does not enumerate an empty local store during a normal sync", async () => {
 it("reads only the changed work on an incremental upload", async () => {
   const other = metadata("Other"); other.identity.novelPath = "/other"; other.identity.novelId = "other";
   local = [{ directory: "contents/example/book", metadata: metadata() }, { directory: "contents/example/other", metadata: other }];
-  await syncWorkMetadata("http://server", "device", true);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
+  await syncWorkMetadata("http://server", "device", { upload: true });
   local[0].metadata.novel.name = "Changed locally";
   vi.mocked(listStoredNovelMetadata).mockClear();
   vi.mocked(readStoredNovelMetadata).mockClear();
   vi.mocked(readStoredNovelCover).mockClear();
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(listStoredNovelMetadata).not.toHaveBeenCalled();
   expect(readStoredNovelMetadata).toHaveBeenCalledExactlyOnceWith("contents/example/book");
   expect(readStoredNovelCover).toHaveBeenCalledExactlyOnceWith("contents/example/book", local[0].metadata);
@@ -405,9 +405,9 @@ it("retries a cover upload after metadata publication succeeds but cover publica
     if (fail && String(input).endsWith("/cover") && init?.method === "PUT") return Promise.resolve(new Response(null, { status: 503 }));
     return request(input, init);
   });
-  await expect(syncWorkMetadata("http://server", "device", true)).rejects.toThrow("503");
+  await expect(syncWorkMetadata("http://server", "device", { upload: true })).rejects.toThrow("503");
   fail = false;
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(remoteCover).toEqual(new Uint8Array([1, 2, 3]));
   expect(puts).toBe(2);
 });
@@ -415,43 +415,43 @@ it("retries a cover upload after metadata publication succeeds but cover publica
 it("uploads changed cover bytes with an unchanged metadata document", async () => {
   const directory = "contents/example/book";
   local = [{ directory, metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
+  await syncWorkMetadata("http://server", "device", { upload: true });
   localCovers.set(directory, new Uint8Array([7, 8]));
   revisions.set(directory, 2);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(remoteCover).toEqual(new Uint8Array([7, 8]));
 });
 
 it("uploads a successful source refresh even when its metadata and cover are unchanged", async () => {
   const directory = "contents/example/book";
   local = [{ directory, metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   revisions.set(directory, 2);
   const fingerprint = await workMetadataFingerprint(local[0].metadata, new Uint8Array([1, 2, 3]));
   expect(await canPullWorkMetadata("http://server", await readWorkMetadataSyncFile(local[0].metadata.identity), fingerprint)).toBe(false);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(puts).toBe(2);
   expect(await canPullWorkMetadata("http://server", await readWorkMetadataSyncFile(local[0].metadata.identity), fingerprint)).toBe(true);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(puts).toBe(2);
 });
 
 it.each(["metadata", "cover"])("keeps an unchanged refresh pending after its %s upload fails", async failedPart => {
   const directory = "contents/example/book";
   local = [{ directory, metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   revisions.set(directory, 2);
   const request = vi.mocked(nativeFetch).getMockImplementation()!;
   vi.mocked(nativeFetch).mockImplementation((input, init) => {
     if (init?.method === "PUT" && String(input).endsWith("/cover") === (failedPart === "cover")) return Promise.resolve(new Response(null, { status: 503 }));
     return request(input, init);
   });
-  await expect(syncWorkMetadata("http://server", "device", true)).rejects.toThrow("503");
+  await expect(syncWorkMetadata("http://server", "device", { upload: true })).rejects.toThrow("503");
   const fingerprint = await workMetadataFingerprint(local[0].metadata, new Uint8Array([1, 2, 3]));
   expect(await canPullWorkMetadata("http://server", await readWorkMetadataSyncFile(local[0].metadata.identity), fingerprint)).toBe(false);
   vi.mocked(nativeFetch).mockImplementation(request);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(await canPullWorkMetadata("http://server", await readWorkMetadataSyncFile(local[0].metadata.identity), fingerprint)).toBe(true);
   expect(puts).toBe(failedPart === "cover" ? 3 : 2);
 });
@@ -459,7 +459,7 @@ it.each(["metadata", "cover"])("keeps an unchanged refresh pending after its %s 
 it("requires another upload for a refresh completed during an unchanged metadata upload", async () => {
   const directory = "contents/example/book";
   local = [{ directory, metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   revisions.set(directory, 2);
   const request = vi.mocked(nativeFetch).getMockImplementation()!;
   let refresh = true;
@@ -470,10 +470,10 @@ it("requires another upload for a refresh completed during an unchanged metadata
     }
     return request(input, init);
   });
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   const fingerprint = await workMetadataFingerprint(local[0].metadata, new Uint8Array([1, 2, 3]));
   expect(await canPullWorkMetadata("http://server", await readWorkMetadataSyncFile(local[0].metadata.identity), fingerprint)).toBe(false);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(puts).toBe(3);
   expect(await canPullWorkMetadata("http://server", await readWorkMetadataSyncFile(local[0].metadata.identity), fingerprint)).toBe(true);
 });
@@ -491,8 +491,8 @@ it("retains a local change made while an upload is in flight for the next sync",
     }
     return request(input, init);
   });
-  await syncWorkMetadata("http://server", "device", true);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(remote?.novel.name).toBe("Edited during upload");
   expect(remoteCover).toEqual(new Uint8Array([9]));
   expect(puts).toBe(2);
@@ -500,21 +500,21 @@ it("retains a local change made while an upload is in flight for the next sync",
 
 it("reads authoritative files and covers on an explicit rescan", async () => {
   local = [{ directory: "contents/example/book", metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
+  await syncWorkMetadata("http://server", "device", { upload: true });
   localCovers.set(local[0].directory, new Uint8Array([9]));
   vi.mocked(listStoredNovelMetadata).mockClear();
-  await syncWorkMetadata("http://server", "device", true, undefined, true);
+  await syncWorkMetadata("http://server", "device", { upload: true, rescan: true });
   expect(listStoredNovelMetadata).toHaveBeenCalledOnce();
   expect(remoteCover).toEqual(new Uint8Array([9]));
 });
 
 it("does not read local files or upload a server-only work in the next unchanged sync", async () => {
   remote = metadata(); remoteCover = new Uint8Array([4, 5, 6]); sequence = 2;
-  await syncWorkMetadata("http://server", "device", false);
+  await syncWorkMetadata("http://server", "device", { upload: false });
   vi.mocked(readStoredNovelMetadata).mockClear();
   vi.mocked(readStoredNovelCover).mockClear();
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(listStoredNovelMetadata).not.toHaveBeenCalled();
   expect(readStoredNovelMetadata).not.toHaveBeenCalled();
   expect(readStoredNovelCover).not.toHaveBeenCalled();
@@ -524,22 +524,22 @@ it("does not read local files or upload a server-only work in the next unchanged
 it("keeps a removed work absent even when its old sync journal remains", async () => {
   remote = metadata(); remoteCover = new Uint8Array([4]); sequence = 2;
   revisions.set("contents/example/book", 40);
-  await syncWorkMetadata("http://server", "device", false);
+  await syncWorkMetadata("http://server", "device", { upload: false });
   expect(revisions.get("contents/example/book")).toBe(40);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(puts).toBe(0);
 });
 
 it("accepts a later server revision after an opened work records its remote installation", async () => {
   local = [{ directory: "contents/example/book", metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   const opened = metadata("Opened server revision");
   await runWorkMetadataSyncOperation("http://server", async () => {
     const stored = await installStoredNovelMetadata(opened, new Uint8Array([1, 2, 3]));
     await recordInstalledWorkMetadata("http://server", stored!, true);
   });
   remote = metadata("Newest server revision"); sequence++;
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(local[0].metadata.novel.name).toBe("Newest server revision");
   expect(remote.novel.name).toBe("Newest server revision");
   expect(puts).toBe(1);
@@ -567,7 +567,7 @@ it("retains a cover-only local edit immediately after remote installation", asyn
   await recordInstalledWorkMetadata("http://server", stored, true);
   localCovers.set(stored.directory, new Uint8Array([9]));
   revisions.set(stored.directory, stored.syncFile.revision + 1);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(localCovers.get(local[0].directory)).toEqual(new Uint8Array([9]));
   expect(remoteCover).toEqual(new Uint8Array([9]));
   expect(puts).toBe(1);
@@ -576,7 +576,7 @@ it("retains a cover-only local edit immediately after remote installation", asyn
 it.each([true, false])("keeps server-only works and covers off the device during sync (upload: %s)", async upload => {
   remote = metadata(); remoteCover = new Uint8Array([4, 5, 6]); sequence = 2;
   const changed = vi.fn(); window.addEventListener("norea-content-state-changed", changed);
-  await syncWorkMetadata("http://server", "device", upload);
+  await syncWorkMetadata("http://server", "device", { upload });
   expect(local).toEqual([]);
   expect(localCovers.size).toBe(0);
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
@@ -587,17 +587,17 @@ it.each([true, false])("keeps server-only works and covers off the device during
 it("rejects inferred work identities instead of merging folder-name aliases", async () => {
   remote = { ...metadata(), identity: { pluginId: "example", novelId: "book", novelPath: "norea-folder:Book-book" } };
   sequence = 1;
-  await expect(syncWorkMetadata("http://server", "device", false)).rejects.toThrow();
+  await expect(syncWorkMetadata("http://server", "device", { upload: false })).rejects.toThrow();
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
 });
 
 it("preserves a local metadata edit when an older remote update arrives", async () => {
   local = [{ directory: "contents/example/book", metadata: metadata() }];
   remote = metadata(); sequence = 1;
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   local[0].metadata.novel.name = "Locally edited";
   remote = metadata("Remote older edit"); sequence++;
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(local[0].metadata.novel.name).toBe("Locally edited");
   expect(remote?.novel.name).toBe("Locally edited");
 });
@@ -605,12 +605,12 @@ it("preserves a local metadata edit when an older remote update arrives", async 
 it("protects a refreshed local document until its newer metadata is uploaded", async () => {
   const directory = "contents/example/book";
   local = [{ directory, metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   local[0].metadata.novel.summary = "Refreshed source summary";
   revisions.set(directory, 2);
   const fingerprint = await workMetadataFingerprint(local[0].metadata, new Uint8Array([1, 2, 3]));
   expect(await canPullWorkMetadata("http://server", await readWorkMetadataSyncFile(local[0].metadata.identity), fingerprint)).toBe(false);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
   expect(remote?.novel.summary).toBe("Refreshed source summary");
   expect(await canPullWorkMetadata("http://server", await readWorkMetadataSyncFile(local[0].metadata.identity), fingerprint)).toBe(true);
@@ -620,7 +620,7 @@ it("continues past an unavailable remote cover without installing a work or ackn
   remote = metadata(); remoteCover = new Uint8Array([4]); sequence = 1;
   const request = vi.mocked(nativeFetch).getMockImplementation()!;
   vi.mocked(nativeFetch).mockImplementation((input, init) => String(input).endsWith("/cover") ? Promise.resolve(new Response(null, { status: 503 })) : request(input, init));
-  await syncWorkMetadata("http://server", "device", false);
+  await syncWorkMetadata("http://server", "device", { upload: false });
   expect(local).toEqual([]);
   expect(JSON.parse([...memory.values()][0])).toMatchObject({ cursor: 1, fingerprints: {}, fileVersions: {} });
 });
@@ -631,7 +631,7 @@ it("uses the local file index and checkpoints a work page without installing rem
     return { id: await contentWorkId(value.identity), sequence: index + 1, metadata: value, hasCover: false };
   }));
   vi.mocked(nativeFetch).mockResolvedValue(Response.json({ items: entries, cursor: 100, hasMore: false }));
-  await syncWorkMetadata("http://server", "device", false);
+  await syncWorkMetadata("http://server", "device", { upload: false });
   expect(listStoredNovelMetadata).not.toHaveBeenCalled();
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
   expect(writeWorkSyncCache).toHaveBeenCalledTimes(1);
@@ -658,20 +658,20 @@ it.each([false, true])("advances past repeated remote revisions without installi
     const cursor = items.at(-1)?.sequence ?? after;
     return Response.json({ items, cursor, hasMore: cursor < 3 });
   });
-  await syncWorkMetadata("http://server", "device", false);
+  await syncWorkMetadata("http://server", "device", { upload: false });
   expect(local).toEqual([]);
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
   expect(vi.mocked(nativeFetch).mock.calls.some(([input]) => String(input).endsWith("/cover"))).toBe(false);
   expect(listStoredNovelMetadata).not.toHaveBeenCalled();
   expect(JSON.parse([...memory.values()][0]).cursor).toBe(3);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(vi.mocked(nativeFetch).mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
 });
 
 it.each([false, true])("does not replay an old missing-cover revision over an acknowledged upload (separate pages: %s)", async separatePages => {
   const directory = "contents/example/book";
   local = [{ directory, metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   const id = await contentWorkId(metadata().identity);
   const latest = metadata("Latest server title");
   const entries = [
@@ -687,20 +687,20 @@ it.each([false, true])("does not replay an old missing-cover revision over an ac
     const cursor = items.at(-1)?.sequence ?? after;
     return Response.json({ items, cursor, hasMore: cursor < 3 });
   });
-  await syncWorkMetadata("http://server", "device", false);
+  await syncWorkMetadata("http://server", "device", { upload: false });
   expect(local[0].metadata).toEqual(latest);
   expect(installStoredNovelMetadata).toHaveBeenCalledOnce();
   expect(vi.mocked(nativeFetch).mock.calls.filter(([input]) => String(input).endsWith("/cover"))).toHaveLength(1);
   expect(await canPullWorkMetadata("http://server", await readWorkMetadataSyncFile(latest.identity),
     await workMetadataFingerprint(latest, new Uint8Array([1, 2, 3])))).toBe(true);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(vi.mocked(nativeFetch).mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
 });
 
 it("retains a source refresh completed while later history pages are loading", async () => {
   const directory = "contents/example/book";
   local = [{ directory, metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   const id = await contentWorkId(metadata().identity);
   vi.mocked(nativeFetch).mockClear().mockImplementation(async input => {
     const url = new URL(String(input));
@@ -710,7 +710,7 @@ it("retains a source refresh completed while later history pages are loading", a
     revisions.set(directory, 2);
     return Response.json({ items: [{ id, sequence: 2, metadata: metadata("Server title"), hasCover: true }], cursor: 2, hasMore: false });
   });
-  await syncWorkMetadata("http://server", "device", false);
+  await syncWorkMetadata("http://server", "device", { upload: false });
   expect(local[0].metadata.novel.name).toBe("Book");
   expect(await canPullWorkMetadata("http://server", await readWorkMetadataSyncFile(metadata().identity),
     await workMetadataFingerprint(metadata(), new Uint8Array([1, 2, 3])))).toBe(false);
@@ -726,10 +726,10 @@ it("retries a failed second catalog page without advancing the cursor or install
     if (!after) return Response.json({ items: [{ id, sequence: 1, metadata: first, hasCover: true }], cursor: 1, hasMore: true });
     return fail ? new Response(null, { status: 503 }) : Response.json({ items: [], cursor: 2, hasMore: false });
   });
-  await expect(syncWorkMetadata("http://server", "device", false)).rejects.toThrow("503");
+  await expect(syncWorkMetadata("http://server", "device", { upload: false })).rejects.toThrow("503");
   expect(writeWorkSyncCache).not.toHaveBeenCalled();
   fail = false;
-  await syncWorkMetadata("http://server", "device", false);
+  await syncWorkMetadata("http://server", "device", { upload: false });
   expect(JSON.parse([...memory.values()][0]).cursor).toBe(2);
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
 });
@@ -743,8 +743,11 @@ it("does not install gathered history or advance the cursor after cancellation b
     cancelled = true;
     return Response.json({ items: [{ id, sequence: 2, metadata: metadata(), hasCover: true }], cursor: 2, hasMore: false });
   });
-  await expect(syncWorkMetadata("http://server", "device", false, () => {
-    if (cancelled) throw new Error("Content sync cancelled");
+  await expect(syncWorkMetadata("http://server", "device", {
+    upload: false,
+    assertCurrent: () => {
+      if (cancelled) throw new Error("Content sync cancelled");
+    },
   })).rejects.toThrow("Content sync cancelled");
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
   expect(writeWorkSyncCache).not.toHaveBeenCalled();
@@ -753,7 +756,7 @@ it("does not install gathered history or advance the cursor after cancellation b
 it("does not reimport a merged source whose original server copy is still pending", async () => {
   remote = metadata(); sequence = 1;
   vi.mocked(listNovelMigrations).mockResolvedValue([{ source: remote.identity, status: "pending" }] as never);
-  await syncWorkMetadata("http://server", "device-key", false);
+  await syncWorkMetadata("http://server", "device-key", { upload: false });
   expect(installStoredNovelMetadata).not.toHaveBeenCalled();
   expect(local).toEqual([]);
 });
@@ -783,7 +786,7 @@ it("shares the work metadata cache across trailing-slash server URLs and preserv
   localCovers.set(directory, null);
   revisions.set(directory, 2);
 
-  await syncWorkMetadata("http://server/", "device", true);
+  await syncWorkMetadata("http://server/", "device", { upload: true });
 
   expect([...memory.keys()]).toEqual(["norea-content-works:http://server"]);
   expect(remote?.novel.name).toBe("Edited locally");
@@ -805,7 +808,7 @@ it.each([
   stored.novel.status = localStatus;
   local = [{ directory: "contents/example/book", metadata: stored }];
 
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
 
   expect(remote?.novel.status).toBe(expectedStatus);
   expect(local[0]!.metadata.novel.status).toBe(localStatus);
@@ -819,7 +822,7 @@ it("keeps a canonical server status when merging a legacy local status from the 
   stored.novel.status = "\uC5F0\uC7AC\uC911";
   local = [{ directory: "contents/example/book", metadata: stored }];
 
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
 
   expect(remote?.novel.status).toBe("Completed");
 });
@@ -829,13 +832,13 @@ it("skips uploading non-library browse-only works until they become upload-eligi
   local = [{ directory: "contents/example/book", metadata: stored, uploadEligible: false }];
   localCovers.set("contents/example/book", null);
 
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
 
   expect(puts).toBe(0);
   expect(remote).toBeUndefined();
 
   local[0]!.uploadEligible = true;
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
 
   expect(puts).toBe(1);
   expect(remote?.novel.name).toBe("Book");
@@ -844,8 +847,8 @@ it("skips uploading non-library browse-only works until they become upload-eligi
 it.each([false, true])("pulls server work metadata, new chapters, status, and cover updates for a synced local work (upload: %s)", async upload => {
   const directory = "contents/example/book";
   local = [{ directory, metadata: { ...metadata(), chapters: { "1": "Ch 1", "52": "Ch 52" } } }];
-  await syncWorkMetadata("http://server", "device", true);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(puts).toBe(1);
 
   remote = {
@@ -858,7 +861,7 @@ it.each([false, true])("pulls server work metadata, new chapters, status, and co
 
   const changed = vi.fn();
   window.addEventListener("norea-content-state-changed", changed);
-  await syncWorkMetadata("http://server", "device", upload);
+  await syncWorkMetadata("http://server", "device", { upload });
 
   expect(local[0]!.metadata.novel).toMatchObject({
     status: "Completed",
@@ -873,19 +876,19 @@ it.each([false, true])("pulls server work metadata, new chapters, status, and co
   // A cover-only update with unchanged novel.json also pulls onto the local work.
   remoteCover = new Uint8Array([4, 5, 6]);
   sequence++;
-  await syncWorkMetadata("http://server", "device", upload);
+  await syncWorkMetadata("http://server", "device", { upload });
   expect(localCovers.get(directory)).toEqual(new Uint8Array([4, 5, 6]));
   expect(puts).toBe(1);
 
   // Subsequent unchanged upload sync does not re-upload pulled state.
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(puts).toBe(1);
 });
 
 it("keeps an unchanged source refresh or local edit completed during a remote cover download", async () => {
   const directory = "contents/example/book";
   local = [{ directory, metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   remote = metadata("Remote edit");
   sequence++;
   const request = vi.mocked(nativeFetch).getMockImplementation()!;
@@ -893,11 +896,11 @@ it("keeps an unchanged source refresh or local edit completed during a remote co
     if (String(input).endsWith("/cover") && init?.method === "GET") revisions.set(directory, 2);
     return request(input, init);
   });
-  await syncWorkMetadata("http://server", "device", false);
+  await syncWorkMetadata("http://server", "device", { upload: false });
   expect(local[0]!.metadata.novel.name).toBe("Book");
 
   vi.mocked(nativeFetch).mockImplementation(request);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
   expect(remote?.novel.name).toBe("Book");
   expect(puts).toBe(2);
 });
@@ -905,8 +908,8 @@ it("keeps an unchanged source refresh or local edit completed during a remote co
 it("does not advance the cursor when downloading a cover for an existing local work fails", async () => {
   const directory = "contents/example/book";
   local = [{ directory, metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
+  await syncWorkMetadata("http://server", "device", { upload: true });
   const baselineCursor = JSON.parse(memory.get("norea-content-works:http://server")!).cursor;
 
   remote = { ...remote!, chapters: { "1": "New chapter" } };
@@ -919,12 +922,12 @@ it("does not advance the cursor when downloading a cover for an existing local w
       ? Promise.resolve(new Response(null, { status: 503 }))
       : request(input, init));
 
-  await expect(syncWorkMetadata("http://server", "device", false)).rejects.toThrow("503");
+  await expect(syncWorkMetadata("http://server", "device", { upload: false })).rejects.toThrow("503");
   expect(JSON.parse(memory.get("norea-content-works:http://server")!).cursor).toBe(baselineCursor);
   expect(local[0]!.metadata.chapters).toEqual({});
 
   failCover = false;
-  await syncWorkMetadata("http://server", "device", false);
+  await syncWorkMetadata("http://server", "device", { upload: false });
   expect(JSON.parse(memory.get("norea-content-works:http://server")!).cursor).toBe(sequence);
   expect(local[0]!.metadata.chapters).toEqual({ "1": "New chapter" });
   expect(localCovers.get(directory)).toEqual(new Uint8Array([9, 8, 7]));
@@ -933,8 +936,8 @@ it("does not advance the cursor when downloading a cover for an existing local w
 it("marks a local work deleted when its remote cover and work both return 404 during pull", async () => {
   const directory = "contents/example/book";
   local = [{ directory, metadata: metadata() }];
-  await syncWorkMetadata("http://server", "device", true);
-  await syncWorkMetadata("http://server", "device", true);
+  await syncWorkMetadata("http://server", "device", { upload: true });
+  await syncWorkMetadata("http://server", "device", { upload: true });
   const id = await contentWorkId(metadata().identity);
   const nextSeq = sequence + 1;
   vi.mocked(nativeFetch).mockImplementation(async input => {
@@ -945,7 +948,7 @@ it("marks a local work deleted when its remote cover and work both return 404 du
     return new Response(null, { status: 404 });
   });
 
-  const { deletedWorks } = await syncWorkMetadata("http://server", "device", false);
+  const { deletedWorks } = await syncWorkMetadata("http://server", "device", { upload: false });
 
   expect(deletedWorks.has(id)).toBe(true);
   expect(local[0]!.metadata.novel.name).toBe("Book");

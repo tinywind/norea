@@ -51,8 +51,9 @@ it("offers rename and delete only for categories the user created, beside the ro
   const $ = load(renderToStaticMarkup(
     <MantineProvider>
       <CategoryList
-        activeId={null} entries={entries} error={new Error("SQLITE_BUSY")} loading={false}
-        onCreate={vi.fn()} onDelete={vi.fn()} onRename={vi.fn()} onSelect={vi.fn()}
+        actions={{ onCreate: vi.fn(), onDelete: vi.fn(), onRename: vi.fn() }}
+        categories={{ activeId: null, entries, error: new Error("SQLITE_BUSY"), loading: false }}
+        onSelect={vi.fn()}
       />
     </MantineProvider>,
   ));
@@ -79,14 +80,18 @@ it("adds drag handles and reorder controls only for multiple manual categories w
   const $ = load(renderToStaticMarkup(
     <MantineProvider>
       <CategoryList
-        activeId={4}
-        entries={multipleEntries}
-        error={null}
-        loading={false}
-        onCreate={vi.fn()}
-        onDelete={vi.fn()}
-        onRename={vi.fn()}
-        onReorder={vi.fn()}
+        actions={{
+          onCreate: vi.fn(),
+          onDelete: vi.fn(),
+          onRename: vi.fn(),
+          onReorder: vi.fn(),
+        }}
+        categories={{
+          activeId: 4,
+          entries: multipleEntries,
+          error: null,
+          loading: false,
+        }}
         onSelect={vi.fn()}
       />
     </MantineProvider>,
@@ -114,16 +119,20 @@ it("disables category drag handles while a reorder mutation is pending", () => {
   const $ = load(renderToStaticMarkup(
     <MantineProvider>
       <CategoryList
-        activeId={null}
-        entries={multipleEntries}
-        error={null}
-        loading={false}
-        onCreate={vi.fn()}
-        onDelete={vi.fn()}
-        onRename={vi.fn()}
-        onReorder={vi.fn()}
+        actions={{
+          onCreate: vi.fn(),
+          onDelete: vi.fn(),
+          onRename: vi.fn(),
+          onReorder: vi.fn(),
+          reordering: true,
+        }}
+        categories={{
+          activeId: null,
+          entries: multipleEntries,
+          error: null,
+          loading: false,
+        }}
         onSelect={vi.fn()}
-        reordering
       />
     </MantineProvider>,
   ));
@@ -183,14 +192,18 @@ it("invokes onReorder on drag end and overflow move actions", async () => {
 
   function Probe() {
     tree = CategoryList({
-      activeId: null,
-      entries: multipleEntries,
-      error: null,
-      loading: false,
-      onCreate: vi.fn(),
-      onDelete: vi.fn(),
-      onRename: vi.fn(),
-      onReorder,
+      actions: {
+        onCreate: vi.fn(),
+        onDelete: vi.fn(),
+        onRename: vi.fn(),
+        onReorder,
+      },
+      categories: {
+        activeId: null,
+        entries: multipleEntries,
+        error: null,
+        loading: false,
+      },
       onSelect: vi.fn(),
     });
     return null;

@@ -87,13 +87,24 @@ vi.mock("./use-reader-progress", () => ({ useReaderProgress: (options: unknown) 
 } }));
 
 const document = prepareReaderDocument("<p>Next chapter</p>", false);
-function render(preparing: boolean, overrides: Partial<ComponentProps<typeof ReaderContent>> = {}) {
+interface RenderOverrides {
+  appearanceSettings?: ReaderAppearanceSettings;
+  generalSettings?: ReaderGeneralSettings;
+}
+function render(preparing: boolean, overrides: RenderOverrides = {}) {
   const props: ComponentProps<typeof ReaderContent> = {
-    html: document.html, preparedDocument: document, contentKey: "2:stored", preparing,
-    appearanceSettings: { ...mocks.appearance, customJs: "container.customCalls += 1;" },
-    generalSettings: { ...mocks.general, keepScreenOn: true, autoScroll: true, pageReader: false },
-    onProgressChange: vi.fn(), onScrollAnchorChange: vi.fn(), onPageIndexChange: vi.fn(), onBoundaryPage: vi.fn(),
-    viewportHeight: "100%", ...overrides,
+    document: { html: document.html, preparedDocument: document, contentKey: "2:stored", preparing },
+    settings: {
+      appearance: overrides.appearanceSettings ?? { ...mocks.appearance, customJs: "container.customCalls += 1;" },
+      general: overrides.generalSettings ?? { ...mocks.general, keepScreenOn: true, autoScroll: true, pageReader: false },
+    },
+    navigation: {
+      onProgressChange: vi.fn(),
+      onScrollAnchorChange: vi.fn(),
+      onPageIndexChange: vi.fn(),
+      onBoundaryPage: vi.fn(),
+    },
+    viewport: { height: "100%" },
   };
   const tree = (ReaderContent as unknown as (props: ComponentProps<typeof ReaderContent>, ref: null) => ReactNode)(props, null);
   mocks.effects.forEach(effect => effect());
@@ -168,7 +179,7 @@ it("also suspends effects when the reader page itself is inactive", () => {
 describe("prepared layout invalidation", () => {
   it("includes viewport, font, mode, spacing, CSS, and completed media/font revisions", () => {
     const keys = new Set<string>();
-    const capture = (overrides: Partial<ComponentProps<typeof ReaderContent>> = {}) => {
+    const capture = (overrides: RenderOverrides = {}) => {
       render(true, overrides);
       keys.add(mocks.progress.mock.lastCall![0].layoutRestoreKey);
     };

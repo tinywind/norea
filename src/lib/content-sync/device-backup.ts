@@ -75,7 +75,7 @@ async function accessWithCapabilities(
   signal?: AbortSignal,
 ): Promise<{ token: string; capabilities: ContentCapabilities }> {
   assertServer(server);
-  const capabilities = await contentServerRequest<ContentCapabilities>(server, "/capabilities", undefined, "GET", undefined, signal);
+  const capabilities = await contentServerRequest<ContentCapabilities>(server, "/capabilities", signal ? { signal } : undefined);
   assertServer(server);
   if (capabilities.apiVersion !== 1 || capabilities.packageVersion !== 1 || capabilities.authentication !== "device-key" || capabilities.deviceBackupVersion !== 1) {
     throw new DeviceBackupError("unsupported");
@@ -90,7 +90,7 @@ async function access(server: string, signal?: AbortSignal): Promise<string> {
 export async function listDeviceBackups(serverUrl: string, signal?: AbortSignal): Promise<DeviceBackupEntry[]> {
   const server = normalizeContentServerUrl(serverUrl);
   const token = await access(server, signal);
-  const response = await contentServerRequest<{ items: unknown[] }>(server, "/device-backups", token, "GET", undefined, signal);
+  const response = await contentServerRequest<{ items: unknown[] }>(server, "/device-backups", { token, ...(signal ? { signal } : {}) });
   assertServer(server);
   if (!Array.isArray(response.items) || !response.items.every(validEntry) ||
       new Set(response.items.map(entry => entry.deviceName)).size !== response.items.length) {

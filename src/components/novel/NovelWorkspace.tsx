@@ -32,27 +32,39 @@ import {
 } from "./novel-detail-model";
 import { NovelDownloadSheet } from "./NovelActions";
 
-interface NovelWorkspaceProps {
-  allowSourceAccess: boolean;
-  hasServerSource?: boolean;
-  /** Assigned categories and their edit action, shown under the title. */
-  categoryChips?: ReactNode;
-  chapters: ChapterListRow[];
-  chapterStats: ReturnType<typeof getNovelChapterStats> | undefined;
+export interface NovelWorkspaceSource {
+  allowAccess: boolean;
+  hasServer?: boolean;
+  name: string;
+}
+
+export interface NovelWorkspaceChapters {
+  items: ChapterListRow[];
+  stats: ReturnType<typeof getNovelChapterStats> | undefined;
   /** Shown over the cover while the source is checked for new chapters. */
-  checkingNewChapters?: boolean;
+  checkingNew?: boolean;
   downloadStatuses: ReadonlyMap<number, ChapterDownloadStatus>;
-  lastReadChapterId: number | undefined;
-  libraryBusy: boolean;
-  novel: NovelDetailRecord;
+  lastReadId: number | undefined;
   /** Offline state of a novel with a download goal in effect, as its library card shows it. */
   offlineState?: DownloadGoalOfflineState;
+}
+
+export interface NovelWorkspaceActions {
+  libraryBusy: boolean;
   onRead: (chapter: ChapterListRow, options?: { fromStart?: boolean }) => void;
   onSelectGenre: (genre: string) => void;
   /** Starts chapter selection for a one-time download. */
   onSelectChapters: () => void;
   onToggleLibrary: () => void;
-  sourceName: string;
+}
+
+interface NovelWorkspaceProps {
+  novel: NovelDetailRecord;
+  source: NovelWorkspaceSource;
+  chapters: NovelWorkspaceChapters;
+  actions: NovelWorkspaceActions;
+  /** Assigned categories and their edit action, shown under the title. */
+  categoryChips?: ReactNode;
   titleRef?: Ref<HTMLHeadingElement>;
 }
 
@@ -61,24 +73,29 @@ interface NovelWorkspaceProps {
  * download and from-start actions, and the clamped summary with genres.
  */
 export function NovelWorkspace({
-  allowSourceAccess,
-  hasServerSource = false,
-  categoryChips,
-  chapters,
-  chapterStats,
-  checkingNewChapters = false,
-  downloadStatuses,
-  lastReadChapterId,
-  libraryBusy,
   novel,
-  offlineState,
-  onRead,
-  onSelectGenre,
-  onSelectChapters,
-  onToggleLibrary,
-  sourceName,
+  source,
+  chapters: chapterData,
+  actions,
+  categoryChips,
   titleRef,
 }: NovelWorkspaceProps) {
+  const { allowAccess: allowSourceAccess, hasServer: hasServerSource = false, name: sourceName } = source;
+  const {
+    items: chapters,
+    stats: chapterStats,
+    checkingNew: checkingNewChapters = false,
+    downloadStatuses,
+    lastReadId: lastReadChapterId,
+    offlineState,
+  } = chapterData;
+  const {
+    libraryBusy,
+    onRead,
+    onSelectGenre,
+    onSelectChapters,
+    onToggleLibrary,
+  } = actions;
   const { t } = useTranslation();
   const titleId = useId();
   const [downloadSheetOpen, setDownloadSheetOpen] = useState(false);

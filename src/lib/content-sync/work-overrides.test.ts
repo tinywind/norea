@@ -55,7 +55,7 @@ const novel = (id: number, name: string) => {
   mocks.novels.set(JSON.stringify(["plugin", `/${name}`]), row);
   return row;
 };
-const requests = () => mocks.request.mock.calls.map(([, path, , method]) => `${method} ${path}`);
+const requests = () => mocks.request.mock.calls.map(([, path, options]) => `${options?.method ?? "GET"} ${path}`);
 
 beforeEach(() => {
   resetWorkOverrideSupportForTests();
@@ -65,7 +65,7 @@ beforeEach(() => {
 
 function server(options: { supported?: boolean; supportCover?: boolean; pages?: unknown[]; put?: (path: string, body: WorkOverrideV1) => unknown; get?: (path: string) => unknown }) {
   const pages = [...(options.pages ?? [{ items: [], cursor: 0, hasMore: false }])];
-  mocks.request.mockImplementation(async (_server: string, path: string, _token: unknown, method: string, body: WorkOverrideV1) => {
+  mocks.request.mockImplementation(async (_server: string, path: string, requestOptions?: { method?: string; body?: WorkOverrideV1 }) => {
     if (path === "/capabilities") {
       if (options.supported === false) return {};
       return {
@@ -74,7 +74,7 @@ function server(options: { supported?: boolean; supportCover?: boolean; pages?: 
       };
     }
     if (path.startsWith("/work-overrides?")) return pages.shift() ?? { items: [], cursor: Number(/after=(\d+)/.exec(path)![1]), hasMore: false };
-    if (method === "PUT") return options.put!(path, body);
+    if (requestOptions?.method === "PUT") return options.put!(path, requestOptions.body!);
     return options.get!(path);
   });
 }

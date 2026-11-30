@@ -3,9 +3,7 @@ import { useId, useMemo, useState } from "react";
 import { Checkbox, Radio, Stack, Text, TextInput } from "@mantine/core";
 import { useTranslation } from "../../i18n";
 import type {
-  ServerCategorySummary,
-  ServerSourceSummary,
-  ServerStatusSummary,
+  ServerCatalogFilters,
   ServerTagSummary,
   ServerWorkFilter,
 } from "../../lib/content-sync/browse";
@@ -30,18 +28,22 @@ const QUICK_STATUSES: readonly NovelStatusValue[] = [
 /** Sentinel checkbox value for uncategorized works; real user-state category IDs forbid `$`. */
 const UNCATEGORIZED_VALUE = "$uncategorized";
 
+const EMPTY_CATALOG_FILTERS: ServerCatalogFilters = {
+  categories: [],
+  sources: [],
+  statuses: [],
+  tags: [],
+  uncategorizedCount: 0,
+};
+
 export type ServerBrowseFilterSelection = Omit<ServerWorkFilter, "query">;
 
 interface ServerBrowseFiltersProps {
-  categories: readonly ServerCategorySummary[];
+  catalogFilters: ServerCatalogFilters | undefined;
   filter: ServerBrowseFilterSelection;
   filtersLoading: boolean;
   onChange: (filter: Partial<ServerBrowseFilterSelection>) => void;
   sourceName: (id: string) => string;
-  sources: readonly ServerSourceSummary[];
-  statuses: readonly ServerStatusSummary[];
-  tags: readonly ServerTagSummary[];
-  uncategorizedCount: number;
 }
 
 /**
@@ -50,16 +52,14 @@ interface ServerBrowseFiltersProps {
  * filter grids for categories, canonical publication statuses, sources, and searchable tags.
  */
 export function ServerBrowseFilters({
-  categories,
+  catalogFilters,
   filter,
   filtersLoading,
   onChange,
   sourceName,
-  sources,
-  statuses,
-  tags,
-  uncategorizedCount,
 }: ServerBrowseFiltersProps) {
+  const { categories, sources, statuses, tags, uncategorizedCount } =
+    catalogFilters ?? EMPTY_CATALOG_FILTERS;
   const { t } = useTranslation();
   const [opened, setOpened] = useState(false);
   const [tagSearch, setTagSearch] = useState("");

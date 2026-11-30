@@ -105,7 +105,7 @@ it("refreshes only the opened work and retains locally known chapters", async ()
 it("skips metadata and cover transfers on 304 while refreshing chapter availability", async () => {
   vi.mocked(contentServerRequest).mockResolvedValue(undefined);
   expect(await syncServerNovelOnOpen(42)).toEqual({ changed: true, metadataInstalled: false, chaptersAffected: 1 });
-  expect(vi.mocked(contentServerRequest).mock.calls[0]?.[7]).toEqual({
+  expect(vi.mocked(contentServerRequest).mock.calls[0]?.[2]).toMatchObject({
     headers: { "If-None-Match": expect.stringMatching(/^"[a-f0-9]{64}"$/) }, acceptNotModified: true,
   });
   expect(mocks.cover).not.toHaveBeenCalled();

@@ -356,18 +356,55 @@ export function LibraryPage({ active = true }: LibraryPageProps) {
     },
     [reorderCategoriesMutation],
   );
-  const categoryListProps = {
-    activeId: selectedCategoryId,
-    entries: categoryEntries,
-    error: categories.error,
-    loading: categories.isLoading,
-    onCreate: openCreateCategory,
-    onDelete: setCategoryDeleteTarget,
-    onRename: openRenameCategory,
-    onReorder: handleReorderCategories,
-    onSelect: setSelectedCategoryId,
-    reordering: reorderCategoriesMutation.isPending,
-  };
+  const categoryListState = useMemo(
+    () => ({
+      activeId: selectedCategoryId,
+      entries: categoryEntries,
+      error: categories.error,
+      loading: categories.isLoading,
+    }),
+    [categories.error, categories.isLoading, categoryEntries, selectedCategoryId],
+  );
+  const categoryActions = useMemo(
+    () => ({
+      onCreate: openCreateCategory,
+      onDelete: setCategoryDeleteTarget,
+      onRename: openRenameCategory,
+      onReorder: handleReorderCategories,
+      reordering: reorderCategoriesMutation.isPending,
+    }),
+    [
+      handleReorderCategories,
+      openCreateCategory,
+      openRenameCategory,
+      reorderCategoriesMutation.isPending,
+      setCategoryDeleteTarget,
+    ],
+  );
+  const libraryGridDisplay = useMemo(
+    () => ({
+      displayMode,
+      novelsPerRow,
+      showDownloadBadges,
+      showNumberBadges,
+      showUnreadBadges,
+    }),
+    [displayMode, novelsPerRow, showDownloadBadges, showNumberBadges, showUnreadBadges],
+  );
+  const libraryGridSelection = useMemo(
+    () => ({
+      selectedIds,
+      selectionMode,
+    }),
+    [selectedIds, selectionMode],
+  );
+  const libraryGridActions = useMemo(
+    () => ({
+      onActivate: handleActivate,
+      onLongPress: handleLongPress,
+    }),
+    [handleActivate, handleLongPress],
+  );
   const assignableCategories = manualCategories.filter(
     (category) => category.id !== UNCATEGORIZED_CATEGORY_ID,
   );
@@ -419,15 +456,21 @@ export function LibraryPage({ active = true }: LibraryPageProps) {
             />
           ) : (
           <LibraryAppBar
+            actions={{
+              onManageCategories: () => setCategoryManagerOpen(true),
+              onOpenViewOptions: () => openViewOptions("display"),
+            }}
             categoryTabs={categoryTabs}
-            onManageCategories={() => setCategoryManagerOpen(true)}
-            onOpenViewOptions={() => openViewOptions("display")}
-            onRefresh={() => metadataRefreshMutation.mutate()}
-            onSearchChange={setSearch}
             overflowItems={overflowItems}
-            refreshDisabled={summary.totalNovels === 0}
-            refreshing={metadataRefreshMutation.isPending}
-            search={search}
+            refresh={{
+              disabled: summary.totalNovels === 0,
+              onRefresh: () => metadataRefreshMutation.mutate(),
+              refreshing: metadataRefreshMutation.isPending,
+            }}
+            search={{
+              onChange: setSearch,
+              value: search,
+            }}
             wide={wide}
           />
           )}
@@ -437,7 +480,11 @@ export function LibraryPage({ active = true }: LibraryPageProps) {
               aria-label={t("categories.title")}
               className="norea-library-categories"
             >
-              <CategoryList {...categoryListProps} />
+              <CategoryList
+                actions={categoryActions}
+                categories={categoryListState}
+                onSelect={setSelectedCategoryId}
+              />
             </aside>
           ) : null}
           <section
@@ -486,18 +533,12 @@ export function LibraryPage({ active = true }: LibraryPageProps) {
               ) : rows.length > 0 ? (
                 <>
                   <LibraryGrid
+                    actions={libraryGridActions}
+                    display={libraryGridDisplay}
                     novels={rows}
-                    displayMode={displayMode}
-                    novelsPerRow={novelsPerRow}
-                    selectedCategoryId={selectedCategoryId}
-                    showDownloadBadges={showDownloadBadges}
-                    showUnreadBadges={showUnreadBadges}
-                    showNumberBadges={showNumberBadges}
                     offlineStates={offlineStates}
-                    selectedIds={selectedIds}
-                    selectionMode={selectionMode}
-                    onActivate={handleActivate}
-                    onLongPress={handleLongPress}
+                    selectedCategoryId={selectedCategoryId}
+                    selection={libraryGridSelection}
                   />
                   {novels.hasNextPage ? (
                     <div className="norea-library-load-more">
@@ -623,25 +664,29 @@ export function LibraryPage({ active = true }: LibraryPageProps) {
       </PageFrame>
 
       <CategoryManager
-        {...categoryListProps}
+        actions={categoryActions}
+        categories={categoryListState}
         onClose={() => setCategoryManagerOpen(false)}
+        onSelect={setSelectedCategoryId}
         opened={active && categoryManagerOpen}
       />
 
       <LibraryViewOptions
-        activeSourceId={selectedSourceId}
-        counts={tagSummary}
+        filters={{
+          activeSourceId: selectedSourceId,
+          counts: tagSummary,
+          onSourceChange: setSelectedSourceId,
+          sources: sourceRows,
+          sourcesLoading: sourceFilters.isLoading,
+          statuses: statusFilters.data ?? [],
+          statusesLoading: statusFilters.isLoading,
+          tags: tagFilters.data ?? [],
+          tagsLoading: tagFilters.isLoading,
+        }}
         onClose={() => setViewOptionsOpen(false)}
-        onSourceChange={setSelectedSourceId}
         onTabChange={setViewOptionsTab}
         opened={active && viewOptionsOpen}
-        sources={sourceRows}
-        sourcesLoading={sourceFilters.isLoading}
-        statuses={statusFilters.data ?? []}
-        statusesLoading={statusFilters.isLoading}
         tab={viewOptionsTab}
-        tags={tagFilters.data ?? []}
-        tagsLoading={tagFilters.isLoading}
       />
       <LibraryDownloadSheet
         applying={downloadOnceMutation.isPending}

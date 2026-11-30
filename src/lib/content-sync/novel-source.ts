@@ -181,7 +181,7 @@ export async function tryDownloadServerChapter(
       deadline.throwIfAborted();
       let entry: CatalogEntry;
       try {
-        entry = await contentServerRequest<CatalogEntry>(serverUrl, `/catalog/chapter?${query}`, token, "GET", undefined, deadline);
+        entry = await contentServerRequest<CatalogEntry>(serverUrl, `/catalog/chapter?${query}`, { token, signal: deadline });
       } catch (error) {
         deadline.throwIfAborted();
         if (error instanceof ContentServerError && error.status === 404) return null;

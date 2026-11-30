@@ -83,7 +83,7 @@ vi.mock("../components/reader/use-reader-chapter-navigation", () => ({ useReader
   handleReaderBack: noop, handleBackToNovel: noop, openAdjacent: noop, openChapter: noop,
 }) }));
 vi.mock("../components/reader/ReaderContent", () => ({ ReaderContent: (props: Record<string, unknown>) => {
-  const key = String(props.contentKey);
+  const key = String((props.document as { contentKey?: unknown } | undefined)?.contentKey);
   const instance = useRef({});
   mocks.mounted.set(key, { instance: instance.current, props });
   useImperativeHandle(props.ref as Ref<unknown>, () => ({ completeIfAtEnd: vi.fn() }));
@@ -112,18 +112,25 @@ afterEach(async () => { await harness.unmount(); vi.clearAllMocks(); });
 it("promotes the same prepared ReaderContent instance instead of mounting a new page", async () => {
   await harness.render(<Probe />);
   const prepared = mocks.mounted.get("2:stored")!;
-  expect(prepared.props.preparing).toBe(true);
+  const preparedDoc = prepared.props.document as { preparing?: boolean };
+  const preparedNav = prepared.props.navigation as {
+    onProgressChange?: unknown;
+    onPageIndexChange?: unknown;
+    onBoundaryPage?: unknown;
+  } | undefined;
+  expect(preparedDoc.preparing).toBe(true);
   expect(prepared.props.ref).toBeUndefined();
-  expect(prepared.props.onProgressChange).toBeUndefined();
-  expect(prepared.props.onPageIndexChange).toBeUndefined();
-  expect(prepared.props.onBoundaryPage).toBeUndefined();
+  expect(preparedNav?.onProgressChange).toBeUndefined();
+  expect(preparedNav?.onPageIndexChange).toBeUndefined();
+  expect(preparedNav?.onBoundaryPage).toBeUndefined();
   expect(mocks.mounted.size).toBe(2);
   mocks.chapterId = 2; mocks.preparedId = 3;
   await harness.render(<Probe />);
-  expect(mocks.mounted.get("2:stored")!.instance).toBe(prepared.instance);
+  const promoted = mocks.mounted.get("2:stored")!;
+  expect(promoted.instance).toBe(prepared.instance);
   expect(mocks.mounts.get("2:stored")).toBe(1);
-  expect(mocks.mounted.get("2:stored")!.props.preparing).toBeUndefined();
-  expect(mocks.mounted.get("2:stored")!.props.onProgressChange).toBeTypeOf("function");
+  expect((promoted.props.document as { preparing?: boolean }).preparing).toBeUndefined();
+  expect((promoted.props.navigation as { onProgressChange?: unknown }).onProgressChange).toBeTypeOf("function");
   expect([...mocks.mounted.keys()]).toEqual(["2:stored", "3:stored"]);
   expect(collectElements(mocks.tree).filter(element => element.type === ReaderContent)).toHaveLength(2);
   expect(mocks.persist).not.toHaveBeenCalled();
@@ -146,8 +153,8 @@ it("keeps the current instance while replacement preparation is pending and drop
 
 it("provides the menu tap to ReaderContent in normal and full-page modes", async () => {
   await harness.render(<Probe />);
-  expect(mocks.mounted.get("1:stored")!.props.onToggleChrome).toBeTypeOf("function");
+  expect((mocks.mounted.get("1:stored")!.props.chrome as { onToggle?: unknown }).onToggle).toBeTypeOf("function");
   mocks.fullPageReader = true;
   await harness.render(<Probe />);
-  expect(mocks.mounted.get("1:stored")!.props.onToggleChrome).toBeTypeOf("function");
+  expect((mocks.mounted.get("1:stored")!.props.chrome as { onToggle?: unknown }).onToggle).toBeTypeOf("function");
 });

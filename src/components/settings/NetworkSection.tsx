@@ -651,25 +651,28 @@ export function NetworkSection({ isBusy }: { isBusy: boolean }) {
             </SettingsFieldRow>
           </SettingsAdvancedGroup>
           <PluginVpnFinder
-            connectionError={visibleStatusError}
-            connectionPhase={displayPhase}
-            connectionTarget={status?.profile?.remoteHost ?? null}
+            connection={{
+              error: visibleStatusError,
+              onApplyAndConnect: applyAndConnectFinderServer,
+              onCancel: disconnect,
+              pendingCandidateId:
+                vpnOperation?.kind === "finder"
+                  ? vpnOperation.candidateId
+                  : null,
+              phase: displayPhase,
+              target: status?.profile?.remoteHost ?? null,
+            }}
             disabled={finderDisabled}
             disabledReason={finderDisabledReason}
-            onApplyAndConnect={applyAndConnectFinderServer}
-            onCancelConnection={disconnect}
             onClose={() => setFinderOpen(false)}
-            onVerdictChange={updateServerVerdict}
             opened={finderOpen}
-            pendingCandidateId={
-              vpnOperation?.kind === "finder"
-                ? vpnOperation.candidateId
-                : null
-            }
-            verdictControlsDisabled={verdictControlsDisabled}
-            verdictDisabledReason={verdictDisabledReason}
-            verdictSavingIps={verdictSavingIps}
-            verdicts={verdicts}
+            verdicts={{
+              byIp: verdicts,
+              disabled: verdictControlsDisabled,
+              disabledReason: verdictDisabledReason,
+              onChange: updateServerVerdict,
+              savingIps: verdictSavingIps,
+            }}
           />
         </>
       )}

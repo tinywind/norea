@@ -81,17 +81,12 @@ function renderMapStep(overrides: Partial<Parameters<typeof MergeMapStep>[0]> = 
   };
   return render(
     <MergeMapStep
-      canContinue
+      source={{ chapters: sources, name: "Old Home", pluginName: "Source A" }}
+      target={{ chapters: targetChapters, name: "New Home", pluginName: "Source B" }}
       composition={createInitialComposition(sources, targetChapters, matching)}
       matching={matching}
-      onContinue={vi.fn()}
       onCompositionChange={vi.fn()}
-      sourceChapters={sources}
-      sourceName="Old Home"
-      sourcePluginName="Source A"
-      targetChapters={targetChapters}
-      targetName="New Home"
-      targetPluginName="Source B"
+      navigation={{ canContinue: true, onContinue: vi.fn() }}
       {...overrides}
     />,
   );
@@ -154,7 +149,12 @@ describe("MergeMapStep", () => {
     const sources = Array.from({ length: 2000 }, (_, index) => sourceChapter(index + 1, String(index + 1)));
     const targets = sources.map(source => ({ chapterNumber: Number(source.chapterNumber), name: `Target ${source.chapterNumber}`, path: `/t/${source.id}` }));
     const matching = { ambiguous: [], matched: sources.map(source => ({ sourceChapterId: source.id, targetChapterPath: `/t/${source.id}` })), unmatchedSourceChapterIds: [] };
-    const $ = renderMapStep({ sourceChapters: sources, targetChapters: targets, matching, composition: createInitialComposition(sources, targets, matching) });
+    const $ = renderMapStep({
+      source: { chapters: sources, name: "Old Home", pluginName: "Source A" },
+      target: { chapters: targets, name: "New Home", pluginName: "Source B" },
+      matching,
+      composition: createInitialComposition(sources, targets, matching),
+    });
     $(".norea-compose-pane").each((_, pane) => {
       expect($(pane).find("button.norea-compose-row").length).toBeGreaterThan(0);
       expect($(pane).find("button.norea-compose-row").length).toBeLessThan(60);
@@ -166,9 +166,17 @@ describe("MergeMapStep", () => {
 
 describe("MergeConfirmStep", () => {
   it("offers a catalog reload and blocks migration when the reviewed list changed", () => {
-    const $ = render(<MergeConfirmStep error="Catalog changed" onConfirm={vi.fn()} onReloadCatalog={vi.fn()} pending={false}
-      sourceName="Old Home" sourcePluginName="Source A" targetName="New Home" targetPluginName="Source B"
-      summary={{ copyChoices: 0, downloadsMoved: 0, downloadsRemoved: 0, excluded: 0, mapped: 1, readDropped: 0, readMoved: 0 }} />);
+    const $ = render(
+      <MergeConfirmStep
+        source={{ name: "Old Home", pluginName: "Source A" }}
+        target={{ name: "New Home", pluginName: "Source B" }}
+        summary={{
+          decisions: { copyChoices: 0, downloadsMoved: 0, downloadsRemoved: 0, excluded: 0, mapped: 1, readDropped: 0, readMoved: 0 },
+        }}
+        confirm={{ error: "Catalog changed", onConfirm: vi.fn(), pending: false }}
+        catalog={{ onReload: vi.fn() }}
+      />,
+    );
     expect($("[role=alert] button").text()).toBe("novelMerge.catalog.reload");
     expect($(".norea-merge-footer button").attr("disabled")).toBeDefined();
   });
@@ -176,22 +184,20 @@ describe("MergeConfirmStep", () => {
   it("names both novels and lists the counts before execution", () => {
     const $ = render(
       <MergeConfirmStep
-        error={null}
-        onConfirm={vi.fn()}
-        pending={false}
-        sourceName="Old Home"
-        sourcePluginName="Source A"
+        source={{ name: "Old Home", pluginName: "Source A" }}
+        target={{ name: "New Home", pluginName: "Source B" }}
         summary={{
-          copyChoices: 0,
-          downloadsMoved: 3,
-          downloadsRemoved: 1,
-          excluded: 2,
-          mapped: 10,
-          readDropped: 0,
-          readMoved: 4,
+          decisions: {
+            copyChoices: 0,
+            downloadsMoved: 3,
+            downloadsRemoved: 1,
+            excluded: 2,
+            mapped: 10,
+            readDropped: 0,
+            readMoved: 4,
+          },
         }}
-        targetName="New Home"
-        targetPluginName="Source B"
+        confirm={{ error: null, onConfirm: vi.fn(), pending: false }}
       />,
     );
     const counts = $("dl div")
@@ -212,31 +218,34 @@ describe("MergeConfirmStep", () => {
 });
 
 describe("MergeChooseStep", () => {
-  const baseProps = {
-    noTargetPlugins: false,
-    onCancelSearch: vi.fn(),
-    onContinue: vi.fn(),
-    onPick: vi.fn(),
-    onSearch: vi.fn(),
-    onSearchTextChange: vi.fn(),
-    pluginsError: null,
-    previewError: null,
-    previewingKey: null,
-    results: [
-      {
-        novels: [{ name: "Same Novel", path: "/n/1" }],
-        pluginId: "b",
-        pluginName: "Source B",
-      },
-      { error: "timed out", novels: [], pluginId: "c", pluginName: "Source C" },
-    ],
-    searchError: null,
-    searchSettled: true,
-    searchText: "Same Novel",
-    searching: false,
-    selectedKey: null,
-    sourceName: "Source A",
-    waitingSources: [],
+  const baseProps: Parameters<typeof MergeChooseStep>[0] = {
+    source: { name: "Source A" },
+    plugins: { empty: false, error: null },
+    search: {
+      error: null,
+      results: [
+        {
+          novels: [{ name: "Same Novel", path: "/n/1" }],
+          pluginId: "b",
+          pluginName: "Source B",
+        },
+        { error: "timed out", novels: [], pluginId: "c", pluginName: "Source C" },
+      ],
+      searching: false,
+      settled: true,
+      text: "Same Novel",
+      waitingSources: [],
+      onCancel: vi.fn(),
+      onSubmit: vi.fn(),
+      onTextChange: vi.fn(),
+    },
+    selection: {
+      previewError: null,
+      previewingKey: null,
+      selectedKey: null,
+      onContinue: vi.fn(),
+      onPick: vi.fn(),
+    },
   };
 
   it("lists results as buttons and collapses failed sources", () => {
@@ -248,7 +257,12 @@ describe("MergeChooseStep", () => {
   });
 
   it("lets a running search be cancelled", () => {
-    const $ = render(<MergeChooseStep {...baseProps} searchSettled={false} searching />);
+    const $ = render(
+      <MergeChooseStep
+        {...baseProps}
+        search={{ ...baseProps.search, settled: false, searching: true }}
+      />,
+    );
 
     expect($("[role=status] button").text()).toBe("common.cancel");
   });
@@ -257,9 +271,12 @@ describe("MergeChooseStep", () => {
     const $ = render(
       <MergeChooseStep
         {...baseProps}
-        searchSettled={false}
-        searching
-        waitingSources={[{ id: "d", name: "Source D" }]}
+        search={{
+          ...baseProps.search,
+          settled: false,
+          searching: true,
+          waitingSources: [{ id: "d", name: "Source D" }],
+        }}
       />,
     );
 
@@ -267,7 +284,12 @@ describe("MergeChooseStep", () => {
   });
 
   it("marks the selected target and offers to continue with it", () => {
-    const $ = render(<MergeChooseStep {...baseProps} selectedKey="b:/n/1" />);
+    const $ = render(
+      <MergeChooseStep
+        {...baseProps}
+        selection={{ ...baseProps.selection, selectedKey: "b:/n/1" }}
+      />,
+    );
 
     expect($("button.norea-merge-result-row").attr("aria-current")).toBe("true");
     expect($(".norea-merge-footer button").text()).toBe("novelMerge.continue");

@@ -17,29 +17,40 @@ import { EditIcon } from "../ui/icons";
 import { ResponsiveSheet } from "../ui/ResponsiveSheet";
 import { StatusAlert } from "../ui/StatusAlert";
 
+export interface NovelCategoryEditorTarget {
+  id: number;
+  name: string;
+  initialCategories?: readonly LibraryNovelCategory[];
+}
+
+export type NovelCategoryEditorSheet =
+  | {
+      mode?: "inline";
+      opened: boolean;
+      onOpen: () => void;
+      onClose: () => void;
+    }
+  | {
+      /** Renders only the sheet, for a caller that opens it from elsewhere (a toast action). */
+      mode: "sheet-only";
+      opened: boolean;
+      onClose: () => void;
+    };
+
 interface NovelCategoryEditorProps {
   active: boolean;
-  initialCategories?: readonly LibraryNovelCategory[];
-  novelId: number;
-  novelName: string;
-  onCloseSheet: () => void;
-  onOpenSheet: () => void;
-  sheetOpen: boolean;
-  /** Renders only the sheet, for a caller that opens it from elsewhere (a toast action). */
-  sheetOnly?: boolean;
+  novel: NovelCategoryEditorTarget;
+  sheet: NovelCategoryEditorSheet;
 }
 
 /** Lists assigned categories and opens their shared editor. */
 export function NovelCategoryEditor({
   active,
-  initialCategories,
-  novelId,
-  novelName,
-  onCloseSheet,
-  onOpenSheet,
-  sheetOpen,
-  sheetOnly = false,
+  novel,
+  sheet,
 }: NovelCategoryEditorProps) {
+  const { id: novelId, name: novelName, initialCategories } = novel;
+  const { opened: sheetOpen, onClose: onCloseSheet } = sheet;
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -110,7 +121,7 @@ export function NovelCategoryEditor({
 
   return (
     <>
-      {sheetOnly ? null : (
+      {sheet.mode === "sheet-only" ? null : (
         <div className="norea-novel-categories">
           {assignedCategories.length > 0 ? (
             <ul className="norea-novel-category-names">
@@ -121,7 +132,7 @@ export function NovelCategoryEditor({
               ))}
             </ul>
           ) : null}
-          <IconButton aria-haspopup="dialog" label={t("categories.editWork")} onClick={onOpenSheet}>
+          <IconButton aria-haspopup="dialog" label={t("categories.editWork")} onClick={sheet.onOpen}>
             <EditIcon />
           </IconButton>
         </div>

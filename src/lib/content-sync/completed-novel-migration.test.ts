@@ -63,11 +63,12 @@ beforeEach(() => {
   mocks.write.mockImplementation(async (server: string, opId: string, value: unknown) => {
     cache.set("norea-completed-migration:" + JSON.stringify([server, opId]), JSON.stringify(value));
   });
-  mocks.request.mockImplementation(async (_server, path, _token, method, body) => {
+  mocks.request.mockImplementation(async (_server, path, options) => {
     if (path === "/capabilities") return { workMigrationReconcileVersion: 1 };
     if (path === "/works/source-work/migration-snapshot") return structuredClone(source);
     if (path === "/works/target-work/migration-snapshot") return structuredClone(target);
-    if (path === "/works/source-work/migration-reconcile" && method === "POST") {
+    if (path === "/works/source-work/migration-reconcile" && options?.method === "POST") {
+      const body = options.body;
       const saved = [...cache.values()].map(value => JSON.parse(value)).find(value => value.request);
       expect(saved.request).toEqual(body);
       lastRequest = structuredClone(body);
@@ -146,7 +147,7 @@ it("does not re-create a retired source that is already missing", async () => {
 it("preserves a conflict and reports it without changing any local migration decisions", async () => {
   const original = mocks.request.getMockImplementation()!;
   mocks.request.mockImplementation(async (...args) => {
-    if (args[3] === "POST") throw new ContentServerError(409);
+    if (args[2]?.method === "POST") throw new ContentServerError(409);
     return original(...args);
   });
   await expect(reconcileCompletedNovelMigrations("http://server", "token")).rejects.toMatchObject({ retryable: false });

@@ -54,30 +54,57 @@ export interface ReaderContentHandle {
   scrollToStart: () => void;
 }
 
-interface ReaderContentProps {
-  appearanceSettings?: ReaderAppearanceSettings;
-  chromeDismissible?: boolean;
-  chromeVisible?: boolean;
+export interface ReaderSettingsContract {
+  appearance?: ReaderAppearanceSettings;
+  general?: ReaderGeneralSettings;
+}
+
+export interface ReaderChromeContract {
+  dismissible?: boolean;
+  visible?: boolean;
+  onToggle?: () => void;
+}
+
+export interface ReaderSeekbarContract {
+  container?: HTMLElement | null;
+  onActivity?: () => void;
+  onActiveChange?: (active: boolean) => void;
+}
+
+export interface ReaderNavigationContract {
+  onBoundaryPage?: (direction: 1 | -1) => void;
+  onPageIndexChange?: (pageIndex: number) => void;
+  onProgressChange?: (progress: number) => void;
+}
+
+export interface ReaderHtmlNavigationContract extends ReaderNavigationContract {
+  onScrollAnchorChange?: (anchor: ReaderSavedScrollAnchor | null) => void;
+}
+
+export interface ReaderHtmlDocumentContract {
   contentKey?: number | string;
-  generalSettings?: ReaderGeneralSettings;
   html: string;
   preparedDocument?: PreparedReaderDocument;
   /** Keeps the actual next-chapter layout mounted without reading or interaction effects. */
   preparing?: boolean;
   initialProgress?: number;
   initialScrollAnchor?: ReaderScrollAnchor | null;
-  interactionBlocked?: boolean;
   localMediaContext?: ChapterMediaStorageContext;
-  onProgressChange?: (progress: number) => void;
-  onScrollAnchorChange?: (anchor: ReaderSavedScrollAnchor | null) => void;
-  onPageIndexChange?: (pageIndex: number) => void;
   onMediaError?: (source: string | null) => void;
-  onSeekbarActivity?: () => void;
-  onSeekbarActiveChange?: (active: boolean) => void;
-  onToggleChrome?: () => void;
-  onBoundaryPage?: (direction: 1 | -1) => void;
-  seekbarContainer?: HTMLElement | null;
-  viewportHeight?: string;
+}
+
+export interface ReaderViewportContract {
+  height?: string;
+  interactionBlocked?: boolean;
+}
+
+export interface ReaderContentProps {
+  document: ReaderHtmlDocumentContract;
+  settings?: ReaderSettingsContract;
+  chrome?: ReaderChromeContract;
+  seekbar?: ReaderSeekbarContract;
+  navigation?: ReaderHtmlNavigationContract;
+  viewport?: ReaderViewportContract;
 }
 
 const TWO_PAGE_MIN_COLUMN_WIDTH = 320;
@@ -86,29 +113,47 @@ function ReaderContentInner(
   ref: Ref<ReaderContentHandle>,
 ) {
   const {
+    document: documentProp,
+    settings,
+    chrome,
+    seekbar,
+    navigation,
+    viewport,
+  } = props;
+  const {
     html,
     preparedDocument,
     preparing = false,
-    chromeDismissible = false,
-    chromeVisible = true,
     contentKey,
     initialProgress = 0,
     initialScrollAnchor = null,
-    interactionBlocked = false,
     localMediaContext,
+    onMediaError,
+  } = documentProp;
+  const {
+    appearance: appearanceSettings,
+    general: generalSettings,
+  } = settings ?? {};
+  const {
+    dismissible: chromeDismissible = false,
+    visible: chromeVisible = true,
+    onToggle: onToggleChrome,
+  } = chrome ?? {};
+  const {
+    container: seekbarContainer = null,
+    onActivity: onSeekbarActivity,
+    onActiveChange: onSeekbarActiveChange,
+  } = seekbar ?? {};
+  const {
+    onBoundaryPage,
+    onPageIndexChange,
     onProgressChange,
     onScrollAnchorChange,
-    onPageIndexChange,
-    onMediaError,
-    onSeekbarActivity,
-    onSeekbarActiveChange,
-    onToggleChrome,
-    onBoundaryPage,
-    seekbarContainer = null,
-    viewportHeight: requestedViewportHeight,
-    appearanceSettings,
-    generalSettings,
-  } = props;
+  } = navigation ?? {};
+  const {
+    height: requestedViewportHeight,
+    interactionBlocked = false,
+  } = viewport ?? {};
   const storedGeneral = useReaderStore((state) => state.general);
   const storedAppearance = useReaderStore((state) => state.appearance);
   const general = generalSettings ?? storedGeneral;

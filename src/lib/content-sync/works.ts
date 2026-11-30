@@ -177,7 +177,23 @@ async function downloadWorkCover(server: string, id: string, token: string, sign
   }, 30, signal);
 }
 
-async function uploadWorkCover(server: string, id: string, token: string, body: Uint8Array, contentType?: string | null, signal?: AbortSignal): Promise<void> {
+interface UploadWorkCoverRequest {
+  server: string;
+  id: string;
+  token: string;
+  body: Uint8Array;
+  contentType?: string | null;
+  signal?: AbortSignal;
+}
+
+async function uploadWorkCover({
+  server,
+  id,
+  token,
+  body,
+  contentType,
+  signal,
+}: UploadWorkCoverRequest): Promise<void> {
   if (body.byteLength > MAX_COVER_BYTES) throw new Error("Work cover exceeds the 10 MiB limit.");
   signal?.throwIfAborted();
   const timeout = AbortSignal.timeout(30_000);
@@ -204,11 +220,60 @@ export class WorkMetadataChangedOutsideCacheError extends Error {
   }
 }
 
-export async function syncWorkMetadata(server: string, token: string, upload: boolean, assertCurrent: () => void = () => undefined, rescan = false, signal?: AbortSignal): Promise<WorkMetadataSyncResult> {
-  return runWorkMetadataSyncOperation(server, () => withServerWorkDeletionExclusions(server, (excluded, deletionScope) => performWorkMetadataSync(server, token, upload, assertCurrent, rescan, excluded, deletionScope, signal)));
+export interface SyncWorkMetadataOptions {
+  upload: boolean;
+  assertCurrent?: () => void;
+  rescan?: boolean;
+  signal?: AbortSignal;
 }
 
-async function performWorkMetadataSync(server: string, token: string, upload: boolean, assertCurrent: () => void, rescan: boolean, explicitDeletions: ReadonlySet<string>, deletionScope: ServerWorkDeletionScope, signal?: AbortSignal): Promise<WorkMetadataSyncResult> {
+interface PerformWorkMetadataSyncRequest {
+  server: string;
+  token: string;
+  upload: boolean;
+  assertCurrent: () => void;
+  rescan: boolean;
+  explicitDeletions: ReadonlySet<string>;
+  deletionScope: ServerWorkDeletionScope;
+  signal?: AbortSignal;
+}
+
+export async function syncWorkMetadata(
+  server: string,
+  token: string,
+  {
+    upload,
+    assertCurrent = () => undefined,
+    rescan = false,
+    signal,
+  }: SyncWorkMetadataOptions,
+): Promise<WorkMetadataSyncResult> {
+  return runWorkMetadataSyncOperation(server, () =>
+    withServerWorkDeletionExclusions(server, (explicitDeletions, deletionScope) =>
+      performWorkMetadataSync({
+        server,
+        token,
+        upload,
+        assertCurrent,
+        rescan,
+        explicitDeletions,
+        deletionScope,
+        signal,
+      }),
+    ),
+  );
+}
+
+async function performWorkMetadataSync({
+  server,
+  token,
+  upload,
+  assertCurrent,
+  rescan,
+  explicitDeletions,
+  deletionScope,
+  signal,
+}: PerformWorkMetadataSyncRequest): Promise<WorkMetadataSyncResult> {
   assertCurrent();
   let installed = false;
   const cache = await readCache(server);
@@ -237,9 +302,7 @@ async function performWorkMetadataSync(server: string, token: string, upload: bo
     let cursor = cache.cursor;
     let more = true;
     while (more) {
-      const page = signal
-        ? await contentServerRequest<WorkCatalogPage>(server, `/works?after=${cursor}&limit=100`, token, "GET", undefined, signal)
-        : await contentServerRequest<WorkCatalogPage>(server, `/works?after=${cursor}&limit=100`, token);
+      const page = await contentServerRequest<WorkCatalogPage>(server, `/works?after=${cursor}&limit=100`, { token, ...(signal ? { signal } : {}) });
       assertCurrent();
       if (page.hasMore && page.cursor <= cursor) throw new Error("Work catalog cursor did not advance.");
       for (const entry of page.items) latestById.set(entry.id, entry);
@@ -282,14 +345,14 @@ async function performWorkMetadataSync(server: string, token: string, upload: bo
         continue;
       }
       const reconciliation = hasRemovedChapters
-        ? await (await import("./incoming-chapter-number-reconciliation")).prepareIncomingChapterNumberReconciliation(
+        ? await (await import("./incoming-chapter-number-reconciliation")).prepareIncomingChapterNumberReconciliation({
           server,
           token,
           entry,
-          current.metadata,
+          current: current.metadata,
           assertCurrent,
-          { allowUnmappedLocalAdditions: !localUnchanged },
-        )
+          allowUnmappedLocalAdditions: !localUnchanged,
+        })
         : undefined;
       const beforeInstall = async (latest: StoredNovelMetadata | null) => {
         if (await isNovelMigrationSourceHeld(server, metadata.identity)) return false;
@@ -324,9 +387,7 @@ async function performWorkMetadataSync(server: string, token: string, upload: bo
           }
           if (error instanceof ContentServerError && error.status === 404) {
             try {
-              const liveEntry = signal
-                ? await contentServerRequest<WorkCatalogEntry>(server, `/works/${entry.id}`, token, "GET", undefined, signal)
-                : await contentServerRequest<WorkCatalogEntry>(server, `/works/${entry.id}`, token);
+              const liveEntry = await contentServerRequest<WorkCatalogEntry>(server, `/works/${entry.id}`, { token, ...(signal ? { signal } : {}) });
               if (liveEntry.deleted) {
                 cache.deleted[entry.id] = true;
                 delete cache.fingerprints[entry.id];
@@ -427,13 +488,25 @@ async function performWorkMetadataSync(server: string, token: string, upload: bo
         };
       }
       try {
-        await (signal
-          ? contentServerRequest<WorkCatalogEntry>(server, `/works/${id}${rescan && cache.deleted[id] ? "?restore=true" : ""}`, token, "PUT", uploadMetadata, signal)
-          : contentServerRequest<WorkCatalogEntry>(server, `/works/${id}${rescan && cache.deleted[id] ? "?restore=true" : ""}`, token, "PUT", uploadMetadata));
+        await contentServerRequest<WorkCatalogEntry>(server, `/works/${id}${rescan && cache.deleted[id] ? "?restore=true" : ""}`, {
+          token,
+          method: "PUT",
+          body: uploadMetadata,
+          ...(signal ? { signal } : {}),
+        });
         assertCurrent();
         await waitForServerWorkDeletion(server, id);
         if (explicitDeletions.has(file.directory)) continue;
-        if (cover) await uploadWorkCover(server, id, token, cover, uploadMetadata.cover?.contentType, signal);
+        if (cover) {
+          await uploadWorkCover({
+            server,
+            id,
+            token,
+            body: cover,
+            contentType: uploadMetadata.cover?.contentType,
+            signal,
+          });
+        }
       } catch (error) {
         await waitForServerWorkDeletion(server, id);
         if (explicitDeletions.has(file.directory) || (error instanceof ContentServerError && error.status === 410)) { cache.deleted[id] = true; dirty = true; continue; }

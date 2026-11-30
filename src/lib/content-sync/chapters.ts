@@ -30,7 +30,7 @@ export interface ServerChapterDigestPage {
 export function fetchServerChapterPage(source: ServerNovelSource, token: string, offset: number, signal?: AbortSignal): Promise<ServerChapterPage> {
   return contentServerRequest(source.serverUrl,
     `/catalog/works/${encodeURIComponent(source.workId)}/chapters?offset=${offset}&limit=100`,
-    token, "GET", undefined, signal);
+    { token, ...(signal ? { signal } : {}) });
 }
 
 export async function fetchServerChapters(source: ServerNovelSource, token: string, signal?: AbortSignal): Promise<ServerChapterSummary[]> {
@@ -54,10 +54,7 @@ export function fetchServerChapterDigestPage(
   return contentServerRequest(
     source.serverUrl,
     `/catalog/works/${encodeURIComponent(source.workId)}/chapter-digests?offset=${offset}&limit=2000`,
-    token,
-    "GET",
-    undefined,
-    signal,
+    { token, ...(signal ? { signal } : {}) },
   );
 }
 

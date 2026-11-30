@@ -72,7 +72,7 @@ export function BrowseServerTab({ active, onSelectionModeChange, selectionHeader
     meta: { errorPresentation: "inline" },
     queryKey: ["content-server", server, "browse", query, source, statuses, categories, uncategorized, tags],
     initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => listServerWorks(server, device.data!, filter, pageParam, signal),
+    queryFn: ({ pageParam, signal }) => listServerWorks(server, device.data!, filter, { offset: pageParam, signal }),
     getNextPageParam: (last, _pages, offset) => last.hasMore ? offset + last.items.length : undefined,
     enabled, staleTime: 30_000,
   });
@@ -211,15 +211,11 @@ export function BrowseServerTab({ active, onSelectionModeChange, selectionHeader
         </div>
       )}
       <ServerBrowseFilters
-        categories={catalogFilters.data?.categories ?? []}
+        catalogFilters={catalogFilters.data}
         filter={filter}
         filtersLoading={catalogFilters.isLoading}
         onChange={next => setFilters(server, next)}
         sourceName={id => pluginNames.get(id) ?? id}
-        sources={catalogFilters.data?.sources ?? []}
-        statuses={catalogFilters.data?.statuses ?? []}
-        tags={catalogFilters.data?.tags ?? []}
-        uncategorizedCount={catalogFilters.data?.uncategorizedCount ?? 0}
       />
       {error ? (
         <StateView action={{ label: t("common.retry"), onClick: refresh }} color="danger"

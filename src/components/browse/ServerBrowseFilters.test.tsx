@@ -53,15 +53,17 @@ const EMPTY_SELECTION: ServerBrowseFilterSelection = {
 
 function Probe({ filter }: { filter: ServerBrowseFilterSelection }) {
   tree = ServerBrowseFilters({
-    categories,
+    catalogFilters: {
+      categories,
+      sources,
+      statuses,
+      tags,
+      uncategorizedCount: 4,
+    },
     filter,
     filtersLoading: false,
     onChange,
     sourceName: id => id === "source-a" ? "Source A" : id,
-    sources,
-    statuses,
-    tags,
-    uncategorizedCount: 4,
   });
   return null;
 }

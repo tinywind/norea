@@ -30,12 +30,14 @@ it.each<LibraryDisplayMode>(["comfortable", "compact", "cover-only", "list"])(
     const html = renderToStaticMarkup(
       <MantineProvider>
         <LibraryGrid
-          displayMode={displayMode}
+          display={{
+            displayMode,
+            novelsPerRow: 3,
+            showDownloadBadges: true,
+            showNumberBadges: false,
+            showUnreadBadges: true,
+          }}
           novels={[novel]}
-          novelsPerRow={3}
-          showDownloadBadges
-          showNumberBadges={false}
-          showUnreadBadges
         />
       </MantineProvider>,
     );
@@ -48,12 +50,14 @@ function renderGrid(displayMode: LibraryDisplayMode) {
   return load(renderToStaticMarkup(
     <MantineProvider>
       <LibraryGrid
-        displayMode={displayMode}
+        display={{
+          displayMode,
+          novelsPerRow: 3,
+          showDownloadBadges: true,
+          showNumberBadges: false,
+          showUnreadBadges: true,
+        }}
         novels={[novel, { ...novel, id: 8, name: "Other", chaptersUnread: 0, chaptersDownloaded: 0 }]}
-        novelsPerRow={3}
-        showDownloadBadges
-        showNumberBadges={false}
-        showUnreadBadges
       />
     </MantineProvider>,
   ));
@@ -126,13 +130,15 @@ it("shows a goal novel's offline state on its downloaded badge, even before anyt
   const $ = load(renderToStaticMarkup(
     <MantineProvider>
       <LibraryGrid
-        displayMode="comfortable"
+        display={{
+          displayMode: "comfortable",
+          novelsPerRow: 3,
+          showDownloadBadges: true,
+          showNumberBadges: false,
+          showUnreadBadges: false,
+        }}
         novels={[novel, { ...novel, id: 8, chaptersDownloaded: 0 }, { ...novel, id: 9 }, { ...novel, id: 10, chaptersDownloaded: 0 }]}
-        novelsPerRow={3}
         offlineStates={new Map([[7, "ready"], [8, "downloading"], [9, "attention"]])}
-        showDownloadBadges
-        showNumberBadges={false}
-        showUnreadBadges={false}
       />
     </MantineProvider>,
   ));
@@ -170,13 +176,15 @@ it.each<LibraryDisplayMode>(["comfortable", "compact", "list"])(
       load(renderToStaticMarkup(
         <MantineProvider>
           <LibraryGrid
-            displayMode={displayMode}
+            display={{
+              displayMode,
+              novelsPerRow: 3,
+              showDownloadBadges: false,
+              showNumberBadges: false,
+              showUnreadBadges: false,
+            }}
             novels={[categorized, onlyReading]}
-            novelsPerRow={3}
             selectedCategoryId={selectedCategoryId}
-            showDownloadBadges={false}
-            showNumberBadges={false}
-            showUnreadBadges={false}
           />
         </MantineProvider>,
       ));
@@ -202,13 +210,15 @@ it("keeps categories hidden in covers-only mode", () => {
   const $ = load(renderToStaticMarkup(
     <MantineProvider>
       <LibraryGrid
-        displayMode="cover-only"
+        display={{
+          displayMode: "cover-only",
+          novelsPerRow: 3,
+          showDownloadBadges: false,
+          showNumberBadges: false,
+          showUnreadBadges: false,
+        }}
         novels={[categorized]}
-        novelsPerRow={3}
         selectedCategoryId={null}
-        showDownloadBadges={false}
-        showNumberBadges={false}
-        showUnreadBadges={false}
       />
     </MantineProvider>,
   ));

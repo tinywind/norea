@@ -79,9 +79,17 @@ import {
   usePluginVpnFinderStore,
 } from "../../store/plugin-vpn-finder";
 import { ResponsiveSheet } from "../ui/ResponsiveSheet";
-import { PluginVpnFinder } from "./PluginVpnFinder";
+import {
+  PluginVpnFinder,
+  type PluginVpnFinderConnection,
+  type PluginVpnFinderVerdicts,
+} from "./PluginVpnFinder";
 import { IconButton } from "../IconButton";
-import { PluginVpnSelectionPanel } from "./PluginVpnSelectionPanel";
+import {
+  PluginVpnSelectionPanel,
+  type PluginVpnSelectionControls,
+  type PluginVpnSelectionUrlTest,
+} from "./PluginVpnSelectionPanel";
 import { VpnGateServerVerdictControl } from "./VpnGateServerVerdictControl";
 
 const server: PluginVpnFinderServer = {
@@ -104,19 +112,42 @@ function controls(node: ReactNode): ReactElement<ControlProps>[] {
   const element = node as ReactElement<ControlProps>;
   return [element, ...controls(element.props.children)];
 }
+interface FinderRenderOverrides {
+  connection?: Partial<PluginVpnFinderConnection>;
+  disabled?: boolean;
+  disabledReason?: string | null;
+  onClose?: () => void;
+  verdicts?: Partial<PluginVpnFinderVerdicts>;
+}
+
 function render(
   opened = true,
   verdicts: ReadonlyMap<string, "works" | "fails"> = new Map(),
-  overrides: Partial<Parameters<typeof PluginVpnFinder>[0]> = {},
+  overrides: FinderRenderOverrides = {},
 ) {
   mocks.stateIndex = 0;
   return controls(PluginVpnFinder({
-    connectionError: null, connectionPhase: "disabled", connectionTarget: null,
-    disabled: false, disabledReason: null, onApplyAndConnect: vi.fn(),
-    onCancelConnection: vi.fn(), onClose: mocks.onClose, onVerdictChange: vi.fn(),
-    opened, pendingCandidateId: null, verdictControlsDisabled: false,
-    verdictDisabledReason: null, verdictSavingIps: new Set(), verdicts,
-    ...overrides,
+    connection: {
+      error: null,
+      onApplyAndConnect: vi.fn(),
+      onCancel: vi.fn(),
+      pendingCandidateId: null,
+      phase: "disabled",
+      target: null,
+      ...overrides.connection,
+    },
+    disabled: overrides.disabled ?? false,
+    disabledReason: overrides.disabledReason ?? null,
+    onClose: overrides.onClose ?? mocks.onClose,
+    opened,
+    verdicts: {
+      byIp: verdicts,
+      disabled: false,
+      disabledReason: null,
+      onChange: vi.fn(),
+      savingIps: new Set(),
+      ...overrides.verdicts,
+    },
   }));
 }
 beforeEach(() => {
@@ -190,37 +221,39 @@ it("connects from an icon button on each server and turns the pending one into a
   const onApplyAndConnect = vi.fn().mockResolvedValue(undefined);
   const iconLabels = (view: ReturnType<typeof render>) =>
     view.filter(element => element.type === IconButton).map(element => element.props.label);
-  const idle = render(true, new Map(), { onApplyAndConnect });
+  const idle = render(true, new Map(), { connection: { onApplyAndConnect } });
   expect(iconLabels(idle).filter(label => label === "settings.data.pluginVpn.connection.connect")).toHaveLength(2);
   idle.find(element => element.type === IconButton &&
     element.props.label === "settings.data.pluginVpn.connection.connect")!.props.onClick!();
   await vi.waitFor(() => expect(onApplyAndConnect).toHaveBeenCalledWith("one"));
 
-  const onCancelConnection = vi.fn().mockResolvedValue(undefined);
-  const pending = render(true, new Map(), { connectionPhase: "connecting", onCancelConnection, pendingCandidateId: "one" });
+  const onCancel = vi.fn().mockResolvedValue(undefined);
+  const pending = render(true, new Map(), {
+    connection: { onCancel, pendingCandidateId: "one", phase: "connecting" },
+  });
   expect(iconLabels(pending)).not.toContain("settings.data.pluginVpn.connection.connect");
   const cancel = pending.find(element => element.type === IconButton &&
     element.props.label === "settings.data.pluginVpn.connection.cancel" &&
     (element.props.children as ReactElement).type === Loader);
   expect(cancel).toBeDefined();
   cancel!.props.onClick!();
-  await vi.waitFor(() => expect(onCancelConnection).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(onCancel).toHaveBeenCalledOnce());
 });
 
 it("closes once a connection started here is up, and stays open on an existing connection", async () => {
   render();
   await vi.waitFor(() => expect(mocks.observer?.getCurrentResult().isSuccess).toBe(true));
   const onApplyAndConnect = vi.fn().mockResolvedValue(undefined);
-  const connected = render(true, new Map(), { connectionPhase: "connected", onApplyAndConnect });
+  const connected = render(true, new Map(), { connection: { onApplyAndConnect, phase: "connected" } });
   expect(mocks.onClose).not.toHaveBeenCalled();
   connected.find(element => element.type === IconButton &&
     element.props.label === "settings.data.pluginVpn.connection.connect")!.props.onClick!();
   await vi.waitFor(() => expect(onApplyAndConnect).toHaveBeenCalledWith("one"));
-  render(true, new Map(), { connectionPhase: "connected", onApplyAndConnect });
+  render(true, new Map(), { connection: { onApplyAndConnect, phase: "connected" } });
   expect(mocks.onClose).not.toHaveBeenCalled();
-  render(true, new Map(), { connectionPhase: "connecting", onApplyAndConnect, pendingCandidateId: "one" });
+  render(true, new Map(), { connection: { onApplyAndConnect, pendingCandidateId: "one", phase: "connecting" } });
   expect(mocks.onClose).not.toHaveBeenCalled();
-  render(true, new Map(), { connectionPhase: "connected", onApplyAndConnect });
+  render(true, new Map(), { connection: { onApplyAndConnect, phase: "connected" } });
   expect(mocks.onClose).toHaveBeenCalledOnce();
 });
 
@@ -259,18 +292,18 @@ it("lists every country when a remembered country is missing from the current se
 });
 
 it("shows each connection state on one line with its cancel action at the end", () => {
-  const notice = (overrides: Partial<Parameters<typeof PluginVpnFinder>[0]>) => {
-    const line = render(true, new Map(), overrides).find(element =>
+  const notice = (connection: Partial<PluginVpnFinderConnection>) => {
+    const line = render(true, new Map(), { connection }).find(element =>
       (element.props as { className?: string }).className === "norea-plugin-vpn-finder-connection");
     return line ? controls(line.props.children).map(element => element.type) : null;
   };
-  expect(notice({ connectionPhase: "connecting", pendingCandidateId: "one" })).toEqual([Loader, expect.anything(), IconButton, expect.anything()]);
-  expect(notice({ connectionPhase: "reconnecting" })?.slice(0, 1)).toEqual([Loader]);
-  expect(notice({ connectionPhase: "waitingForNetwork" })).toContain(IconButton);
-  expect(notice({ connectionPhase: "waitingForNetwork" })).not.toContain(Loader);
-  expect(notice({ connectionPhase: "connected" })).not.toContain(IconButton);
-  expect(notice({ connectionPhase: "disconnecting" })).toEqual([Loader, expect.anything()]);
-  expect(notice({ connectionPhase: "disabled" })).toBeNull();
+  expect(notice({ pendingCandidateId: "one", phase: "connecting" })).toEqual([Loader, expect.anything(), IconButton, expect.anything()]);
+  expect(notice({ phase: "reconnecting" })?.slice(0, 1)).toEqual([Loader]);
+  expect(notice({ phase: "waitingForNetwork" })).toContain(IconButton);
+  expect(notice({ phase: "waitingForNetwork" })).not.toContain(Loader);
+  expect(notice({ phase: "connected" })).not.toContain(IconButton);
+  expect(notice({ phase: "disconnecting" })).toEqual([Loader, expect.anything()]);
+  expect(notice({ phase: "disabled" })).toBeNull();
 });
 
 it("keeps selected URL-test targets and individual Preferred controls without a bulk Preferred action", async () => {
@@ -280,19 +313,19 @@ it("keeps selected URL-test targets and individual Preferred controls without a 
   await vi.waitFor(() => expect(mocks.observer?.getCurrentResult().isSuccess).toBe(true));
   const verdicts = new Map([[other.ip, "works" as const]]);
   const onVerdictChange = vi.fn().mockResolvedValue(undefined);
-  const view = () => render(true, verdicts, { onVerdictChange });
+  const view = () => render(true, verdicts, { verdicts: { onChange: onVerdictChange } });
   view().find(element => element.type === IconButton &&
     element.props.label === "library.selection.start")!.props.onClick!();
   type Panel = {
-    actions?: ReactNode; count: number; onSelectAll: () => void;
-    onDeselectAll: () => void; onExit: () => void; testTargets: unknown[];
+    selection: PluginVpnSelectionControls;
+    urlTest: PluginVpnSelectionUrlTest;
   };
   const panel = () => view().find(element => element.type === PluginVpnSelectionPanel) as unknown as ReactElement<Panel>;
-  panel().props.onSelectAll();
+  panel().props.selection.onSelectAll();
   const selecting = panel();
-  expect(selecting.props.count).toBe(2);
-  expect(selecting.props.actions).toBeUndefined();
-  expect(selecting.props.testTargets).toEqual([
+  expect(selecting.props.selection.count).toBe(2);
+  expect(selecting.props.selection.actions).toBeUndefined();
+  expect(selecting.props.urlTest.targets).toEqual([
     { host: server.ip, profile: { kind: "finder", candidateId: "one" } },
     { host: other.ip, profile: { kind: "finder", candidateId: "two" } },
   ]);
@@ -302,9 +335,9 @@ it("keeps selected URL-test targets and individual Preferred controls without a 
   await preferred.props.onChange("works");
   expect(onVerdictChange).toHaveBeenCalledExactlyOnceWith(server.ip, "works", { kind: "finder", candidateId: "one" });
 
-  panel().props.onDeselectAll();
-  expect(panel().props.count).toBe(0);
-  expect(panel().props.testTargets).toEqual([]);
-  panel().props.onExit();
+  panel().props.selection.onDeselectAll();
+  expect(panel().props.selection.count).toBe(0);
+  expect(panel().props.urlTest.targets).toEqual([]);
+  panel().props.selection.onExit();
   expect(view().some(element => element.type === PluginVpnSelectionPanel)).toBe(false);
 });

@@ -805,29 +805,38 @@ export function novelWorkStatus(
   return "waiting";
 }
 
-function NovelWorkGroup({
-  automaticPaused,
-  onResumeSource,
-  queueActionPending,
-  onSelectTask,
-  onToggleOpen,
-  open,
-  selectedTaskId,
-  snapshot,
-  sourceActiveTaskCounts,
-  work,
-}: {
+interface DownloadQueueWorkContext {
   automaticPaused: boolean;
   onResumeSource: (sourceId: string) => Promise<void>;
   queueActionPending: boolean;
+  snapshot: TaskSnapshot;
+  sourceActiveTaskCounts: Map<string, number>;
+}
+
+interface NovelWorkGroupProps {
+  downloadQueue: DownloadQueueWorkContext;
   onSelectTask: (taskId: string) => void;
   onToggleOpen: () => void;
   open: boolean;
   selectedTaskId: string | null;
-  snapshot: TaskSnapshot;
-  sourceActiveTaskCounts: Map<string, number>;
   work: NovelWork;
-}) {
+}
+
+function NovelWorkGroup({
+  downloadQueue,
+  onSelectTask,
+  onToggleOpen,
+  open,
+  selectedTaskId,
+  work,
+}: NovelWorkGroupProps) {
+  const {
+    automaticPaused,
+    onResumeSource,
+    queueActionPending,
+    snapshot,
+    sourceActiveTaskCounts,
+  } = downloadQueue;
   const { t } = useTranslation();
   const confirm = useConfirm();
   const { group, sourceId, sourceName, sourceTasks } = work;
@@ -1321,6 +1330,16 @@ export function DownloadsQueueView({
   }
   overflowItems.push({ icon: CloseIcon, label: t("tasks.cancelAllCurrent"), danger: true,
     disabled: !hasCancellableTasks || queueActionPending, onClick: () => { void cancelAll(); } });
+  const downloadQueue: DownloadQueueWorkContext = {
+    automaticPaused: goalPause !== null,
+    onResumeSource: (sourceId) =>
+      runQueueAction(async () => {
+        await resumeChapterDownloadQueueAfterFailure(sourceId);
+      }),
+    queueActionPending,
+    snapshot,
+    sourceActiveTaskCounts,
+  };
   const hasDownloads = novelWorks.length > 0 || requests.length > 0 || vpnWorks.length > 0;
   // Omit zero counts so the queue summary stays compact.
   const countParts = [
@@ -1470,16 +1489,12 @@ export function DownloadsQueueView({
                 ))}
                 {novelWorks.map((work) => (
                   <NovelWorkGroup
-                    automaticPaused={goalPause !== null}
-                    onResumeSource={sourceId => runQueueAction(async () => { await resumeChapterDownloadQueueAfterFailure(sourceId); })}
-                    queueActionPending={queueActionPending}
+                    downloadQueue={downloadQueue}
                     key={work.key}
                     onSelectTask={setSelectedTaskId}
                     onToggleOpen={() => toggleWork(work)}
                     open={isWorkOpen(work)}
                     selectedTaskId={selectedTaskId}
-                    snapshot={snapshot}
-                    sourceActiveTaskCounts={sourceActiveTaskCounts}
                     work={work}
                   />
                 ))}

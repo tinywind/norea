@@ -255,7 +255,7 @@ it("forces completion at forward boundary on the last chapter and routes Back to
   const elements = await render(10);
   const content = elements.find((element) => element.type === ReaderContent)!;
   await harness!.run(() => {
-    (content.props.onBoundaryPage as (dir: 1 | -1) => void)(1);
+    ((content.props.navigation as { onBoundaryPage: (dir: 1 | -1) => void }).onBoundaryPage)(1);
   });
 
   expect(mocks.completeIfAtEnd).toHaveBeenCalledWith({ force: true });
@@ -290,8 +290,9 @@ it("opens a chapter from 0% with fromStart, clears stale anchor/progress, and re
 
   const elements = await render(11, { fromStart: true });
   const content = elements.find((element) => element.type === ReaderContent)!;
-  expect(content.props.initialProgress).toBe(0);
-  expect(content.props.initialScrollAnchor).toBeNull();
+  const documentProp = content.props.document as { initialProgress?: number; initialScrollAnchor?: unknown };
+  expect(documentProp.initialProgress).toBe(0);
+  expect(documentProp.initialScrollAnchor).toBeNull();
   expect(useReaderStore.getState().chapterScrollAnchors[11]).toBeUndefined();
   expect(mocks.persistProgress).toHaveBeenCalledWith({ chapterId: 11, novelId: 7, progress: 0 });
 
@@ -331,7 +332,7 @@ it("resets a re-read finished chapter only once real positive movement occurs an
 
   const elements = await render(42, { fromStart: true });
   const content = elements.find((element) => element.type === ReaderContent)!;
-  const onProgressChange = content.props.onProgressChange as (nextProgress: number) => void;
+  const onProgressChange = (content.props.navigation as { onProgressChange: (nextProgress: number) => void }).onProgressChange;
 
   // Simply opening a 100% chapter with fromStart must NOT reset it to 0%.
   expect(mocks.persistProgress).not.toHaveBeenCalled();
@@ -398,12 +399,13 @@ it("keeps an in-reader next-chapter transition non-destructive on mount for part
   // so the chapter renders from 0% without immediately erasing saved progress or anchor on mount.
   const elements = await render(43);
   const content = elements.find((element) => element.type === ReaderContent)!;
-  expect(content.props.initialProgress).toBe(0);
-  expect(content.props.initialScrollAnchor).toBeNull();
+  const documentProp = content.props.document as { initialProgress?: number; initialScrollAnchor?: unknown };
+  expect(documentProp.initialProgress).toBe(0);
+  expect(documentProp.initialScrollAnchor).toBeNull();
   expect(useReaderStore.getState().chapterScrollAnchors[43]).toBeDefined();
   expect(mocks.persistProgress).not.toHaveBeenCalled();
 
-  const onProgressChange = content.props.onProgressChange as (nextProgress: number) => void;
+  const onProgressChange = (content.props.navigation as { onProgressChange: (nextProgress: number) => void }).onProgressChange;
   onProgressChange(12);
   expect(mocks.persistProgress).toHaveBeenLastCalledWith({
     chapterId: 43,

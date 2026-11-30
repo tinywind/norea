@@ -24,7 +24,18 @@ import {
   updatePlugins,
   type AvailableEntry,
 } from "../lib/plugins/catalog";
-import { AvailableSection, InstalledSection, UpdatesSection } from "./extensions";
+import {
+  AvailableSection,
+  InstalledSection,
+  UpdatesSection,
+  type AvailableCatalogState,
+  type AvailableFiltersState,
+  type AvailableInstallActions,
+  type AvailableRepositoriesState,
+  type InstalledCatalogState,
+  type InstalledPluginActions,
+  type InstalledPublisherState,
+} from "./extensions";
 
 function item(id: string, version = "1.0.0", extra: Partial<PluginItem> = {}): PluginItem {
   return {
@@ -41,41 +52,65 @@ function render(node: ReactNode) {
   return load(renderToStaticMarkup(<MantineProvider>{node}</MantineProvider>));
 }
 
-const availableProps = {
-  enabledRepositoryCount: 1,
-  failures: [],
-  filter: "",
-  onOpenRepositories: vi.fn(),
-  repositoryCount: 1,
-  repositoryLabels: new Map<string, string>(),
-  installingPluginIds: new Set<string>(),
-  languages: ["en"],
-  listedCount: 2,
-  loading: false,
-  locale: "en" as const,
-  onClearFilters: vi.fn(),
-  onFilterChange: vi.fn(),
-  onInstall: vi.fn(),
-  onLanguagesChange: vi.fn(),
-  onRetry: vi.fn(),
-  onSetRepository: vi.fn(),
-  onSetUpSources: vi.fn(),
-  selectedLanguages: [],
-};
+function renderAvailable(overrides: {
+  catalog?: Partial<AvailableCatalogState>;
+  filters?: Partial<AvailableFiltersState>;
+  install?: Partial<AvailableInstallActions>;
+  repositories?: Partial<AvailableRepositoriesState>;
+}) {
+  return render(
+    <AvailableSection
+      catalog={{
+        entries: [],
+        failures: [],
+        installableCount: 0,
+        listedCount: 2,
+        loading: false,
+        locale: "en",
+        onRetry: vi.fn(),
+        ...overrides.catalog,
+      }}
+      filters={{
+        filter: "",
+        languages: ["en"],
+        onClear: vi.fn(),
+        onFilterChange: vi.fn(),
+        onLanguagesChange: vi.fn(),
+        selectedLanguages: [],
+        ...overrides.filters,
+      }}
+      install={{
+        installingPluginIds: new Set<string>(),
+        onInstall: vi.fn(),
+        ...overrides.install,
+      }}
+      repositories={{
+        enabledCount: 1,
+        labels: new Map<string, string>(),
+        onOpen: vi.fn(),
+        onSet: vi.fn(),
+        onSetUpSources: vi.fn(),
+        totalCount: 1,
+        ...overrides.repositories,
+      }}
+    />,
+  );
+}
 
 describe("Extensions available plugins", () => {
   it("shows install progress only on the plugin being installed", () => {
-    const $ = render(
-      <AvailableSection
-        {...availableProps}
-        entries={[
+    const $ = renderAvailable({
+      catalog: {
+        entries: [
           { item: item("a"), repoUrl: "https://repo.example" },
           { item: item("b"), repoUrl: "https://repo.example" },
-        ]}
-        installableCount={2}
-        installingPluginIds={new Set(["a"])}
-      />,
-    );
+        ],
+        installableCount: 2,
+      },
+      install: {
+        installingPluginIds: new Set(["a"]),
+      },
+    });
 
     expect($('button[aria-label="Install Plugin a"]').attr("data-loading")).toBeDefined();
     expect($('button[aria-label="Install Plugin b"]').attr("data-loading")).toBeUndefined();
@@ -83,56 +118,46 @@ describe("Extensions available plugins", () => {
   });
 
   it("labels a multi-source plugin with Add source instead of Install", () => {
-    const $ = render(
-      <AvailableSection
-        {...availableProps}
-        entries={[{ item: item("gh", "1.0.0", { installMode: "multiSource" }), repoUrl: "r" }]}
-        installableCount={1}
-      />,
-    );
+    const $ = renderAvailable({
+      catalog: {
+        entries: [{ item: item("gh", "1.0.0", { installMode: "multiSource" }), repoUrl: "r" }],
+        installableCount: 1,
+      },
+    });
 
     expect($('button[aria-label="Add Plugin gh source"] .tabler-icon-plus')).toHaveLength(1);
   });
 
   it("offers to clear the filters when they hide every installable plugin", () => {
-    const $ = render(
-      <AvailableSection
-        {...availableProps}
-        entries={[]}
-        installableCount={3}
-        selectedLanguages={["ko"]}
-      />,
-    );
+    const $ = renderAvailable({
+      catalog: {
+        entries: [],
+        installableCount: 3,
+      },
+      filters: {
+        selectedLanguages: ["ko"],
+      },
+    });
 
     expect($("body").text()).toContain("No plugin matches the name filter and the selected languages.");
     expect($("button").filter((_, button) => $(button).text() === "Clear filters")).toHaveLength(1);
   });
 
   it("offers the guided source setup when no repository is set", () => {
-    const $ = render(
-      <AvailableSection
-        {...availableProps}
-        enabledRepositoryCount={0}
-        entries={[]}
-        installableCount={0}
-        repositoryCount={0}
-      />,
-    );
+    const $ = renderAvailable({
+      catalog: { entries: [], installableCount: 0 },
+      repositories: { enabledCount: 0, totalCount: 0 },
+    });
 
     expect($("button").filter((_, button) => $(button).text() === "Set up sources")).toHaveLength(1);
     expect($("button").filter((_, button) => $(button).text() === "Add repository")).toHaveLength(1);
   });
 
   it("points to the repository list when every repository is turned off", () => {
-    const $ = render(
-      <AvailableSection
-        {...availableProps}
-        enabledRepositoryCount={0}
-        entries={[]}
-        installableCount={0}
-        repositoryCount={2}
-      />,
-    );
+    const $ = renderAvailable({
+      catalog: { entries: [], installableCount: 0 },
+      repositories: { enabledCount: 0, totalCount: 2 },
+    });
 
     expect($("body").text()).toContain("Every repository is turned off.");
     expect($("button").filter((_, button) => $(button).text() === "Repositories")).toHaveLength(1);
@@ -141,60 +166,70 @@ describe("Extensions available plugins", () => {
   it("names the repository on each row only when several are turned on", () => {
     const entries = [{ item: item("a"), repoUrl: "https://two.example/index.json" }];
     const labels = new Map([["https://two.example/index.json", "owner/two"]]);
-    const single = render(
-      <AvailableSection {...availableProps} entries={entries} installableCount={1} repositoryLabels={labels} />,
-    );
-    const several = render(
-      <AvailableSection
-        {...availableProps}
-        enabledRepositoryCount={2}
-        entries={entries}
-        installableCount={1}
-        repositoryCount={2}
-        repositoryLabels={labels}
-      />,
-    );
+    const single = renderAvailable({
+      catalog: { entries, installableCount: 1 },
+      repositories: { labels },
+    });
+    const several = renderAvailable({
+      catalog: { entries, installableCount: 1 },
+      repositories: { enabledCount: 2, labels, totalCount: 2 },
+    });
 
     expect(single("body").text()).not.toContain("owner/two");
     expect(several("body").text()).toContain("English · 1.0.0 · owner/two");
   });
 
   it("does not show the repository URL or versions on multi-source rows", () => {
-    const $ = render(
-      <AvailableSection
-        {...availableProps}
-        entries={[{ item: item("gh", "9.9.9", { installMode: "multiSource" }), repoUrl: "https://repo.example/index.json" }]}
-        installableCount={1}
-      />,
-    );
+    const $ = renderAvailable({
+      catalog: {
+        entries: [{ item: item("gh", "9.9.9", { installMode: "multiSource" }), repoUrl: "https://repo.example/index.json" }],
+        installableCount: 1,
+      },
+    });
 
     expect($("body").text()).not.toContain("https://repo.example/index.json");
     expect($("body").text()).not.toContain("9.9.9");
   });
 });
 
-const installedProps = {
-  onOpenSettings: vi.fn(),
-  onSwitchPublisher: vi.fn(),
-  onUninstall: vi.fn(),
-  publisherOf: (): string | null => "r",
-  publisherOffers: new Map<string, AvailableEntry[]>(),
-  repositoryLabels: new Map([["r", "first"], ["s", "second"]]),
-  switchingPluginIds: new Set<string>(),
-};
+function renderInstalled(overrides: {
+  actions?: Partial<InstalledPluginActions>;
+  catalog?: Partial<InstalledCatalogState>;
+  publishers?: Partial<InstalledPublisherState>;
+}) {
+  return render(
+    <InstalledSection
+      actions={{
+        onOpenSettings: vi.fn(),
+        onSwitchPublisher: vi.fn(),
+        onUninstall: vi.fn(),
+        switchingPluginIds: new Set<string>(),
+        uninstallingPluginIds: new Set<string>(),
+        ...overrides.actions,
+      }}
+      catalog={{
+        loading: false,
+        locale: "en",
+        plugins: [],
+        ...overrides.catalog,
+      }}
+      publishers={{
+        differentVersions: new Map(),
+        publisherOf: (): string | null => "r",
+        publisherOffers: new Map<string, AvailableEntry[]>(),
+        repositoryLabels: new Map([["r", "first"], ["s", "second"]]),
+        ...overrides.publishers,
+      }}
+    />,
+  );
+}
 
 describe("Extensions installed plugins", () => {
   it("shows uninstall progress only on the plugin being uninstalled", () => {
-    const $ = render(
-      <InstalledSection
-        differentVersions={new Map()}
-        loading={false}
-        locale="en"
-        {...installedProps}
-        plugins={[plugin("a"), plugin("b")]}
-        uninstallingPluginIds={new Set(["a"])}
-      />,
-    );
+    const $ = renderInstalled({
+      actions: { uninstallingPluginIds: new Set(["a"]) },
+      catalog: { plugins: [plugin("a"), plugin("b")] },
+    });
 
     expect($('[role="status"][aria-label="Uninstalling Plugin a"]')).toHaveLength(1);
     expect($('button[aria-label="Plugin a actions"]')).toHaveLength(0);
@@ -203,17 +238,9 @@ describe("Extensions installed plugins", () => {
   });
 
   it("marks the plugin opened from Manage in Extensions", () => {
-    const $ = render(
-      <InstalledSection
-        differentVersions={new Map()}
-        focusPluginId="b"
-        loading={false}
-        locale="en"
-        {...installedProps}
-        plugins={[plugin("a"), plugin("b")]}
-        uninstallingPluginIds={new Set()}
-      />,
-    );
+    const $ = renderInstalled({
+      catalog: { focusPluginId: "b", plugins: [plugin("a"), plugin("b")] },
+    });
 
     expect($("#norea-extension-b").attr("data-current")).toBe("true");
     expect($("#norea-extension-a").attr("data-current")).toBeUndefined();
@@ -261,16 +288,10 @@ describe("Extensions updates", () => {
     );
 
     expect(different.map(({ plugin: installed }) => installed.id)).toEqual(["older", "odd"]);
-    const $ = render(
-      <InstalledSection
-        differentVersions={new Map([["older", "3.0.9"]])}
-        loading={false}
-        locale="en"
-        {...installedProps}
-        plugins={[plugin("older", "3.1.0")]}
-        uninstallingPluginIds={new Set()}
-      />,
-    );
+    const $ = renderInstalled({
+      catalog: { plugins: [plugin("older", "3.1.0")] },
+      publishers: { differentVersions: new Map([["older", "3.0.9"]]) },
+    });
     expect($("#norea-extension-older").text()).toContain("Different version available (3.0.9)");
   });
 
@@ -326,21 +347,16 @@ describe("Extensions updates", () => {
   });
 
   it("asks for a publisher and shows newer offers from other repositories", () => {
-    const $ = render(
-      <InstalledSection
-        {...installedProps}
-        differentVersions={new Map()}
-        loading={false}
-        locale="en"
-        plugins={[plugin("known", "1.0.0"), plugin("unknown", "1.0.0")]}
-        publisherOf={(id) => (id === "unknown" ? null : "r")}
-        publisherOffers={new Map([
+    const $ = renderInstalled({
+      catalog: { plugins: [plugin("known", "1.0.0"), plugin("unknown", "1.0.0")] },
+      publishers: {
+        publisherOf: (id) => (id === "unknown" ? null : "r"),
+        publisherOffers: new Map([
           ["known", [{ item: item("known", "1.4.0"), repoUrl: "s" }]],
           ["unknown", [{ item: item("unknown", "1.0.0"), repoUrl: "r" }]],
-        ])}
-        uninstallingPluginIds={new Set()}
-      />,
-    );
+        ]),
+      },
+    });
 
     expect($("#norea-extension-known").text()).toContain("Also available from second (1.4.0)");
     expect($("#norea-extension-known").text()).not.toContain("Choose publisher");

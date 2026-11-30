@@ -54,8 +54,8 @@ describe("Android VPN worker bridge routing", () => {
     const owner = { ...worker, slot };
     const queue = `vpn:${slot}:11` as const;
     await androidConfigureVpnDownloadWorker(owner, { sourceId: "source", profileId: `profile-${slot}`, profileHash: "a".repeat(64), proxyPort: 18080 + slot });
-    await expect(androidWebviewExtract("https://source.test/chapter", "script", 1000, null, "source", queue)).resolves.toBe(`worker ${queue}`);
-    await expect(androidWebviewFetch("https://source.test/image", {}, null, null, "source", queue, 1000)).resolves.toMatchObject({ body: `worker ${queue}` });
+    await expect(androidWebviewExtract({ url: "https://source.test/chapter", beforeScript: "script", timeoutMs: 1000, userAgent: null, sourceId: "source", executor: queue })).resolves.toBe(`worker ${queue}`);
+    await expect(androidWebviewFetch({ url: "https://source.test/image", init: {}, contextUrl: null, userAgent: null, sourceId: "source", executor: queue, timeoutMs: 1000 })).resolves.toMatchObject({ body: `worker ${queue}` });
     await androidShowVpnDownloadWorker(owner, "source");
     await androidCloseVpnDownloadWorker(owner, "source");
     expect(requests.map(value => value.queue)).toEqual([queue, queue, queue, queue, queue]);
@@ -64,9 +64,9 @@ describe("Android VPN worker bridge routing", () => {
   it("configures a worker and routes both extraction and source assets away from the default bridge", async () => {
     await androidConfigureVpnDownloadWorker(worker, { sourceId: "source", profileId: "profile-a", profileHash: "a".repeat(64), proxyPort: 12345 });
     expect(requests[0]).toMatchObject({ method: "configureWorker", slot: 0, generation: 11, sourceId: "source", profileId: "profile-a", profileHash: "a".repeat(64), proxyPort: 12345 });
-    await expect(androidWebviewExtract("https://source.test/chapter", "script", 1000, null, "source", "vpn:0:11"))
+    await expect(androidWebviewExtract({ url: "https://source.test/chapter", beforeScript: "script", timeoutMs: 1000, userAgent: null, sourceId: "source", executor: "vpn:0:11" }))
       .resolves.toBe("worker vpn:0:11");
-    await expect(androidWebviewFetch("https://source.test/image", {}, null, null, "source", "vpn:0:11", 1000))
+    await expect(androidWebviewFetch({ url: "https://source.test/image", init: {}, contextUrl: null, userAgent: null, sourceId: "source", executor: "vpn:0:11", timeoutMs: 1000 }))
       .resolves.toMatchObject({ body: "worker vpn:0:11" });
     await androidShowVpnDownloadWorker(worker, "source");
     await androidCloseVpnDownloadWorker(worker, "source");
@@ -76,7 +76,7 @@ describe("Android VPN worker bridge routing", () => {
   it("cancels the owning remote request without cancelling a default source WebView", async () => {
     holdExtraction = true;
     const controller = new AbortController();
-    const extraction = androidWebviewExtract("https://source.test/chapter", "script", 1000, null, "source", "vpn:0:11", controller.signal);
+    const extraction = androidWebviewExtract({ url: "https://source.test/chapter", beforeScript: "script", timeoutMs: 1000, userAgent: null, sourceId: "source", executor: "vpn:0:11", signal: controller.signal });
     controller.abort();
     await expect(extraction).rejects.toMatchObject({ name: "AbortError" });
     expect(requests.at(-1)).toMatchObject({ method: "cancel", id: pausedExtraction!.id, queue: "vpn:0:11", sourceId: "source" });
@@ -84,7 +84,7 @@ describe("Android VPN worker bridge routing", () => {
 
   it("fails closed when the remote worker bridge is unavailable", async () => {
     delete window.__NoreaAndroidVpnWorkers;
-    await expect(androidWebviewExtract("https://source.test/chapter", null, 1000, null, "source", "vpn:0:11"))
+    await expect(androidWebviewExtract({ url: "https://source.test/chapter", beforeScript: null, timeoutMs: 1000, userAgent: null, sourceId: "source", executor: "vpn:0:11" }))
       .rejects.toThrow(/worker/i);
   });
 

@@ -97,7 +97,7 @@ export function startContentServerSync(): () => void {
       const overrideQuery = cursor.overrideCursor !== undefined ? `&overrideAfter=${cursor.overrideCursor}` : "";
       const hint = await contentServerRequest<{ catalogCursor: number; workCursor: number; overrideCursor?: number }>(
         serverUrl, `/changes?catalogAfter=${cursor.catalogCursor}&workAfter=${cursor.workCursor}${overrideQuery}&waitSeconds=20`,
-        deviceKey ?? undefined, "GET", undefined, controller.signal,
+        { ...(deviceKey ? { token: deviceKey } : {}), signal: controller.signal },
       );
       if (controller.signal.aborted || current !== generation || !active()) return;
       poll = undefined;

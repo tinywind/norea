@@ -393,16 +393,30 @@ function storedArtifactContentType(
 }
 
 
-async function mergeNovelStorageAndRecords(
-  input: Pick<ExecuteNovelMergeInput, "decisions" | "composition" | "reviewedChapterCatalog" | "artifactSourceChapterIdByTargetPath" | "skipSourceContentChapterIds">,
-  sourceNovel: NovelDetailRecord,
-  targetNovel: NovelDetailRecord,
-  signal: AbortSignal,
-  contentSyncServerUrl?: string,
-  contentSyncSourceSnapshot?: WorkMigrationSnapshot,
-  contentSyncTargetMetadata?: NovelMigrationTargetMetadata,
-  incoming?: IncomingNovelMergeOptions,
-): Promise<NovelMergeResult> {
+interface MergeNovelStorageAndRecordsInput {
+  input: Pick<
+    ExecuteNovelMergeInput,
+    "decisions" | "composition" | "reviewedChapterCatalog" | "artifactSourceChapterIdByTargetPath" | "skipSourceContentChapterIds"
+  >;
+  sourceNovel: NovelDetailRecord;
+  targetNovel: NovelDetailRecord;
+  signal: AbortSignal;
+  contentSyncServerUrl?: string;
+  contentSyncSourceSnapshot?: WorkMigrationSnapshot;
+  contentSyncTargetMetadata?: NovelMigrationTargetMetadata;
+  incoming?: IncomingNovelMergeOptions;
+}
+
+async function mergeNovelStorageAndRecords({
+  input,
+  sourceNovel,
+  targetNovel,
+  signal,
+  contentSyncServerUrl,
+  contentSyncSourceSnapshot,
+  contentSyncTargetMetadata,
+  incoming,
+}: MergeNovelStorageAndRecordsInput): Promise<NovelMergeResult> {
   await recoverNovelMergeStorage([sourceNovel.id, targetNovel.id]);
   await cancelNovelChapterDownloadWork([sourceNovel.id, targetNovel.id]);
   throwIfNovelMergeAborted(signal);
@@ -668,7 +682,15 @@ async function executeNovelMergeWithPlugin(
       if (contentSyncServerUrl && !sourceSnapshot) {
         throw new Error("The original work could not be verified on the content server. Synchronize the original work with the server, then retry. No novels were merged.");
       }
-      return mergeNovelStorageAndRecords(input, sourceNovel, targetNovel, signal, contentSyncServerUrl, sourceSnapshot, targetMetadata);
+      return mergeNovelStorageAndRecords({
+        input,
+        sourceNovel,
+        targetNovel,
+        signal,
+        contentSyncServerUrl,
+        contentSyncSourceSnapshot: sourceSnapshot,
+        contentSyncTargetMetadata: targetMetadata,
+      });
     },
   );
   return contentSyncServerUrl ? runContentSyncOperation(merge) : merge();
@@ -687,7 +709,13 @@ export async function executeNovelMergeFromServer(
     throw new Error("A received migration requires different remote source works.");
   }
   return runExclusiveChapterStorageOperation({ kind: "sources", sourceIds: [sourceNovel.pluginId, targetNovel.pluginId] }, options.signal,
-    () => mergeNovelStorageAndRecords(input, sourceNovel, targetNovel, options.signal, undefined, undefined, undefined, options));
+    () => mergeNovelStorageAndRecords({
+      input,
+      sourceNovel,
+      targetNovel,
+      signal: options.signal,
+      incoming: options,
+    }));
 }
 
 export async function executeNovelMerge(

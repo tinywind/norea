@@ -63,10 +63,7 @@ export async function verifyServerCompleteChapter(
     const entry = await contentServerRequest<CatalogEntry>(
       serverUrl,
       `/catalog/chapter?${query}`,
-      token,
-      "GET",
-      undefined,
-      deadline,
+      { token, signal: deadline },
     );
     deadline.throwIfAborted();
     if (entry?.deleted) {
@@ -120,7 +117,7 @@ export async function fetchCleanupServerInventory(candidate: ChapterCleanupCandi
     const { novel, chapter } = candidate.identity;
     const chapterNumber = numericChapterValue(chapter.chapterNumber ?? String(chapter.position ?? ""));
     const query = new URLSearchParams({ pluginId: novel.pluginId, novelPath: candidate.novelPath, chapterPath: candidate.chapterPath, ...(presenceOnly ? { includeUnavailable: "true" } : {}), ...(chapterNumber ? { chapterNumber } : {}) });
-    const entry = await contentServerRequest<CatalogEntry>(serverUrl, `/catalog/chapter?${query}`, token, "GET", undefined, deadline);
+    const entry = await contentServerRequest<CatalogEntry>(serverUrl, `/catalog/chapter?${query}`, { token, signal: deadline });
     const identity = entry?.manifest?.identity;
     const sameChapter = identity !== undefined && isSameServerChapter(
       { chapterPath: identity.chapterPath, chapterNumber: entry.manifest?.chapter?.chapterNumber },
@@ -134,7 +131,7 @@ export async function fetchCleanupServerInventory(candidate: ChapterCleanupCandi
       Array.isArray(entry.manifest?.files) &&
       !entry.manifest.files.some((file) => file.path === "manifest.json" || file.path === "media.zip");
     const response = await contentServerRequest<Omit<ServerChapterInventory, "serverUrl" | "id">>(serverUrl,
-      `/chapters/${encodeURIComponent(entry.id)}/storage-inventory?revision=${encodeURIComponent(entry.revision)}${presenceOnly ? "&presenceOnly=true" : ""}`, token, "GET", undefined, deadline);
+      `/chapters/${encodeURIComponent(entry.id)}/storage-inventory?revision=${encodeURIComponent(entry.revision)}${presenceOnly ? "&presenceOnly=true" : ""}`, { token, signal: deadline });
     if (response?.revision !== entry.revision || response.identity?.pluginId !== identity.pluginId
       || response.identity.novelId !== identity.novelId || response.identity.novelPath !== identity.novelPath
       || response.identity.chapterPath !== identity.chapterPath || !isChapterPayloadInventory(response.inventory)) {

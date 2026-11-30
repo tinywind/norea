@@ -54,17 +54,17 @@ async function pluginFetchInternal(
     const profileHashBefore = getLastReadyPluginVpnProfileHash();
     try {
       result = isAndroidRuntime()
-        ? await androidWebviewFetch(
+        ? await androidWebviewFetch({
             url,
-            wireInit,
+            init: wireInit,
             contextUrl,
             userAgent,
-            init.sourceId,
-            scraperExecutor,
+            sourceId: init.sourceId,
+            executor: scraperExecutor,
             timeoutMs,
             signal,
-            init.priority,
-          )
+            priority: init.priority,
+          })
         : await desktopWebviewFetch({
             url,
             init: wireInit,

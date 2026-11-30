@@ -293,40 +293,46 @@ function SearchScopeChips({
   );
 }
 
-interface SearchResultSectionProps {
-  isInLibrary: (pluginId: string, path: string) => boolean;
-  isQuickAddPending: (target: QuickAddTarget) => boolean;
-  openingKey: string | null;
-  pinned: boolean;
+export interface SearchResultSource {
   plugin: Plugin;
-  result: GlobalSearchResult;
-  categoriesOf?: (pluginId: string, novelPath: string) => readonly string[];
-  onMore: (row: GlobalSearchResult) => void;
-  onOpen: (row: GlobalSearchResult, novel: NovelItem) => void;
-  onQuickAdd: (target: QuickAddTarget) => void;
+  pinned: boolean;
   onOpenSite: (plugin: Plugin) => void;
   onOpenSource: (plugin: Plugin) => void;
   onTogglePinned: (pluginId: string) => void;
 }
 
+export interface SearchResultLibraryLookup {
+  isInLibrary: (pluginId: string, path: string) => boolean;
+  categoriesOf?: (pluginId: string, novelPath: string) => readonly string[];
+}
+
+export interface SearchResultActions {
+  isQuickAddPending: (target: QuickAddTarget) => boolean;
+  openingKey: string | null;
+  onMore: (row: GlobalSearchResult) => void;
+  onOpen: (row: GlobalSearchResult, novel: NovelItem) => void;
+  onQuickAdd: (target: QuickAddTarget) => void;
+}
+
+interface SearchResultSectionProps {
+  actions: SearchResultActions;
+  library: SearchResultLibraryLookup;
+  result: GlobalSearchResult;
+  source: SearchResultSource;
+}
+
 const EMPTY_CATEGORIES: readonly string[] = [];
 
 export function SearchResultSection({
-  categoriesOf,
-  isInLibrary,
-  isQuickAddPending,
-  openingKey,
-  pinned,
-  plugin,
+  actions,
+  library,
   result,
-  onMore,
-  onOpen,
-  onQuickAdd,
-  onOpenSite,
-  onOpenSource,
-  onTogglePinned,
+  source,
 }: SearchResultSectionProps) {
   const { t } = useTranslation();
+  const { pinned, plugin, onOpenSite, onOpenSource, onTogglePinned } = source;
+  const { categoriesOf, isInLibrary } = library;
+  const { isQuickAddPending, openingKey, onMore, onOpen, onQuickAdd } = actions;
   const headingId = `norea-search-result-${plugin.id}`;
 
   return (
@@ -1061,22 +1067,28 @@ export function BrowseSearchTab({
 
       {sourcesWithResults.map(({ plugin, result }) => (
         <SearchResultSection
-          categoriesOf={categoriesOf}
-          isInLibrary={isInLibrary}
-          isQuickAddPending={quickAdd.isPending}
-          key={plugin.id}
-          onMore={openPluginResults}
-          onOpen={(resultRow, novel) => {
-            void handleOpenNovel(resultRow, novel);
+          actions={{
+            isQuickAddPending: quickAdd.isPending,
+            onMore: openPluginResults,
+            onOpen: (resultRow, novel) => {
+              void handleOpenNovel(resultRow, novel);
+            },
+            onQuickAdd: quickAdd.add,
+            openingKey,
           }}
-          onQuickAdd={quickAdd.add}
-          onOpenSite={openSite}
-          onOpenSource={openSource}
-          onTogglePinned={togglePinnedPlugin}
-          openingKey={openingKey}
-          pinned={pinnedPluginIds.includes(plugin.id)}
-          plugin={plugin}
+          key={plugin.id}
+          library={{
+            categoriesOf,
+            isInLibrary,
+          }}
           result={result}
+          source={{
+            onOpenSite: openSite,
+            onOpenSource: openSource,
+            onTogglePinned: togglePinnedPlugin,
+            pinned: pinnedPluginIds.includes(plugin.id),
+            plugin,
+          }}
         />
       ))}
 

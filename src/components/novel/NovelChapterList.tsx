@@ -114,60 +114,133 @@ export type ServerAwareChapterListRow = ChapterListRow & {
   serverDifferent?: boolean;
 };
 
-interface ChapterListItemProps {
-  chapter: ServerAwareChapterListRow;
+export interface VirtualChapterListChapters {
+  items: readonly ServerAwareChapterListRow[];
+  duplicateSourceCounts: ReadonlyMap<number, number>;
+}
+
+export interface VirtualChapterListNavigation {
+  continueChapterId: number | undefined;
+  /** Scrolls the row into view and highlights it briefly; each new object is a new jump. */
+  jumpRequest: { chapterId: number } | null;
+  /** The page's scroll container; the list renders only the rows inside its viewport. */
+  scrollElement: HTMLElement | null;
+  onOpen: (chapter: ChapterListRow) => void;
+}
+
+export interface VirtualChapterListSelection {
+  active: boolean;
+  selectedIds: ReadonlySet<number>;
+  /** The last toggled row, where a long press starts its range; marked while selecting. */
+  rangeStartId: number | null;
+  onToggle: (chapterId: number) => void;
+  /**
+   * Long press, right-click or Shift-click: starts a selection with this row,
+   * or, while selecting, selects the rows from the range start to this one.
+   */
+  onExtend: (chapterId: number) => void;
+}
+
+export interface VirtualChapterListReorder {
+  /** Shows drag handles and move buttons in place of the row actions. */
+  active: boolean;
+  pending: boolean;
+  onReorder: (chapterId: number, beforeChapterId: number | null) => void;
+}
+
+export interface VirtualChapterListDownloads {
+  statuses: ReadonlyMap<number, ChapterDownloadStatus>;
+  canDelete: boolean;
+  deleteBusyChapterId: number | undefined;
+  deletePending: boolean;
+  repairBusyChapterId: number | undefined;
+  repairPending: boolean;
+  onDownload: (chapter: ChapterListRow, retryAfterFailure?: boolean, sourceFallback?: boolean) => void;
+  onDelete: (chapterId: number) => void;
+  onRepairMedia: (chapter: ChapterListRow) => void;
+}
+
+interface ChapterListItemChapter {
+  row: ServerAwareChapterListRow;
   ordinal: number;
-  canDeleteDownload: boolean;
-  canMoveDown: boolean;
-  canMoveUp: boolean;
-  duplicateSourceChapterCount: number;
+  duplicateSourceCount: number;
+}
+
+interface ChapterListItemNavigation {
   highlighted: boolean;
   /** The chapter Continue opens next, marked so read and unread chapters meet visibly. */
   isNext: boolean;
+  onOpen: (chapter: ChapterListRow) => void;
+}
+
+interface ChapterListItemSelection {
+  active: boolean;
   isRangeStart: boolean;
   isSelected: boolean;
-  reorderMode: boolean;
-  selectionMode: boolean;
-  status: ChapterDownloadStatus | undefined;
-  deleteBusy: boolean;
-  repairBusy: boolean;
-  reorderBusy: boolean;
-  onOpen: () => void;
-  onDownload: () => void;
-  onDeleteDownload: () => void;
-  onExtendSelection: () => void;
+  onExtend: (chapterId: number) => void;
+  onToggle: (chapterId: number) => void;
+}
+
+interface ChapterListItemReorder {
+  active: boolean;
+  busy: boolean;
+  canMoveDown: boolean;
+  canMoveUp: boolean;
   onMoveDown: () => void;
   onMoveUp: () => void;
-  onRepairMedia: () => void;
-  onToggleSelected: () => void;
+}
+
+interface ChapterListItemDownloads {
+  canDelete: boolean;
+  deleteBusy: boolean;
+  repairBusy: boolean;
+  status: ChapterDownloadStatus | undefined;
+  onDelete: (chapterId: number) => void;
+  onDownload: (chapter: ChapterListRow, retryAfterFailure?: boolean, sourceFallback?: boolean) => void;
+  onRepairMedia: (chapter: ChapterListRow) => void;
+}
+
+interface ChapterListItemProps {
+  chapter: ChapterListItemChapter;
+  navigation: ChapterListItemNavigation;
+  selection: ChapterListItemSelection;
+  reorder: ChapterListItemReorder;
+  downloads: ChapterListItemDownloads;
 }
 
 function ChapterListItem({
-  chapter,
-  ordinal,
-  canDeleteDownload,
-  canMoveDown,
-  canMoveUp,
-  duplicateSourceChapterCount,
-  highlighted,
-  isNext,
-  isRangeStart,
-  isSelected,
-  reorderMode,
-  selectionMode,
-  status,
-  deleteBusy,
-  repairBusy,
-  reorderBusy,
-  onOpen,
-  onDownload,
-  onDeleteDownload,
-  onExtendSelection,
-  onMoveDown,
-  onMoveUp,
-  onRepairMedia,
-  onToggleSelected,
+  chapter: chapterData,
+  navigation,
+  selection,
+  reorder,
+  downloads,
 }: ChapterListItemProps) {
+  const { row: chapter, ordinal, duplicateSourceCount } = chapterData;
+  const { highlighted, isNext, onOpen } = navigation;
+  const {
+    active: selectionMode,
+    isRangeStart,
+    isSelected,
+    onExtend: onExtendSelection,
+    onToggle: onToggleSelected,
+  } = selection;
+  const {
+    active: reorderMode,
+    busy: reorderBusy,
+    canMoveDown,
+    canMoveUp,
+    onMoveDown,
+    onMoveUp,
+  } = reorder;
+  const {
+    canDelete: canDeleteDownload,
+    deleteBusy,
+    repairBusy,
+    status,
+    onDelete: onDeleteDownload,
+    onDownload,
+    onRepairMedia,
+  } = downloads;
   const { t } = useTranslation();
   const metaId = useId();
   const canDrag = reorderMode && (canMoveUp || canMoveDown) && !reorderBusy;
@@ -204,7 +277,10 @@ function ChapterListItem({
     : serverMissingFailure
       ? t("tasks.error.serverMissing")
       : failedMessage;
-  const longPress = useLongPress(reorderMode ? undefined : onExtendSelection, 450);
+  const longPress = useLongPress(
+    reorderMode ? undefined : () => onExtendSelection(chapter.id),
+    450,
+  );
   const releaseTime = chapter.releaseTime
     ? normalizeDateText(chapter.releaseTime)
     : null;
@@ -213,11 +289,13 @@ function ChapterListItem({
       ? t(CHAPTER_DOWNLOAD_LABELS[effectiveStatus.kind][effectiveStatus.phase])
       : null,
     localizedFailedMessage,
-    duplicateSourceChapterCount > 0
-      ? t("novel.sourceDuplicateChapters", { count: duplicateSourceChapterCount })
+    duplicateSourceCount > 0
+      ? t("novel.sourceDuplicateChapters", { count: duplicateSourceCount })
       : null,
   ].filter(Boolean).join("\n");
   const onServer = !chapter.isDownloaded && effectiveStatus?.kind !== "done" && chapter.serverAvailable === true;
+  const handleDownload = () =>
+    onDownload(chapter, failedMessage !== null, serverMissingFailure);
   // The trailing icon shows the state; the row description still names it for screen readers.
   const renderStatus = () => {
     const state = downloadActive
@@ -276,7 +354,7 @@ function ChapterListItem({
           className="norea-novel-chapter-state-button"
           disabled={deleteBusy}
           label={t("novel.repair")}
-          onClick={onRepairMedia}
+          onClick={() => onRepairMedia(chapter)}
           size="lg"
         >
           <RepairIcon size="1.25rem" />
@@ -288,7 +366,7 @@ function ChapterListItem({
         <IconButton
           className="norea-novel-chapter-state-button"
           label={t("novel.downloadFromSource")}
-          onClick={onDownload}
+          onClick={handleDownload}
           size="lg"
         >
           <DownloadIcon size="1.25rem" />
@@ -300,7 +378,7 @@ function ChapterListItem({
         <IconButton
           className="norea-novel-chapter-state-button"
           label={t("novel.retryDownload")}
-          onClick={onDownload}
+          onClick={handleDownload}
           size="lg"
           tone="danger"
         >
@@ -317,7 +395,7 @@ function ChapterListItem({
           {chapter.isDownloaded && canDeleteDownload ? (
             <OverflowMenu
               disabled={deleteBusy}
-              items={[{ danger: true, label: t("novel.deleteDownload"), onClick: onDeleteDownload }]}
+              items={[{ danger: true, label: t("novel.deleteDownload"), onClick: () => onDeleteDownload(chapter.id) }]}
               label={t("novel.chapterMore", { name: chapter.name })}
             />
           ) : null}
@@ -328,7 +406,7 @@ function ChapterListItem({
       <IconButton
         className="norea-novel-chapter-state-button"
         label={t(onServer ? "novel.downloadChapterFromServer" : "novel.downloadChapter")}
-        onClick={onDownload}
+        onClick={handleDownload}
         size="lg"
       >
         {downloadIcon(DownloadIcon)}
@@ -416,13 +494,13 @@ function ChapterListItem({
           if (longPress.consumeFired()) return;
           if (reorderMode) return;
           const action = chapterRowClickAction(selectionMode, event.shiftKey);
-          if (action === "select-range") onExtendSelection();
-          else if (action === "toggle") onToggleSelected();
-          else onOpen();
+          if (action === "select-range") onExtendSelection(chapter.id);
+          else if (action === "toggle") onToggleSelected(chapter.id);
+          else onOpen(chapter);
         }}
         onContextMenu={(event) => {
           event.preventDefault();
-          if (!reorderMode && !longPress.fired()) onExtendSelection();
+          if (!reorderMode && !longPress.fired()) onExtendSelection(chapter.id);
         }}
         {...longPress.handlers}
         selected={isSelected}
@@ -467,64 +545,45 @@ function ChapterListItem({
 }
 
 interface VirtualChapterListProps {
-  chapters: readonly ServerAwareChapterListRow[];
-  canDeleteDownloads: boolean;
-  deleteBusyChapterId: number | undefined;
-  duplicateSourceChapterCounts: ReadonlyMap<number, number>;
-  deletePending: boolean;
-  /** Scrolls the row into view and highlights it briefly; each new object is a new jump. */
-  jumpRequest: { chapterId: number } | null;
-  continueChapterId: number | undefined;
-  /** The last toggled row, where a long press starts its range; marked while selecting. */
-  rangeStartChapterId: number | null;
-  repairBusyChapterId: number | undefined;
-  repairPending: boolean;
-  /** Shows drag handles and move buttons in place of the row actions. */
-  reorderMode: boolean;
-  reorderPending: boolean;
-  /** The page's scroll container; the list renders only the rows inside its viewport. */
-  scrollElement: HTMLElement | null;
-  selectedChapterIds: ReadonlySet<number>;
-  selectionMode: boolean;
-  statuses: ReadonlyMap<number, ChapterDownloadStatus>;
-  onDeleteDownload: (chapterId: number) => void;
-  onDownload: (chapter: ChapterListRow, retryAfterFailure?: boolean, sourceFallback?: boolean) => void;
-  /**
-   * Long press, right-click or Shift-click: starts a selection with this row,
-   * or, while selecting, selects the rows from the range start to this one.
-   */
-  onExtendSelection: (chapterId: number) => void;
-  onOpen: (chapter: ChapterListRow) => void;
-  onRepairMedia: (chapter: ChapterListRow) => void;
-  onReorderChapter: (chapterId: number, beforeChapterId: number | null) => void;
-  onToggleSelected: (chapterId: number) => void;
+  chapters: VirtualChapterListChapters;
+  navigation: VirtualChapterListNavigation;
+  selection: VirtualChapterListSelection;
+  reorder: VirtualChapterListReorder;
+  downloads: VirtualChapterListDownloads;
 }
 
 export function VirtualChapterList({
-  chapters,
-  canDeleteDownloads,
-  deleteBusyChapterId,
-  duplicateSourceChapterCounts,
-  deletePending,
-  jumpRequest,
-  continueChapterId,
-  rangeStartChapterId,
-  repairBusyChapterId,
-  repairPending,
-  reorderMode,
-  reorderPending,
-  scrollElement,
-  selectedChapterIds,
-  selectionMode,
-  statuses,
-  onDeleteDownload,
-  onDownload,
-  onExtendSelection,
-  onOpen,
-  onRepairMedia,
-  onReorderChapter,
-  onToggleSelected,
+  chapters: chapterData,
+  navigation,
+  selection,
+  reorder,
+  downloads,
 }: VirtualChapterListProps) {
+  const { items: chapters, duplicateSourceCounts: duplicateSourceChapterCounts } = chapterData;
+  const { continueChapterId, jumpRequest, scrollElement, onOpen } = navigation;
+  const {
+    active: selectionMode,
+    selectedIds: selectedChapterIds,
+    rangeStartId: rangeStartChapterId,
+    onToggle: onToggleSelected,
+    onExtend: onExtendSelection,
+  } = selection;
+  const {
+    active: reorderMode,
+    pending: reorderPending,
+    onReorder: onReorderChapter,
+  } = reorder;
+  const {
+    statuses,
+    canDelete: canDeleteDownloads,
+    deleteBusyChapterId,
+    deletePending,
+    repairBusyChapterId,
+    repairPending,
+    onDownload,
+    onDelete: onDeleteDownload,
+    onRepairMedia,
+  } = downloads;
   const listRef = useRef<HTMLDivElement>(null);
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -658,47 +717,44 @@ export function VirtualChapterList({
             return (
               <ChapterListItem
                 key={chapter.id}
-                chapter={chapter}
-                ordinal={chapter.ordinal ?? fallbackOrdinals?.get(chapter.id) ?? displayIndex + 1}
-                canDeleteDownload={canDeleteDownloads}
-                canMoveDown={
-                  reorderMode && displayIndex < chapters.length - 1
-                }
-                canMoveUp={reorderMode && displayIndex > 0}
-                duplicateSourceChapterCount={
-                  duplicateSourceChapterCounts.get(chapter.id) ?? 0
-                }
-                highlighted={chapter.id === highlightedChapterId}
-                isNext={chapter.id === continueChapterId}
-                isRangeStart={chapter.id === rangeStartChapterId}
-                isSelected={selectedChapterIds.has(chapter.id)}
-                reorderMode={reorderMode}
-                selectionMode={selectionMode}
-                status={statuses.get(chapter.id)}
-                deleteBusy={deletePending && deleteBusyChapterId === chapter.id}
-                repairBusy={repairPending && repairBusyChapterId === chapter.id}
-                reorderBusy={reorderPending}
-                onOpen={() => onOpen(chapter)}
-                onDownload={() => {
-                  const status = statuses.get(chapter.id);
-                  const error = status?.kind === "failed" ? status.error : null;
-                  const retryFromSource =
-                    error !== null &&
-                    isServerChapterMissingFailure(error) &&
-                    !isServerChapterMissingWithoutSourceFailure(error);
-                  onDownload(chapter, error !== null, retryFromSource);
+                chapter={{
+                  row: chapter,
+                  ordinal: chapter.ordinal ?? fallbackOrdinals?.get(chapter.id) ?? displayIndex + 1,
+                  duplicateSourceCount: duplicateSourceChapterCounts.get(chapter.id) ?? 0,
                 }}
-                onDeleteDownload={() => onDeleteDownload(chapter.id)}
-                onExtendSelection={() => onExtendSelection(chapter.id)}
-                onMoveDown={() =>
-                  onReorderChapter(chapter.id, chapters[displayIndex + 2]?.id ?? null)
-                }
-                onMoveUp={() => {
-                  const previous = chapters[displayIndex - 1];
-                  if (previous) onReorderChapter(chapter.id, previous.id);
+                navigation={{
+                  highlighted: chapter.id === highlightedChapterId,
+                  isNext: chapter.id === continueChapterId,
+                  onOpen,
                 }}
-                onRepairMedia={() => onRepairMedia(chapter)}
-                onToggleSelected={() => onToggleSelected(chapter.id)}
+                selection={{
+                  active: selectionMode,
+                  isRangeStart: chapter.id === rangeStartChapterId,
+                  isSelected: selectedChapterIds.has(chapter.id),
+                  onExtend: onExtendSelection,
+                  onToggle: onToggleSelected,
+                }}
+                reorder={{
+                  active: reorderMode,
+                  busy: reorderPending,
+                  canMoveDown: reorderMode && displayIndex < chapters.length - 1,
+                  canMoveUp: reorderMode && displayIndex > 0,
+                  onMoveDown: () =>
+                    onReorderChapter(chapter.id, chapters[displayIndex + 2]?.id ?? null),
+                  onMoveUp: () => {
+                    const previous = chapters[displayIndex - 1];
+                    if (previous) onReorderChapter(chapter.id, previous.id);
+                  },
+                }}
+                downloads={{
+                  canDelete: canDeleteDownloads,
+                  deleteBusy: deletePending && deleteBusyChapterId === chapter.id,
+                  repairBusy: repairPending && repairBusyChapterId === chapter.id,
+                  status: statuses.get(chapter.id),
+                  onDelete: onDeleteDownload,
+                  onDownload,
+                  onRepairMedia,
+                }}
               />
             );
           })}

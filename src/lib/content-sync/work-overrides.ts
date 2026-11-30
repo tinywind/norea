@@ -76,10 +76,7 @@ async function readWorkOverrideCapabilities(server: string, signal?: AbortSignal
   const capabilities = await contentServerRequest<ContentCapabilities>(
     key,
     "/capabilities",
-    undefined,
-    "GET",
-    undefined,
-    signal,
+    signal ? { signal } : undefined,
   );
   const resolved: WorkOverrideCapabilities = {
     workOverride: capabilities.workOverrideVersion === 1,
@@ -149,16 +146,27 @@ async function fetchServerWorkOverrideCover(
   }, 30, signal);
 }
 
-async function uploadWorkOverrideCover(
-  server: string,
-  workId: string,
-  token: string,
-  fileName: string,
-  updatedAt: number,
-  bytes: Uint8Array,
-  contentType: string,
-  signal?: AbortSignal,
-): Promise<ServerWorkOverride> {
+interface UploadWorkOverrideCoverRequest {
+  server: string;
+  workId: string;
+  token: string;
+  fileName: string;
+  updatedAt: number;
+  bytes: Uint8Array;
+  contentType: string;
+  signal?: AbortSignal;
+}
+
+async function uploadWorkOverrideCover({
+  server,
+  workId,
+  token,
+  fileName,
+  updatedAt,
+  bytes,
+  contentType,
+  signal,
+}: UploadWorkOverrideCoverRequest): Promise<ServerWorkOverride> {
   if (!bytes.length || bytes.length > MAX_OVERRIDE_COVER_BYTES) {
     throw new Error("Work override cover exceeds the 10 MiB limit.");
   }
@@ -189,15 +197,25 @@ async function uploadWorkOverrideCover(
   }, 30, signal);
 }
 
-async function mergeRemoteWorkOverride(
-  server: string,
-  token: string,
-  workId: string,
-  novelId: number,
-  remote: WorkOverrideV1,
-  supportCover: boolean,
-  signal?: AbortSignal,
-): Promise<{ document: WorkOverrideV1 | null; changed: boolean; coverUnavailable: boolean }> {
+interface MergeRemoteWorkOverrideRequest {
+  server: string;
+  token: string;
+  workId: string;
+  novelId: number;
+  remote: WorkOverrideV1;
+  supportCover: boolean;
+  signal?: AbortSignal;
+}
+
+async function mergeRemoteWorkOverride({
+  server,
+  token,
+  workId,
+  novelId,
+  remote,
+  supportCover,
+  signal,
+}: MergeRemoteWorkOverrideRequest): Promise<{ document: WorkOverrideV1 | null; changed: boolean; coverUnavailable: boolean }> {
   const remoteCover = remote.fields.cover;
   const hasRemoteCover = typeof remoteCover?.value === "string" && isOverrideCoverFileName(remoteCover.value);
   if (!hasRemoteCover) {
@@ -259,7 +277,7 @@ async function exchangeWorkOverrides(server: string, token: string, upload: bool
   try {
     const cache = await readCache(server);
     for (;;) {
-      const page = await contentServerRequest<ServerWorkOverridePage>(server, `/work-overrides?after=${cache.cursor}&limit=${PAGE_SIZE}`, token, "GET", undefined, signal);
+      const page = await contentServerRequest<ServerWorkOverridePage>(server, `/work-overrides?after=${cache.cursor}&limit=${PAGE_SIZE}`, { token, ...(signal ? { signal } : {}) });
       assertCurrent();
       for (const item of page.items) {
         const remote = parseWorkOverride(item.override);
@@ -267,7 +285,15 @@ async function exchangeWorkOverrides(server: string, token: string, upload: bool
         const novel = await findNovelBySource(remote.identity.pluginId, remote.identity.novelPath);
         // A work this device does not have reads its override when it is installed or opened.
         if (!novel || novel.sourceNovelId !== remote.identity.novelId) continue;
-        const merged = await mergeRemoteWorkOverride(server, token, item.workId, novel.id, remote, capabilities.workOverrideCover, signal);
+        const merged = await mergeRemoteWorkOverride({
+          server,
+          token,
+          workId: item.workId,
+          novelId: novel.id,
+          remote,
+          supportCover: capabilities.workOverrideCover,
+          signal,
+        });
         localChanged ||= merged.changed;
         if (!merged.coverUnavailable && fieldsKey(merged.document) === fieldsKey(remote)) {
           cache.synced[item.workId] = fieldsKey(remote);
@@ -299,16 +325,16 @@ async function exchangeWorkOverrides(server: string, token: string, upload: bool
             ? await readNovelOverrideCover(local.novelId)
             : null;
           if (localCover) {
-            stored = await uploadWorkOverrideCover(
+            stored = await uploadWorkOverrideCover({
               server,
               workId,
               token,
-              localCover.fileName,
-              localCoverField.updatedAt,
-              localCover.bytes,
-              localCover.contentType,
+              fileName: localCover.fileName,
+              updatedAt: localCoverField.updatedAt,
+              bytes: localCover.bytes,
+              contentType: localCover.contentType,
               signal,
-            );
+            });
           } else {
             coverMissingOnDevice = true;
           }
@@ -317,7 +343,12 @@ async function exchangeWorkOverrides(server: string, token: string, upload: bool
           || Object.keys(local.document.fields).some(name => name !== "cover")
           || fieldsKey(parseWorkOverride(stored.override)) !== fieldsKey(local.document);
         if (needsMetadataPut) {
-          stored = await contentServerRequest<ServerWorkOverride>(server, `/works/${workId}/override`, token, "PUT", local.document, signal);
+          stored = await contentServerRequest<ServerWorkOverride>(server, `/works/${workId}/override`, {
+            token,
+            method: "PUT",
+            body: local.document,
+            ...(signal ? { signal } : {}),
+          });
         }
       } catch (error) {
         // The work itself is not on this server; its override stays on this device.
@@ -333,7 +364,15 @@ async function exchangeWorkOverrides(server: string, token: string, upload: bool
       let coverUnavailable = coverMissingOnDevice;
       let applied: WorkOverrideV1 | null = local.document;
       if (fieldsKey(merged) !== fieldsKey(local.document)) {
-        const reconciled = await mergeRemoteWorkOverride(server, token, workId, local.novelId, merged, capabilities.workOverrideCover, signal);
+        const reconciled = await mergeRemoteWorkOverride({
+          server,
+          token,
+          workId,
+          novelId: local.novelId,
+          remote: merged,
+          supportCover: capabilities.workOverrideCover,
+          signal,
+        });
         applied = reconciled.document;
         coverUnavailable ||= reconciled.coverUnavailable;
         localChanged ||= reconciled.changed;
@@ -366,14 +405,22 @@ export async function pullWorkOverride(
   if (!capabilities.workOverride) return { changed: false };
   let stored: ServerWorkOverride;
   try {
-    stored = await contentServerRequest<ServerWorkOverride>(server, `/works/${workId}/override`, token, "GET", undefined, signal);
+    stored = await contentServerRequest<ServerWorkOverride>(server, `/works/${workId}/override`, { token, ...(signal ? { signal } : {}) });
   } catch (error) {
     if (isMissingOnServer(error)) return { changed: false };
     throw error;
   }
   const remote = parseWorkOverride(stored.override);
   if (await contentWorkId(remote.identity) !== workId) throw new Error("Server work override identity does not match its work.");
-  const merged = await mergeRemoteWorkOverride(server, token, workId, novelId, remote, capabilities.workOverrideCover, signal);
+  const merged = await mergeRemoteWorkOverride({
+    server,
+    token,
+    workId,
+    novelId,
+    remote,
+    supportCover: capabilities.workOverrideCover,
+    signal,
+  });
   return { changed: merged.changed };
 }
 

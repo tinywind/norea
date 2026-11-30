@@ -129,37 +129,36 @@ export function useLibraryFilterFlags(
   ];
 }
 
-interface LibraryViewOptionsProps {
+const EMPTY_STATUS_FILTERS: readonly LibraryStatusFilter[] = [];
+const EMPTY_TAG_FILTERS: readonly LibraryTagFilter[] = [];
+
+export interface LibraryFiltersContract {
   activeSourceId: string | null;
   counts: LibraryNovelSummary;
-  onClose: () => void;
   onSourceChange: (sourceId: string | null) => void;
-  onTabChange: (tab: LibraryViewOptionsTab) => void;
-  opened: boolean;
   sources: readonly LibrarySourceFilter[];
   sourcesLoading: boolean;
   statuses?: readonly LibraryStatusFilter[];
   statusesLoading?: boolean;
-  tab: LibraryViewOptionsTab;
   tags?: readonly LibraryTagFilter[];
   tagsLoading?: boolean;
 }
 
+interface LibraryViewOptionsProps {
+  filters: LibraryFiltersContract;
+  onClose: () => void;
+  onTabChange: (tab: LibraryViewOptionsTab) => void;
+  opened: boolean;
+  tab: LibraryViewOptionsTab;
+}
+
 /** Filter, sort and display choices for the library in one sheet. */
 export function LibraryViewOptions({
-  activeSourceId,
-  counts,
+  filters,
   onClose,
-  onSourceChange,
   onTabChange,
   opened,
-  sources,
-  sourcesLoading,
-  statuses = [],
-  statusesLoading = false,
   tab,
-  tags = [],
-  tagsLoading = false,
 }: LibraryViewOptionsProps) {
   const { t } = useTranslation();
 
@@ -185,17 +184,7 @@ export function LibraryViewOptions({
           <Tabs.Tab value="display">{t("library.viewOptions.display")}</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel pt="md" value="filter">
-          <FilterOptions
-            activeSourceId={activeSourceId}
-            counts={counts}
-            onSourceChange={onSourceChange}
-            sources={sources}
-            sourcesLoading={sourcesLoading}
-            statuses={statuses}
-            statusesLoading={statusesLoading}
-            tags={tags}
-            tagsLoading={tagsLoading}
-          />
+          <FilterOptions filters={filters} />
         </Tabs.Panel>
         <Tabs.Panel pt="md" value="sort">
           <SortOptions />
@@ -208,28 +197,22 @@ export function LibraryViewOptions({
   );
 }
 
-export function FilterOptions({
-  activeSourceId,
-  counts,
-  onSourceChange,
-  sources,
-  sourcesLoading,
-  statuses = [],
-  statusesLoading = false,
-  tags = [],
-  tagsLoading = false,
-}: Pick<
-  LibraryViewOptionsProps,
-  | "activeSourceId"
-  | "counts"
-  | "onSourceChange"
-  | "sources"
-  | "sourcesLoading"
-  | "statuses"
-  | "statusesLoading"
-  | "tags"
-  | "tagsLoading"
->) {
+interface FilterOptionsProps {
+  filters: LibraryFiltersContract;
+}
+
+export function FilterOptions({ filters }: FilterOptionsProps) {
+  const {
+    activeSourceId,
+    counts,
+    onSourceChange,
+    sources,
+    sourcesLoading,
+    statuses = EMPTY_STATUS_FILTERS,
+    statusesLoading = false,
+    tags = EMPTY_TAG_FILTERS,
+    tagsLoading = false,
+  } = filters;
   const { t } = useTranslation();
   const flags = useLibraryFilterFlags(counts);
   const {

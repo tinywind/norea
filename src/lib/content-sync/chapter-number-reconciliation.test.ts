@@ -36,12 +36,12 @@ beforeEach(() => {
   vi.mocked(saveServerChapterRenumberJob).mockImplementation(async (job) => {
     memory.set(SERVER_CHAPTER_RENUMBER_PREFIX + job.operationId, JSON.stringify(job));
   });
-  vi.mocked(contentServerRequest).mockImplementation(async (_server, path, _token, method, body) => {
+  vi.mocked(contentServerRequest).mockImplementation(async (_server, path, options) => {
     if (path === "/capabilities") return { chapterNumberReconciliationVersion: 1 };
     if (path.endsWith("/migration-snapshot")) return snapshot;
     if (path.endsWith("/reconcile-chapter-numbers")) {
-      expect(method).toBe("POST");
-      expect(saved().request).toEqual(body);
+      expect(options?.method).toBe("POST");
+      expect(saved().request).toEqual(options?.body);
       return receipt;
     }
     throw new Error("Unexpected request " + path);
@@ -63,10 +63,10 @@ it("persists the conditional request before sending and completes only after a m
 
 it("retries the exact saved operation and revision after an ambiguous response", async () => {
   let lostResponse = true;
-  vi.mocked(contentServerRequest).mockImplementation(async (_server, path, _token, _method, body) => {
+  vi.mocked(contentServerRequest).mockImplementation(async (_server, path, options) => {
     if (path === "/capabilities") return { chapterNumberReconciliationVersion: 1 };
     if (path.endsWith("/migration-snapshot")) return snapshot;
-    expect(body).toEqual(saved().request);
+    expect(options?.body).toEqual(saved().request);
     if (lostResponse) { lostResponse = false; throw new Error("Response lost after server commit"); }
     return receipt;
   });
@@ -76,7 +76,7 @@ it("retries the exact saved operation and revision after an ambiguous response",
   vi.mocked(contentServerRequest).mockClear();
   await reconcilePendingChapterNumbers(server, "device");
   expect(contentServerRequest).toHaveBeenCalledExactlyOnceWith(
-    server, "/works/work-id/reconcile-chapter-numbers", "device", "POST", request,
+    server, "/works/work-id/reconcile-chapter-numbers", { token: "device", method: "POST", body: request },
   );
   expect(saved().status).toBe("completed");
 });
@@ -92,7 +92,7 @@ it("keeps the hold and original conditional request after a revision conflict", 
 it("does not treat an unsupported endpoint as a missing work", async () => {
   vi.mocked(contentServerRequest).mockResolvedValue({ workMigrationVersion: 1 });
   await expect(reconcilePendingChapterNumbers(server, "device")).rejects.toThrow("Update the content server");
-  expect(contentServerRequest).toHaveBeenCalledExactlyOnceWith(server, "/capabilities", "device");
+  expect(contentServerRequest).toHaveBeenCalledExactlyOnceWith(server, "/capabilities", { token: "device" });
   expect(saved().status).toBe("pending");
   expect(saved().request).toBeUndefined();
 });
@@ -104,7 +104,7 @@ it("allows ordinary fresh upload when a capable server has no corresponding work
   });
   await reconcilePendingChapterNumbers(server, "device");
   expect(saved().status).toBe("completed");
-  expect(vi.mocked(contentServerRequest).mock.calls.some(call => call[3] === "POST")).toBe(false);
+  expect(vi.mocked(contentServerRequest).mock.calls.some(call => call[2]?.method === "POST")).toBe(false);
 });
 
 it("holds a metadata-only pull without sending a server mutation", async () => {

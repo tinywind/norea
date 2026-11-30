@@ -250,16 +250,16 @@ async function webViewFetchInternal(
   return withNetworkRequest(signal, async (networkSignal) => {
     await waitForPluginVpnReady(networkSignal, undefined, scraperExecutor);
     if (isAndroidRuntime()) {
-      return androidWebviewExtract(
+      return androidWebviewExtract({
         url,
-        options.beforeContentScript ?? null,
+        beforeScript: options.beforeContentScript ?? null,
         timeoutMs,
         userAgent,
-        options.sourceId,
-        scraperExecutor,
-        networkSignal,
-        navigationScript,
-      );
+        sourceId: options.sourceId,
+        executor: scraperExecutor,
+        signal: networkSignal,
+        chapterNavigationScript: navigationScript,
+      });
     }
 
     return desktopWebviewExtract({

@@ -154,8 +154,8 @@ describe("shared-profile site dispatch", () => {
 
   it("serializes different queues and sources through native completion", async () => {
     const native = window.__NoreaAndroidScraper!;
-    const first = androidWebviewExtract("https://one.test/1", null, 1_000, null, "one", "pool:0");
-    const second = androidWebviewFetch("https://two.test/2", {}, null, null, "two", "search:0", 1_000);
+    const first = androidWebviewExtract({ url: "https://one.test/1", beforeScript: null, timeoutMs: 1_000, userAgent: null, sourceId: "one", executor: "pool:0" });
+    const second = androidWebviewFetch({ url: "https://two.test/2", init: {}, contextUrl: null, userAgent: null, sourceId: "two", executor: "search:0", timeoutMs: 1_000 });
     expect(native.extract).toHaveBeenCalledOnce();
     expect(native.fetch).not.toHaveBeenCalled();
     const firstId = JSON.parse(vi.mocked(native.extract).mock.calls[0][0]).id;
@@ -169,7 +169,7 @@ describe("shared-profile site dispatch", () => {
 
   it("cancels a queued operation without issuing it or cancelling the active operation", async () => {
     const native = window.__NoreaAndroidScraper!;
-    const first = androidWebviewExtract("https://one.test/1", null, 1_000, null, "one", "pool:0");
+    const first = androidWebviewExtract({ url: "https://one.test/1", beforeScript: null, timeoutMs: 1_000, userAgent: null, sourceId: "one", executor: "pool:0" });
     const controller = new AbortController();
     const second = androidScraperNavigate("two", "https://two.test", null, { signal: controller.signal });
     controller.abort();
@@ -186,7 +186,7 @@ describe("shared-profile site dispatch", () => {
     const controller = new AbortController();
     const first = androidScraperNavigate("one", "https://one.test", null, { signal: controller.signal });
     const rejection = expect(first).rejects.toMatchObject({ name: "AbortError" });
-    const second = androidWebviewExtract("https://two.test", null, 1_000, null, "two", "pool:0");
+    const second = androidWebviewExtract({ url: "https://two.test", beforeScript: null, timeoutMs: 1_000, userAgent: null, sourceId: "two", executor: "pool:0" });
     controller.abort();
     expect(native.cancel).toHaveBeenCalledOnce();
     expect(native.extract).not.toHaveBeenCalled();
@@ -201,7 +201,7 @@ describe("shared-profile site dispatch", () => {
 
   it("gates site-data reset behind the previous request and awaits its callback", async () => {
     const native = window.__NoreaAndroidScraper!;
-    const first = androidWebviewExtract("https://one.test", null, 1_000, null, "one", "pool:0");
+    const first = androidWebviewExtract({ url: "https://one.test", beforeScript: null, timeoutMs: 1_000, userAgent: null, sourceId: "one", executor: "pool:0" });
     const reset = androidScraperResetSiteData("https://one.test", "one");
     expect(native.resetSiteData).not.toHaveBeenCalled();
     window.__noreaAndroidScraperResolve?.(JSON.parse(vi.mocked(native.extract).mock.calls[0][0]).id,
@@ -216,11 +216,18 @@ describe("shared-profile site dispatch", () => {
 
   it("dispatches queued interactive fetches ahead of background pool work when the site browser is hidden", async () => {
     const native = window.__NoreaAndroidScraper!;
-    const active = androidWebviewExtract("https://one.test/1", null, 1_000, null, "one", "pool:0");
-    const queuedPool = androidWebviewExtract("https://one.test/2", null, 1_000, null, "one", "pool:0");
-    const queuedInteractive = androidWebviewFetch(
-      "https://two.test/browse", {}, null, null, "two", "immediate", 1_000, undefined, "interactive",
-    );
+    const active = androidWebviewExtract({ url: "https://one.test/1", beforeScript: null, timeoutMs: 1_000, userAgent: null, sourceId: "one", executor: "pool:0" });
+    const queuedPool = androidWebviewExtract({ url: "https://one.test/2", beforeScript: null, timeoutMs: 1_000, userAgent: null, sourceId: "one", executor: "pool:0" });
+    const queuedInteractive = androidWebviewFetch({
+      url: "https://two.test/browse",
+      init: {},
+      contextUrl: null,
+      userAgent: null,
+      sourceId: "two",
+      executor: "immediate",
+      timeoutMs: 1_000,
+      priority: "interactive",
+    });
 
     expect(native.extract).toHaveBeenCalledOnce();
     expect(native.fetch).not.toHaveBeenCalled();
@@ -243,10 +250,17 @@ describe("shared-profile site dispatch", () => {
 
   it("defers non-browser immediate fetches while the site browser is visible so later navigations do not deadlock, and drains on androidScraperHide", async () => {
     const native = window.__NoreaAndroidScraper!;
-    const active = androidWebviewExtract("https://one.test/1", null, 1_000, null, "one", "pool:0");
-    const queuedCover = androidWebviewFetch(
-      "https://two.test/cover.jpg", {}, null, null, "two", "immediate", 1_000, undefined, "deferred",
-    );
+    const active = androidWebviewExtract({ url: "https://one.test/1", beforeScript: null, timeoutMs: 1_000, userAgent: null, sourceId: "one", executor: "pool:0" });
+    const queuedCover = androidWebviewFetch({
+      url: "https://two.test/cover.jpg",
+      init: {},
+      contextUrl: null,
+      userAgent: null,
+      sourceId: "two",
+      executor: "immediate",
+      timeoutMs: 1_000,
+      priority: "deferred",
+    });
     const firstNavigate = androidScraperNavigate("three", "https://three.test/", null);
 
     const activeId = JSON.parse(vi.mocked(native.extract).mock.calls[0][0]).id;
@@ -262,9 +276,16 @@ describe("shared-profile site dispatch", () => {
 
     // The site browser is now visible, so non-browser immediate fetches remain deferred.
     expect(native.fetch).not.toHaveBeenCalled();
-    const arrivingCover = androidWebviewFetch(
-      "https://two.test/cover-2.jpg", {}, null, null, "two", "immediate", 1_000, undefined, "deferred",
-    );
+    const arrivingCover = androidWebviewFetch({
+      url: "https://two.test/cover-2.jpg",
+      init: {},
+      contextUrl: null,
+      userAgent: null,
+      sourceId: "two",
+      executor: "immediate",
+      timeoutMs: 1_000,
+      priority: "deferred",
+    });
     expect(native.fetch).not.toHaveBeenCalled();
 
     // A subsequent site browser navigation runs immediately without blocking behind deferred fetches.
@@ -298,9 +319,16 @@ describe("shared-profile site dispatch", () => {
     window.__noreaAndroidScraperResolve?.(navId, JSON.stringify({ ok: true, result: true }));
     await expect(nav).resolves.toBe(true);
 
-    const cover = androidWebviewFetch(
-      "https://two.test/cover.jpg", {}, null, null, "two", "immediate", 1_000, undefined, "deferred",
-    );
+    const cover = androidWebviewFetch({
+      url: "https://two.test/cover.jpg",
+      init: {},
+      contextUrl: null,
+      userAgent: null,
+      sourceId: "two",
+      executor: "immediate",
+      timeoutMs: 1_000,
+      priority: "deferred",
+    });
     expect(native.fetch).not.toHaveBeenCalled();
 
     window.dispatchEvent(new Event("norea-site-browser-hidden"));
@@ -431,14 +459,14 @@ describe("Android scraper extraction", () => {
 
   it("forwards chapter extraction without a host cache policy", async () => {
     const extract = vi.mocked(window.__NoreaAndroidScraper!.extract);
-    const extraction = androidWebviewExtract(
-      "https://example.com/chapter/1",
-      "window.prepareChapter();",
-      12_000,
-      "Norea/Test",
-      "source-a",
-      "pool:1",
-    );
+    const extraction = androidWebviewExtract({
+      url: "https://example.com/chapter/1",
+      beforeScript: "window.prepareChapter();",
+      timeoutMs: 12_000,
+      userAgent: "Norea/Test",
+      sourceId: "source-a",
+      executor: "pool:1",
+    });
     const payload = JSON.parse(extract.mock.calls[0][0] as string) as {
       beforeScript: string;
       id: string;

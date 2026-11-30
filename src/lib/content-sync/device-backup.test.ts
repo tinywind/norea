@@ -84,7 +84,7 @@ it("uses the platform device name without asking for a sync key", async () => {
 });
 it("lists every named backup with device authentication", async () => {
   expect(await listDeviceBackups("http://server")).toEqual([entry]);
-  expect(mocks.request).toHaveBeenCalledWith("http://server", "/device-backups", "device-token", "GET", undefined, undefined);
+  expect(mocks.request).toHaveBeenCalledWith("http://server", "/device-backups", { token: "device-token" });
 });
 it("does not send data to a server without the backup capability", async () => {
   mocks.request.mockResolvedValue({ apiVersion: 1, packageVersion: 1, authentication: "device-key" });

@@ -14,7 +14,7 @@ import { IconButton } from "../IconButton";
 import { CloseIcon, DeselectIcon, PlayIcon, SelectAllIcon } from "../ui/icons";
 import "../../styles/plugin-vpn-finder.css";
 
-interface PluginVpnSelectionPanelProps {
+export interface PluginVpnSelectionControls {
   /** Labeled bulk actions, as `SelectionAction`s; a sheet whose selection only feeds the URL test has none. */
   actions?: ReactNode;
   allSelected: boolean;
@@ -23,10 +23,18 @@ interface PluginVpnSelectionPanelProps {
   onExit: () => void;
   onSelectAll: () => void;
   selectAllDisabled: boolean;
+}
+
+export interface PluginVpnSelectionUrlTest {
   /** The selected rows that have a profile to test, in list order. */
-  testTargets: readonly PluginVpnUrlTestTarget[];
+  targets: readonly PluginVpnUrlTestTarget[];
   /** Selected rows without a profile to test. */
   untestableCount?: number;
+}
+
+interface PluginVpnSelectionPanelProps {
+  selection: PluginVpnSelectionControls;
+  urlTest: PluginVpnSelectionUrlTest;
 }
 
 /**
@@ -34,16 +42,19 @@ interface PluginVpnSelectionPanelProps {
  * test for the selected rows on one line, then any bulk actions under it.
  */
 export function PluginVpnSelectionPanel({
-  actions,
-  allSelected,
-  count,
-  onDeselectAll,
-  onExit,
-  onSelectAll,
-  selectAllDisabled,
-  testTargets,
-  untestableCount = 0,
+  selection,
+  urlTest,
 }: PluginVpnSelectionPanelProps) {
+  const {
+    actions,
+    allSelected,
+    count,
+    onDeselectAll,
+    onExit,
+    onSelectAll,
+    selectAllDisabled,
+  } = selection;
+  const { targets: testTargets, untestableCount = 0 } = urlTest;
   const { t } = useTranslation();
   const countLabel = t("library.selectedCount", { count });
 

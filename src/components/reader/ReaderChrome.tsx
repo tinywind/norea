@@ -47,41 +47,62 @@ function getChapterLabel(
   });
 }
 
-export function ReaderTopBar({
-  chapterName,
-  bookmarked,
-  bookmarkDisabled,
-  bookmarkLoading,
-  focusHandlers,
-  incognitoMode,
-  novelName,
-  onBack,
-  onOpenSettings,
-  onRepairMedia,
-  onToggleBookmark,
-  repairMediaDisabled,
-  repairMediaLoading,
-  repairMediaAttention,
-  settingsOpen,
-  showMediaRepair,
-}: {
+export interface ReaderTopBarReader {
   chapterName: string | undefined;
-  bookmarked: boolean;
-  bookmarkDisabled: boolean;
-  bookmarkLoading: boolean;
-  focusHandlers: ReaderChromeFocusHandlers;
   incognitoMode: boolean;
   novelName?: string;
+}
+
+export interface ReaderTopBarNavigation {
+  focusHandlers: ReaderChromeFocusHandlers;
+  settingsOpen: boolean;
   onBack: () => void;
   onOpenSettings: () => void;
-  onRepairMedia: () => void;
-  onToggleBookmark: () => void;
-  repairMediaDisabled: boolean;
-  repairMediaLoading: boolean;
-  repairMediaAttention: boolean;
-  settingsOpen: boolean;
-  showMediaRepair: boolean;
-}) {
+}
+
+export interface ReaderTopBarBookmark {
+  active: boolean;
+  disabled: boolean;
+  loading: boolean;
+  onToggle: () => void;
+}
+
+export interface ReaderTopBarMediaRepair {
+  attention: boolean;
+  disabled: boolean;
+  loading: boolean;
+  visible: boolean;
+  onRepair: () => void;
+}
+
+interface ReaderTopBarProps {
+  reader: ReaderTopBarReader;
+  navigation: ReaderTopBarNavigation;
+  bookmark: ReaderTopBarBookmark;
+  mediaRepair: ReaderTopBarMediaRepair;
+}
+
+export function ReaderTopBar({
+  reader,
+  navigation,
+  bookmark,
+  mediaRepair,
+}: ReaderTopBarProps) {
+  const { chapterName, incognitoMode, novelName } = reader;
+  const { focusHandlers, settingsOpen, onBack, onOpenSettings } = navigation;
+  const {
+    active: bookmarked,
+    disabled: bookmarkDisabled,
+    loading: bookmarkLoading,
+    onToggle: onToggleBookmark,
+  } = bookmark;
+  const {
+    attention: repairMediaAttention,
+    disabled: repairMediaDisabled,
+    loading: repairMediaLoading,
+    visible: showMediaRepair,
+    onRepair: onRepairMedia,
+  } = mediaRepair;
   const { t } = useTranslation();
   const trimmedNovelName = novelName?.trim();
   const title = trimmedNovelName || chapterName || t("reader.title");

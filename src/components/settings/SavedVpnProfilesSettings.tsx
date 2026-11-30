@@ -342,14 +342,18 @@ export function SavedVpnProfilesSettings({ connectingProfileId = null, disabled 
           </Group>
           {selectionMode ? (
             <PluginVpnSelectionPanel
-              allSelected={ips.length > 0 && selected.length === ips.length}
-              count={selected.length}
-              onDeselectAll={() => setSelectedIps(new Set())}
-              onExit={exitSelection}
-              onSelectAll={() => setSelectedIps(new Set(ips))}
-              selectAllDisabled={!ips.length}
-              testTargets={testTargets}
-              untestableCount={selected.length - testTargets.length}
+              selection={{
+                allSelected: ips.length > 0 && selected.length === ips.length,
+                count: selected.length,
+                onDeselectAll: () => setSelectedIps(new Set()),
+                onExit: exitSelection,
+                onSelectAll: () => setSelectedIps(new Set(ips)),
+                selectAllDisabled: !ips.length,
+              }}
+              urlTest={{
+                targets: testTargets,
+                untestableCount: selected.length - testTargets.length,
+              }}
             />
           ) : null}
           {!managementLocked && !savedProfileIps.length ? <Text size="sm">{t("settings.data.pluginVpn.saved.noRecords")}</Text> : null}

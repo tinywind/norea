@@ -43,26 +43,34 @@ import "../../styles/plugin-vpn-finder.css";
 
 const PLUGIN_VPN_FINDER_QUERY_KEY = ["plugin-vpn", "finder"] as const;
 
-interface PluginVpnFinderProps {
-  connectionError: string | null;
-  connectionPhase: PluginVpnPhase | undefined;
-  connectionTarget: string | null;
+export interface PluginVpnFinderConnection {
+  error: string | null;
+  onApplyAndConnect: (candidateId: string) => Promise<void>;
+  onCancel: () => Promise<void>;
+  pendingCandidateId: string | null;
+  phase: PluginVpnPhase | undefined;
+  target: string | null;
+}
+
+export interface PluginVpnFinderVerdicts {
+  byIp: ReadonlyMap<string, VpnGateServerVerdictValue>;
   disabled: boolean;
   disabledReason: string | null;
-  onApplyAndConnect: (candidateId: string) => Promise<void>;
-  onCancelConnection: () => Promise<void>;
-  onClose: () => void;
-  onVerdictChange: (
+  onChange: (
     ip: string,
     verdict: VpnGateServerVerdictValue | null,
     source: SavedVpnProfileCaptureSource,
   ) => Promise<void>;
+  savingIps: ReadonlySet<string>;
+}
+
+interface PluginVpnFinderProps {
+  connection: PluginVpnFinderConnection;
+  disabled: boolean;
+  disabledReason: string | null;
+  onClose: () => void;
   opened: boolean;
-  pendingCandidateId: string | null;
-  verdictControlsDisabled: boolean;
-  verdictDisabledReason: string | null;
-  verdictSavingIps: ReadonlySet<string>;
-  verdicts: ReadonlyMap<string, VpnGateServerVerdictValue>;
+  verdicts: PluginVpnFinderVerdicts;
 }
 
 export type PluginVpnFinderServerAction = "cancel" | "connect";
@@ -198,22 +206,28 @@ export function PluginVpnFinderLoadFailureNotice({
 }
 
 export function PluginVpnFinder({
-  connectionError,
-  connectionPhase,
-  connectionTarget,
+  connection,
   disabled,
   disabledReason,
-  onApplyAndConnect,
-  onCancelConnection,
   onClose,
-  onVerdictChange,
   opened,
-  pendingCandidateId,
-  verdictControlsDisabled,
-  verdictDisabledReason,
-  verdictSavingIps,
-  verdicts,
+  verdicts: verdictState,
 }: PluginVpnFinderProps) {
+  const {
+    error: connectionError,
+    onApplyAndConnect,
+    onCancel: onCancelConnection,
+    pendingCandidateId,
+    phase: connectionPhase,
+    target: connectionTarget,
+  } = connection;
+  const {
+    byIp: verdicts,
+    disabled: verdictControlsDisabled,
+    disabledReason: verdictDisabledReason,
+    onChange: onVerdictChange,
+    savingIps: verdictSavingIps,
+  } = verdictState;
   const { locale, t } = useTranslation();
   const online = useNetworkStore((state) => state.connectivity === "online");
   const queryClient = useQueryClient();
@@ -573,16 +587,20 @@ export function PluginVpnFinder({
         </Group>
         {selectionMode ? (
           <PluginVpnSelectionPanel
-            allSelected={visibleServers.length > 0 && selectedServers.length === visibleServers.length}
-            count={selectedServers.length}
-            onDeselectAll={() => setSelectedIds(new Set())}
-            onExit={exitSelection}
-            onSelectAll={() => setSelectedIds(new Set(visibleServers.map((server) => server.candidateId)))}
-            selectAllDisabled={visibleServers.length === 0}
-            testTargets={selectedServers.map((server) => ({
-              host: server.ip,
-              profile: { kind: "finder", candidateId: server.candidateId },
-            }))}
+            selection={{
+              allSelected: visibleServers.length > 0 && selectedServers.length === visibleServers.length,
+              count: selectedServers.length,
+              onDeselectAll: () => setSelectedIds(new Set()),
+              onExit: exitSelection,
+              onSelectAll: () => setSelectedIds(new Set(visibleServers.map((server) => server.candidateId))),
+              selectAllDisabled: visibleServers.length === 0,
+            }}
+            urlTest={{
+              targets: selectedServers.map((server) => ({
+                host: server.ip,
+                profile: { kind: "finder", candidateId: server.candidateId },
+              })),
+            }}
           />
         ) : null}
 

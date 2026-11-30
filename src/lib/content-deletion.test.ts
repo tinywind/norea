@@ -9,7 +9,7 @@ vi.mock("./tasks/download-cache-delete", () => ({ deleteDownloadCache: vi.fn(), 
 vi.mock("./content-sync/management", () => ({
   deleteServerWork: vi.fn(), deleteSelectedServerChapters: vi.fn(),
   loadServerWorkIdentity: vi.fn(async (source: { serverUrl: string; workId: string }, token: string) => {
-    const entry = await contentServerRequest<{ id: string; metadata: { identity: unknown } }>(source.serverUrl, `/works/${source.workId}`, token);
+    const entry = await contentServerRequest<{ id: string; metadata: { identity: unknown } }>(source.serverUrl, `/works/${source.workId}`, { token });
     if (entry.id !== source.workId) throw new Error("Server work identity does not match the selected work.");
     return entry.metadata.identity;
   }),
@@ -198,7 +198,7 @@ it("uses the captured server and plugin-owned identity to delete incomplete serv
     manifest: { identity: { pluginId: "source", novelId: "book-42", novelPath: "/book/42", chapterPath: chapter.path }, chapter } });
   const plan = await prepareContentDeletion({ kind: "downloads", scope: "chapter", ids: [91], title: "Delete", serverUrl: source.serverUrl }, { ...options, server: true });
   expect((await runContentDeletion(plan)).every(result => result.status === "succeeded")).toBe(true);
-  expect(contentServerRequest).toHaveBeenCalledWith(source.serverUrl, expect.stringContaining("includeUnavailable=true"), "token");
+  expect(contentServerRequest).toHaveBeenCalledWith(source.serverUrl, expect.stringContaining("includeUnavailable=true"), { token: "token" });
   expect(deleteSelectedServerChapters).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: source.serverUrl }), ["server-chapter"]);
 });
 

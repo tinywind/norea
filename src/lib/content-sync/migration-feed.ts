@@ -113,7 +113,7 @@ async function rememberPage(server: string, items: readonly WorkMigrationLineage
 
 async function refreshReceivedMigration(server: string, token: string, record: IncomingMigration, assertCurrent: () => void, signal: AbortSignal): Promise<IncomingMigration> {
   signal.throwIfAborted(); assertCurrent();
-  const value = await contentServerRequest<unknown>(server, `/work-migrations/${encodeURIComponent(record.operationId)}`, token, "GET", undefined, signal);
+  const value = await contentServerRequest<unknown>(server, `/work-migrations/${encodeURIComponent(record.operationId)}`, { token, signal });
   signal.throwIfAborted(); assertCurrent();
   const entry = parseWorkMigrationLineage(value);
   if (entry.operationId !== record.operationId || entry.sequence < record.sequence) throw new Error("The current work migration history moved backwards.");
@@ -197,12 +197,12 @@ export async function syncIncomingNovelMigrations(
 ): Promise<IncomingMigrationSyncResult> {
   const server = normalizeContentServerUrl(serverUrl);
   signal.throwIfAborted(); assertCurrent();
-  const capabilities = await contentServerRequest<{ workMigrationLineageVersion?: number }>(server, "/capabilities", token, "GET", undefined, signal);
+  const capabilities = await contentServerRequest<{ workMigrationLineageVersion?: number }>(server, "/capabilities", { token, signal });
   if (capabilities.workMigrationLineageVersion !== 1) throw new Error("Update the content server before synchronizing work migrations.");
   let cursor = await getIncomingMigrationCursor(server);
   for (;;) {
     signal.throwIfAborted(); assertCurrent();
-    const raw = await contentServerRequest<unknown>(server, `/work-migrations?after=${cursor}&limit=${PAGE_SIZE}`, token, "GET", undefined, signal);
+    const raw = await contentServerRequest<unknown>(server, `/work-migrations?after=${cursor}&limit=${PAGE_SIZE}`, { token, signal });
     const page = pageValue(raw, cursor);
     signal.throwIfAborted(); assertCurrent();
     await rememberPage(server, page.items, page.cursor);
@@ -242,7 +242,7 @@ export async function syncIncomingNovelMigrations(
       const assertLineageCurrent = async () => {
         signal.throwIfAborted(); assertCurrent();
         for (const edge of resolved.chain) {
-          const raw = await contentServerRequest<unknown>(server, `/work-migrations/${encodeURIComponent(edge.operationId)}`, token, "GET", undefined, signal);
+          const raw = await contentServerRequest<unknown>(server, `/work-migrations/${encodeURIComponent(edge.operationId)}`, { token, signal });
           const current = parseWorkMigrationLineage(raw);
           if (!current.active || current.sequence !== edge.sequence || current.operationId !== edge.operationId) {
             throw new Error("The server changed this work migration while local data were being prepared.");

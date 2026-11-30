@@ -1139,7 +1139,7 @@ it("coalesces waiting sync requests while preserving upload and rescan options",
   expect(waiting).not.toBe(active);
   release();
   await Promise.all([active, waiting]);
-  expect(vi.mocked(syncWorkMetadata).mock.calls.map(([, , upload, , rescan]) => ({ upload, rescan }))).toEqual([
+  expect(vi.mocked(syncWorkMetadata).mock.calls.map(([, , options]) => ({ upload: options.upload, rescan: options.rescan }))).toEqual([
     { upload: false, rescan: false }, { upload: true, rescan: true },
   ]);
   expect(listContentSyncChapters).toHaveBeenCalledExactlyOnceWith(undefined, true);

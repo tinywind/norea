@@ -66,7 +66,7 @@ export async function captureNovelMigrationSourceSnapshot(
   try {
     const token = await registerContentDevice(server, useContentSyncStore.getState().deviceName, signal);
     const capabilities = await contentServerRequest<{ workMigrationVersion?: number; workMigrationLineageVersion?: number; workMigrationCopyVersion?: number; workCoverDeletionVersion?: number }>(
-      server, "/capabilities", token, "GET", undefined, signal,
+      server, "/capabilities", { token, ...(signal ? { signal } : {}) },
     );
     signal?.throwIfAborted();
     if (capabilities.workMigrationVersion !== 1 || capabilities.workMigrationLineageVersion !== 1
@@ -75,7 +75,7 @@ export async function captureNovelMigrationSourceSnapshot(
     }
     const id = await contentWorkId(identity);
     const snapshot = await contentServerRequest<WorkMigrationSnapshot>(
-      server, `/works/${id}/migration-snapshot`, token, "GET", undefined, signal,
+      server, `/works/${id}/migration-snapshot`, { token, ...(signal ? { signal } : {}) },
     );
     signal?.throwIfAborted();
     return validSnapshot(snapshot, id, identity) ? snapshot : undefined;
@@ -272,11 +272,25 @@ export function buildFinalizeNovelMigrationRequest(
   };
 }
 
-async function copyMissingServerMigrationChapters(
-  server: string, token: string, job: PendingNovelMigration,
-  source: WorkMigrationSnapshot, initialTarget: WorkMigrationSnapshot,
-  copyVersion: number | undefined, assertCurrent: () => void,
-): Promise<WorkMigrationSnapshot> {
+interface CopyMissingServerMigrationChaptersRequest {
+  server: string;
+  token: string;
+  job: PendingNovelMigration;
+  source: WorkMigrationSnapshot;
+  initialTarget: WorkMigrationSnapshot;
+  copyVersion: number | undefined;
+  assertCurrent: () => void;
+}
+
+async function copyMissingServerMigrationChapters({
+  server,
+  token,
+  job,
+  source,
+  initialTarget,
+  copyVersion,
+  assertCurrent,
+}: CopyMissingServerMigrationChaptersRequest): Promise<WorkMigrationSnapshot> {
   let target = initialTarget;
   const performCopy = async (request: CopyWorkMigrationChapterRequest) => {
     if (copyVersion !== 1) throw new MigrationReviewRequiredError("Update the content server before copying a server-only migration chapter.");
@@ -290,10 +304,10 @@ async function copyMissingServerMigrationChapters(
       })) throw new MigrationReviewRequiredError("The prepared server copy no longer matches the approved chapter mapping.");
     assertCurrent();
     const copied = await contentServerRequest<{ entry: { id: string } }>(
-      server, `/works/${source.work.id}/migration-copy`, token, "POST", request, undefined, 300,
+      server, `/works/${source.work.id}/migration-copy`, { token, method: "POST", body: request, timeoutSeconds: 300 },
     );
     assertCurrent();
-    target = await contentServerRequest<WorkMigrationSnapshot>(server, `/works/${target.work.id}/migration-snapshot`, token);
+    target = await contentServerRequest<WorkMigrationSnapshot>(server, `/works/${target.work.id}/migration-snapshot`, { token });
     assertCurrent();
     if (!validSnapshot(target, initialTarget.work.id, job.target) || targetCoverNeedsRemoval(job, target)) {
       throw new MigrationReviewRequiredError("The target metadata changed while its server chapters were being copied.");
@@ -365,21 +379,21 @@ export async function finalizePendingNovelMigrations(
       }
       if (!job.request) {
         verifiedTargetMetadata(job);
-        const capabilities = signal
-          ? await contentServerRequest<{ workMigrationVersion?: number; workCoverDeletionVersion?: number; workMigrationLineageVersion?: number; workMigrationCopyVersion?: number }>(server, "/capabilities", token, "GET", undefined, signal)
-          : await contentServerRequest<{ workMigrationVersion?: number; workCoverDeletionVersion?: number; workMigrationLineageVersion?: number; workMigrationCopyVersion?: number }>(server, "/capabilities", token);
+        const capabilities = await contentServerRequest<{ workMigrationVersion?: number; workCoverDeletionVersion?: number; workMigrationLineageVersion?: number; workMigrationCopyVersion?: number }>(
+          server, "/capabilities", { token, ...(signal ? { signal } : {}) },
+        );
         assertCurrent();
         if (capabilities.workMigrationVersion !== 1 || capabilities.workMigrationLineageVersion !== 1) {
           throw new MigrationReviewRequiredError("Update the content server before completing this migration.");
         }
-        const source = signal
-          ? await contentServerRequest<WorkMigrationSnapshot>(server, `/works/${sourceId}/migration-snapshot`, token, "GET", undefined, signal)
-          : await contentServerRequest<WorkMigrationSnapshot>(server, `/works/${sourceId}/migration-snapshot`, token);
+        const source = await contentServerRequest<WorkMigrationSnapshot>(
+          server, `/works/${sourceId}/migration-snapshot`, { token, ...(signal ? { signal } : {}) },
+        );
         assertCurrent();
         const targetId = await contentWorkId(job.target);
-        let target = signal
-          ? await contentServerRequest<WorkMigrationSnapshot>(server, `/works/${targetId}/migration-snapshot`, token, "GET", undefined, signal)
-          : await contentServerRequest<WorkMigrationSnapshot>(server, `/works/${targetId}/migration-snapshot`, token);
+        let target = await contentServerRequest<WorkMigrationSnapshot>(
+          server, `/works/${targetId}/migration-snapshot`, { token, ...(signal ? { signal } : {}) },
+        );
         assertCurrent();
         if (!validSnapshot(source, sourceId, job.source) || !validSnapshot(target, targetId, job.target)) {
           throw new MigrationReviewRequiredError("The server migration snapshot does not match the merged works.");
@@ -399,21 +413,29 @@ export async function finalizePendingNovelMigrations(
             await saveNovelMigration(job);
           }
           assertCurrent();
-          const cleared = signal
-            ? await contentServerRequest<WorkCatalogEntry>(server, `/works/${targetId}/cover`, token, "DELETE", { revision: job.targetCoverDeletionRevision }, signal)
-            : await contentServerRequest<WorkCatalogEntry>(server, `/works/${targetId}/cover`, token, "DELETE", { revision: job.targetCoverDeletionRevision });
+          const cleared = await contentServerRequest<WorkCatalogEntry>(
+            server, `/works/${targetId}/cover`, { token, method: "DELETE", body: { revision: job.targetCoverDeletionRevision }, ...(signal ? { signal } : {}) },
+          );
           assertCurrent();
           if (cleared.id !== targetId || cleared.deleted || cleared.hasCover || cleared.metadata?.cover !== null
             || !sameIdentity(cleared.metadata.identity, job.target)) throw new Error("The server did not confirm the target cover removal.");
-          target = signal
-            ? await contentServerRequest<WorkMigrationSnapshot>(server, `/works/${targetId}/migration-snapshot`, token, "GET", undefined, signal)
-            : await contentServerRequest<WorkMigrationSnapshot>(server, `/works/${targetId}/migration-snapshot`, token);
+          target = await contentServerRequest<WorkMigrationSnapshot>(
+            server, `/works/${targetId}/migration-snapshot`, { token, ...(signal ? { signal } : {}) },
+          );
           assertCurrent();
           if (!validSnapshot(target, targetId, job.target) || targetCoverNeedsRemoval(job, target)) {
             throw new MigrationReviewRequiredError("The server target cover changed before migration completion.");
           }
         }
-        target = await copyMissingServerMigrationChapters(server, token, job, source, target, capabilities.workMigrationCopyVersion, assertCurrent);
+        target = await copyMissingServerMigrationChapters({
+          server,
+          token,
+          job,
+          source,
+          initialTarget: target,
+          copyVersion: capabilities.workMigrationCopyVersion,
+          assertCurrent,
+        });
         job.request = buildFinalizeNovelMigrationRequest(job, job.sourceSnapshot, target);
         job.status = "pending";
         delete job.error;
@@ -423,7 +445,7 @@ export async function finalizePendingNovelMigrations(
       assertCurrent();
       await runServerWorkDeletion(server, sourceId, async () => {
         const result = await contentServerRequest<{ operationId: string; deletedWork: WorkCatalogEntry }>(
-          server, `/works/${sourceId}/finalize-migration`, token, "POST", job.request, signal, 300,
+          server, `/works/${sourceId}/finalize-migration`, { token, method: "POST", body: job.request, ...(signal ? { signal } : {}), timeoutSeconds: 300 },
         );
         assertCurrent();
         if (result.operationId !== job.operationId || result.deletedWork?.id !== sourceId || !result.deletedWork.deleted

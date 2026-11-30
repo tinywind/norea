@@ -65,35 +65,70 @@ const chapter: ChapterListRow = {
 };
 
 type ListProps = ComponentProps<typeof VirtualChapterList>;
-type Row = ListProps["chapters"][number];
+type Row = ListProps["chapters"]["items"][number];
 
-function renderList(overrides: Partial<ListProps> = {}) {
+interface RenderListOverrides {
+  chapters?: readonly Row[];
+  canDeleteDownloads?: boolean;
+  deleteBusyChapterId?: number;
+  duplicateSourceChapterCounts?: ReadonlyMap<number, number>;
+  deletePending?: boolean;
+  jumpRequest?: { chapterId: number } | null;
+  continueChapterId?: number;
+  rangeStartChapterId?: number | null;
+  repairBusyChapterId?: number;
+  repairPending?: boolean;
+  reorderMode?: boolean;
+  reorderPending?: boolean;
+  scrollElement?: HTMLElement | null;
+  selectedChapterIds?: ReadonlySet<number>;
+  selectionMode?: boolean;
+  statuses?: ReadonlyMap<number, ChapterDownloadStatus>;
+  onDeleteDownload?: (chapterId: number) => void;
+  onDownload?: ListProps["downloads"]["onDownload"];
+  onExtendSelection?: (chapterId: number) => void;
+  onOpen?: (chapter: ChapterListRow) => void;
+  onRepairMedia?: (chapter: ChapterListRow) => void;
+  onReorderChapter?: (chapterId: number, beforeChapterId: number | null) => void;
+  onToggleSelected?: (chapterId: number) => void;
+}
+
+function renderList(overrides: RenderListOverrides = {}) {
   rowClickHandlers.clear();
   const props: ListProps = {
-    chapters: [chapter],
-    canDeleteDownloads: true,
-    deleteBusyChapterId: undefined,
-    duplicateSourceChapterCounts: new Map(),
-    deletePending: false,
-    jumpRequest: null,
-    continueChapterId: undefined,
-    rangeStartChapterId: null,
-    repairBusyChapterId: undefined,
-    repairPending: false,
-    reorderMode: false,
-    reorderPending: false,
-    scrollElement: null,
-    selectedChapterIds: new Set(),
-    selectionMode: false,
-    statuses: new Map(),
-    onDeleteDownload: vi.fn(),
-    onDownload: vi.fn(),
-    onExtendSelection: vi.fn(),
-    onOpen: vi.fn(),
-    onRepairMedia: vi.fn(),
-    onReorderChapter: vi.fn(),
-    onToggleSelected: vi.fn(),
-    ...overrides,
+    chapters: {
+      items: overrides.chapters ?? [chapter],
+      duplicateSourceCounts: overrides.duplicateSourceChapterCounts ?? new Map(),
+    },
+    navigation: {
+      continueChapterId: overrides.continueChapterId,
+      jumpRequest: overrides.jumpRequest ?? null,
+      scrollElement: overrides.scrollElement ?? null,
+      onOpen: overrides.onOpen ?? vi.fn(),
+    },
+    selection: {
+      active: overrides.selectionMode ?? false,
+      rangeStartId: overrides.rangeStartChapterId ?? null,
+      selectedIds: overrides.selectedChapterIds ?? new Set(),
+      onExtend: overrides.onExtendSelection ?? vi.fn(),
+      onToggle: overrides.onToggleSelected ?? vi.fn(),
+    },
+    reorder: {
+      active: overrides.reorderMode ?? false,
+      pending: overrides.reorderPending ?? false,
+      onReorder: overrides.onReorderChapter ?? vi.fn(),
+    },
+    downloads: {
+      canDelete: overrides.canDeleteDownloads ?? true,
+      deleteBusyChapterId: overrides.deleteBusyChapterId,
+      deletePending: overrides.deletePending ?? false,
+      repairBusyChapterId: overrides.repairBusyChapterId,
+      repairPending: overrides.repairPending ?? false,
+      statuses: overrides.statuses ?? new Map(),
+      onDelete: overrides.onDeleteDownload ?? vi.fn(),
+      onDownload: overrides.onDownload ?? vi.fn(),
+      onRepairMedia: overrides.onRepairMedia ?? vi.fn(),
+    },
   };
   return load(renderToStaticMarkup(
     <MantineProvider>
@@ -102,7 +137,7 @@ function renderList(overrides: Partial<ListProps> = {}) {
   ));
 }
 
-function renderRow(row: Partial<Row> = {}, status?: ChapterDownloadStatus, overrides: Partial<ListProps> = {}) {
+function renderRow(row: Partial<Row> = {}, status?: ChapterDownloadStatus, overrides: RenderListOverrides = {}) {
   return renderList({
     chapters: [{ ...chapter, ...row }],
     statuses: status ? new Map([[chapter.id, status]]) : new Map(),
@@ -408,7 +443,7 @@ describe("server chapter availability", () => {
 });
 
 describe("selection visuals", () => {
-  const selecting = (overrides: Partial<ListProps> = {}) => ({ selectionMode: true, ...overrides });
+  const selecting = (overrides: RenderListOverrides = {}) => ({ selectionMode: true, ...overrides });
 
   it("leads each row with a round check that fills only when the row is selected", () => {
     const unselected = renderRow({}, undefined, selecting());

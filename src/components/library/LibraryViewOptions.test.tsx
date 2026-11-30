@@ -67,34 +67,38 @@ function OptionsProbe({
   tags?: Array<{ tag: string; totalNovels: number }>;
 }) {
   rendered = FilterOptions({
-    activeSourceId: null,
-    counts,
-    onSourceChange: vi.fn(),
-    sources,
-    sourcesLoading: false,
-    statuses,
-    statusesLoading: false,
-    tags,
-    tagsLoading: false,
+    filters: {
+      activeSourceId: null,
+      counts,
+      onSourceChange: vi.fn(),
+      sources,
+      sourcesLoading: false,
+      statuses,
+      statusesLoading: false,
+      tags,
+      tagsLoading: false,
+    },
   });
   return null;
 }
 
 function SheetProbe() {
   renderedSheet = LibraryViewOptions({
-    activeSourceId: null,
-    counts,
+    filters: {
+      activeSourceId: null,
+      counts,
+      onSourceChange: vi.fn(),
+      sources: [],
+      sourcesLoading: false,
+      statuses: [],
+      statusesLoading: false,
+      tags: [],
+      tagsLoading: false,
+    },
     onClose: vi.fn(),
-    onSourceChange: vi.fn(),
     onTabChange: vi.fn(),
     opened: true,
-    sources: [],
-    sourcesLoading: false,
-    statuses: [],
-    statusesLoading: false,
     tab: "filter",
-    tags: [],
-    tagsLoading: false,
   });
   return null;
 }

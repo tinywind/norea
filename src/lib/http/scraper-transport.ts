@@ -114,11 +114,12 @@ export async function desktopWebviewFetch({
     throw requestAbortedError();
   }
 
-  return enqueueDesktopFetch(
-    scraperExecutor,
+  return enqueueDesktopFetch({
+    executor: scraperExecutor,
     priority,
     signal,
-    () =>
+    ownerSignal,
+    run: () =>
       invoke<FetchResultWire>("webview_fetch", {
         url,
         init,
@@ -128,9 +129,8 @@ export async function desktopWebviewFetch({
         ...(sourceId ? { sourceId } : {}),
         timeoutMs,
       }),
-    () => cancelScraperExecutor(scraperExecutor),
-    ownerSignal,
-  );
+    cancelActive: () => cancelScraperExecutor(scraperExecutor),
+  });
 }
 
 interface DesktopWebviewExtractRequest {

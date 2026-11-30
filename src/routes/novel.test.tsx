@@ -498,15 +498,16 @@ it("offers Change category in the added-to-library toast and opens the category 
     collectElements(tree).find((element) => predicate(element.props))!;
   try {
     await harness.render(<PageProbe />);
-    await harness.run(() => (find((props) => typeof props.onToggleLibrary === "function").props.onToggleLibrary as () => void)());
+    const workspaceActions = (find((props) => propsHasCategoryChips(props)).props.actions as { onToggleLibrary: () => void });
+    await harness.run(() => workspaceActions.onToggleLibrary());
     const options = mocks.toggleMutate.mock.calls[0]![1] as { onSuccess: (result: unknown) => void };
     await harness.run(() => options.onSuccess({ inLibrary: true, novel: { id: 3 } }));
     const message = (mocks.toast.mock.calls[0]![0] as { message: ReturnType<typeof NovelDetailPage> }).message;
     const changeCategory = collectElements(message).find((element) => element.props.children === "novel.changeCategory")!;
     const editor = () => collectElements(find((props) => props.categoryChips !== undefined).props.categoryChips as ReturnType<typeof NovelDetailPage>)[0]!;
-    expect(editor().props.sheetOpen).toBe(false);
+    expect((editor().props.sheet as { opened: boolean }).opened).toBe(false);
     await harness.run(() => (changeCategory.props.onClick as () => void)());
-    expect(editor().props.sheetOpen).toBe(true);
+    expect((editor().props.sheet as { opened: boolean }).opened).toBe(true);
   } finally {
     mocks.novel.inLibrary = false;
     await harness.unmount();
@@ -522,8 +523,8 @@ it("shows no category toast when the library toggle removes the novel", async ()
   }
   try {
     await harness.render(<PageProbe />);
-    const workspace = collectElements(tree).find((element) => typeof element.props.onToggleLibrary === "function")!;
-    await harness.run(() => (workspace.props.onToggleLibrary as () => void)());
+    const workspace = collectElements(tree).find((element) => propsHasCategoryChips(element.props))!;
+    await harness.run(() => (workspace.props.actions as { onToggleLibrary: () => void }).onToggleLibrary());
     const options = mocks.toggleMutate.mock.calls[0]![1] as { onSuccess: (result: unknown) => void };
     await harness.run(() => options.onSuccess(undefined));
     expect(mocks.toast).not.toHaveBeenCalled();
@@ -546,14 +547,14 @@ it("renders the interactive category editor for a server work even when it is no
     const workspace = collectElements(tree).find((element) => propsHasCategoryChips(element.props))!;
     const editor = collectElements(workspace.props.categoryChips as ReturnType<typeof NovelDetailPage>)[0]!;
     expect(editor.type).toBe(NovelCategoryEditor);
-    expect(editor.props.novelId).toBe(3);
-    expect(editor.props.sheetOpen).toBe(false);
+    expect((editor.props.novel as { id: number }).id).toBe(3);
+    expect((editor.props.sheet as { opened: boolean }).opened).toBe(false);
 
-    await harness.run(() => (editor.props.onOpenSheet as () => void)());
+    await harness.run(() => (editor.props.sheet as { onOpen: () => void }).onOpen());
     const reopened = collectElements(
       collectElements(tree).find((element) => propsHasCategoryChips(element.props))!.props.categoryChips as ReturnType<typeof NovelDetailPage>,
     )[0]!;
-    expect(reopened.props.sheetOpen).toBe(true);
+    expect((reopened.props.sheet as { opened: boolean }).opened).toBe(true);
 
     mocks.source.data = null;
     await harness.render(<PageProbe />);
@@ -620,8 +621,7 @@ it("keeps download deletion in the selection menu and enables it only for stored
   mocks.novel.isLocal = false;
   mocks.chapters = [chapter, { ...chapter, id: 2, position: 2, isDownloaded: true }];
   await withPageTree(async (find, run) => {
-    const list = () => find((props) => typeof props.onToggleSelected === "function")!;
-    const toggle = (id: number) => (list().props.onToggleSelected as (id: number) => void)(id);
+    const toggle = (id: number) => chapterListProps(find).selection.onToggle(id);
     const deletion = () => {
       const bar = find((props) => typeof props.onSelectAll === "function")!;
       const menu = collectElements(bar.props.actions as ReturnType<typeof NovelDetailPage>)
@@ -641,8 +641,7 @@ it("offers anchor-relative read actions only for a single selected chapter", asy
   mocks.novel.isLocal = false;
   mocks.chapters = [chapter, { ...chapter, id: 2, position: 2 }, { ...chapter, id: 3, position: 3 }];
   await withPageTree(async (find, run) => {
-    const list = () => find((props) => typeof props.onToggleSelected === "function")!;
-    await run(() => (list().props.onToggleSelected as (id: number) => void)(2));
+    await run(() => chapterListProps(find).selection.onToggle(2));
     const moreLabels = () => {
       const bar = find((props) => typeof props.onSelectAll === "function")!;
       const menu = collectElements(bar.props.actions as ReturnType<typeof NovelDetailPage>)
@@ -655,7 +654,7 @@ it("offers anchor-relative read actions only for a single selected chapter", asy
       "novel.selection.markFollowingUnread",
       "novel.selection.deleteDownloads",
     ]);
-    await run(() => (list().props.onToggleSelected as (id: number) => void)(3));
+    await run(() => chapterListProps(find).selection.onToggle(3));
     expect(moreLabels()).toEqual(["novel.selection.downloadPrevious", "novel.selection.deleteDownloads"]);
   });
 });
@@ -667,21 +666,43 @@ const numberedChapters = () =>
 
 type FindElement = (predicate: (props: Record<string, unknown>) => boolean) => ReturnType<typeof collectElements>[number] | undefined;
 
-const chapterList = (find: FindElement) => find((props) => typeof props.onExtendSelection === "function")!;
-const selectedIds = (find: FindElement) =>
-  [...(chapterList(find).props.selectedChapterIds as ReadonlySet<number>)].sort((left, right) => left - right);
+interface ChapterListElementProps {
+  chapters: { items: ChapterListRow[] };
+  navigation: {
+    continueChapterId: number | undefined;
+    jumpRequest: { chapterId: number } | null;
+    onOpen: (row: ChapterListRow) => void;
+  };
+  selection: {
+    active: boolean;
+    rangeStartId: number | null;
+    selectedIds: ReadonlySet<number>;
+    onExtend: (id: number) => void;
+    onToggle: (id: number) => void;
+  };
+  downloads: {
+    onDelete: (id: number) => void;
+  };
+}
 
-const rangeStart = (find: FindElement) => chapterList(find).props.rangeStartChapterId;
+const isChapterListProps = (props: Record<string, unknown>) =>
+  typeof (props.selection as { onExtend?: unknown } | undefined)?.onExtend === "function";
+const chapterList = (find: FindElement) => find(isChapterListProps)!;
+const chapterListProps = (find: FindElement) => chapterList(find).props as unknown as ChapterListElementProps;
+const selectedIds = (find: FindElement) =>
+  [...chapterListProps(find).selection.selectedIds].sort((left, right) => left - right);
+
+const rangeStart = (find: FindElement) => chapterListProps(find).selection.rangeStartId;
 
 it("enters selection with a long-pressed row and selects ranges from the last touched row", async () => {
   mocks.novel.isLocal = false;
   mocks.chapters = numberedChapters();
   await withPageTree(async (find, run) => {
-    const extend = (id: number) => (chapterList(find).props.onExtendSelection as (id: number) => void)(id);
-    expect(chapterList(find).props.selectionMode).toBe(false);
+    const extend = (id: number) => chapterListProps(find).selection.onExtend(id);
+    expect(chapterListProps(find).selection.active).toBe(false);
     expect(rangeStart(find)).toBeNull();
     await run(() => extend(2));
-    expect(chapterList(find).props.selectionMode).toBe(true);
+    expect(chapterListProps(find).selection.active).toBe(true);
     expect(selectedIds(find)).toEqual([2]);
     expect(rangeStart(find)).toBe(2);
     await run(() => extend(4));
@@ -696,16 +717,16 @@ it("toggles a row on every tap, never deselects on a long press and keeps select
   mocks.novel.isLocal = false;
   mocks.chapters = numberedChapters();
   await withPageTree(async (find, run) => {
-    const list = () => chapterList(find).props;
-    const tap = (id: number) => run(() => (list().onToggleSelected as (id: number) => void)(id));
-    const longPress = (id: number) => run(() => (list().onExtendSelection as (id: number) => void)(id));
+    const list = () => chapterListProps(find);
+    const tap = (id: number) => run(() => list().selection.onToggle(id));
+    const longPress = (id: number) => run(() => list().selection.onExtend(id));
     await tap(2);
     expect(selectedIds(find)).toEqual([2]);
     await longPress(2);
     expect(selectedIds(find)).toEqual([2]);
     await tap(2);
     expect(selectedIds(find)).toEqual([]);
-    expect(list().selectionMode).toBe(true);
+    expect(list().selection.active).toBe(true);
     expect(find((props) => typeof props.onSelectAll === "function")).toBeDefined();
 
     await tap(5);
@@ -723,7 +744,7 @@ it("toggles between select all and deselect all, and deselect all clears the ran
   mocks.novel.isLocal = false;
   mocks.chapters = numberedChapters();
   await withPageTree(async (find, run) => {
-    await run(() => (chapterList(find).props.onToggleSelected as (id: number) => void)(3));
+    await run(() => chapterListProps(find).selection.onToggle(3));
     const bar = () => find((props) => typeof props.onSelectAll === "function")!;
     expect(bar().props.allSelected).toBe(false);
     await run(() => (bar().props.onSelectAll as () => void)());
@@ -733,7 +754,7 @@ it("toggles between select all and deselect all, and deselect all clears the ran
     expect(selectedIds(find)).toEqual([]);
     expect(bar().props.allSelected).toBe(false);
     expect(rangeStart(find)).toBeNull();
-    expect(chapterList(find).props.selectionMode).toBe(true);
+    expect(chapterListProps(find).selection.active).toBe(true);
   });
 });
 
@@ -761,7 +782,7 @@ it("adds chapters chosen by number to the selection, prefilled from the range st
   mocks.novel.isLocal = false;
   mocks.chapters = numberedChapters();
   await withPageTree(async (find, run) => {
-    await run(() => (chapterList(find).props.onToggleSelected as (id: number) => void)(2));
+    await run(() => chapterListProps(find).selection.onToggle(2));
     const bar = find((props) => typeof props.onSelectAll === "function")!;
     const selectRange = collectElements(bar.props.actions as ReturnType<typeof NovelDetailPage>)
       .find((element) => element.props.label === "selection.selectRange")!;
@@ -786,14 +807,14 @@ it("jumps to a chapter by number or title and reports a miss inline", async () =
     const type = (value: string) => (input().props.onChange as (event: { currentTarget: { value: string } }) => void)({ currentTarget: { value } });
     await run(() => type("5"));
     await run(submit);
-    expect(chapterList(find).props.jumpRequest).toEqual({ chapterId: 5 });
+    expect(chapterListProps(find).navigation.jumpRequest).toEqual({ chapterId: 5 });
     await run(() => type("chapter 3"));
     await run(submit);
-    expect(chapterList(find).props.jumpRequest).toEqual({ chapterId: 3 });
+    expect(chapterListProps(find).navigation.jumpRequest).toEqual({ chapterId: 3 });
     await run(() => type("99"));
     await run(submit);
     expect(input().props.error).toBe("novel.jump.noMatch");
-    expect(chapterList(find).props.jumpRequest).toEqual({ chapterId: 3 });
+    expect(chapterListProps(find).navigation.jumpRequest).toEqual({ chapterId: 3 });
   });
 });
 
@@ -801,7 +822,7 @@ it("filters the chapter list and keeps select all, range selection and jump on t
   mocks.novel.isLocal = false;
   mocks.chapters = numberedChapters().map((row) => ({ ...row, progress: row.id % 2 === 0 ? 0 : 100 }));
   await withPageTree(async (find, run) => {
-    const shownIds = () => (chapterList(find).props.chapters as ChapterListRow[]).map((row) => row.id);
+    const shownIds = () => chapterListProps(find).chapters.items.map((row) => row.id);
     const title = () => find((props) => props.className === "norea-novel-chapters-title")!.props.children;
     expect(title()).toBe("0/6 stored");
     await run(() => (find((props) => props.label === "novel.filter.open")!.props.onClick as () => void)());
@@ -811,10 +832,10 @@ it("filters the chapter list and keeps select all, range selection and jump on t
     expect(shownIds()).toEqual([2, 4, 6]);
     expect(title()).toBe("novel.chapterSummaryFiltered");
     expect(find((props) => typeof props.onSelect === "function" && "initialFrom" in props)!.props.chapters)
-      .toEqual(chapterList(find).props.chapters);
+      .toEqual(chapterListProps(find).chapters.items);
 
-    await run(() => (chapterList(find).props.onExtendSelection as (id: number) => void)(2));
-    await run(() => (chapterList(find).props.onExtendSelection as (id: number) => void)(6));
+    await run(() => chapterListProps(find).selection.onExtend(2));
+    await run(() => chapterListProps(find).selection.onExtend(6));
     expect(selectedIds(find)).toEqual([2, 4, 6]);
     const bar = () => find((props) => typeof props.onSelectAll === "function")!;
     expect(bar().props.allSelected).toBe(true);
@@ -832,10 +853,10 @@ it("filters the chapter list and keeps select all, range selection and jump on t
     expect(find((props) => props.placeholder === "novel.jump.placeholder")!.props.error).toBe("novel.jump.noMatch");
     await run(() => type("4"));
     await run(submit);
-    expect(chapterList(find).props.jumpRequest).toEqual({ chapterId: 4 });
+    expect(chapterListProps(find).navigation.jumpRequest).toEqual({ chapterId: 4 });
 
     await run(() => (chip("novel.filter.downloaded").props.onClick as () => void)());
-    expect(find((props) => typeof props.onExtendSelection === "function")).toBeUndefined();
+    expect(find(isChapterListProps)).toBeUndefined();
     expect(find((props) => props.title === "novel.filter.noMatch")).toBeDefined();
     await run(() => (find((props) => props.className === "norea-novel-chapter-filter" &&
       props.children === "common.clear")!.props.onClick as () => void)());
@@ -848,8 +869,7 @@ it("deletes one chapter's download at once, without a confirmation", async () =>
   mocks.novel.isLocal = false;
   mocks.chapters = [{ ...chapter, isDownloaded: true }];
   await withPageTree(async (find, run) => {
-    const list = find((props) => typeof props.onDeleteDownload === "function")!;
-    await run(() => (list.props.onDeleteDownload as (id: number) => void)(1));
+    await run(() => chapterListProps(find).downloads.onDelete(1));
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(mocks.clearDownloadMutate).toHaveBeenCalledWith(1);
   });
@@ -901,16 +921,15 @@ it("opens the up-next chapter row from the start when advancing from a finished 
   mocks.chapters = [first, second];
 
   await withPageTree(async (find, run) => {
-    const list = chapterList(find);
-    expect(list.props.continueChapterId).toBe(2);
-    const open = list.props.onOpen as (row: ChapterListRow) => void;
-    await run(() => open(second));
+    const list = chapterListProps(find);
+    expect(list.navigation.continueChapterId).toBe(2);
+    await run(() => list.navigation.onOpen(second));
     expect(mocks.navigate).toHaveBeenLastCalledWith({
       to: "/reader",
       search: { chapterId: 2, fromStart: true },
     });
 
-    await run(() => open(first));
+    await run(() => list.navigation.onOpen(first));
     expect(mocks.navigate).toHaveBeenLastCalledWith({
       to: "/reader",
       search: { chapterId: 1 },
@@ -938,10 +957,9 @@ it("resumes an in-progress up-next chapter row without forcing fromStart", async
   mocks.chapters = [first, second];
 
   await withPageTree(async (find, run) => {
-    const list = chapterList(find);
-    expect(list.props.continueChapterId).toBe(1);
-    const open = list.props.onOpen as (row: ChapterListRow) => void;
-    await run(() => open(first));
+    const list = chapterListProps(find);
+    expect(list.navigation.continueChapterId).toBe(1);
+    await run(() => list.navigation.onOpen(first));
     expect(mocks.navigate).toHaveBeenLastCalledWith({
       to: "/reader",
       search: { chapterId: 1 },
@@ -970,11 +988,10 @@ it("opens the up-next chapter row from the start under descending sort", async (
   mocks.chapters = [first, second];
 
   await withPageTree(async (find, run) => {
-    const list = chapterList(find);
-    expect((list.props.chapters as ChapterListRow[]).map((row) => row.id)).toEqual([2, 1]);
-    expect(list.props.continueChapterId).toBe(2);
-    const open = list.props.onOpen as (row: ChapterListRow) => void;
-    await run(() => open(second));
+    const list = chapterListProps(find);
+    expect(list.chapters.items.map((row) => row.id)).toEqual([2, 1]);
+    expect(list.navigation.continueChapterId).toBe(2);
+    await run(() => list.navigation.onOpen(second));
     expect(mocks.navigate).toHaveBeenLastCalledWith({
       to: "/reader",
       search: { chapterId: 2, fromStart: true },

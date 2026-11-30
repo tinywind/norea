@@ -119,7 +119,7 @@ it("rejects an already cancelled lookup even when the device is registered", asy
 it("preserves a cached device key when an authenticated API request reports revocation", async () => {
   const key = await registerContentDevice("http://server", "Tablet");
   vi.mocked(nativeFetch).mockResolvedValueOnce(new Response(null, { status: 403 }));
-  await expect(contentServerRequest("http://server", "/catalog?after=0", key)).rejects.toThrow("403");
+  await expect(contentServerRequest("http://server", "/catalog?after=0", { token: key })).rejects.toThrow("403");
   expect(await registerContentDevice("http://server", "Tablet")).toBe(key);
   expect(storage.get("norea-content-device:http://server")).toBe(key);
   expect(nativeFetch).toHaveBeenCalledTimes(3);
@@ -128,7 +128,7 @@ it("preserves a cached device key when an authenticated API request reports revo
 it("registers the saved key again if the server loses its device record", async () => {
   const key = await registerContentDevice("http://server", "Tablet");
   vi.mocked(nativeFetch).mockResolvedValueOnce(new Response(null, { status: 401 }));
-  await expect(contentServerRequest("http://server", "/catalog?after=0", key)).rejects.toThrow("401");
+  await expect(contentServerRequest("http://server", "/catalog?after=0", { token: key })).rejects.toThrow("401");
   expect(await registerContentDevice("http://server", "Tablet")).toBe(key);
   expect(nativeFetch).toHaveBeenCalledTimes(5);
   const registrations = vi.mocked(nativeFetch).mock.calls.filter(([url]) => String(url).endsWith("/devices/register"));

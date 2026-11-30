@@ -666,60 +666,76 @@ export function ExtensionsPage({ focusPluginId }: ExtensionsPageProps) {
         ) : null}
 
         <InstalledSection
-          differentVersions={differentVersions}
-          focusPluginId={focusPluginId}
-          loading={installed.isLoading}
-          locale={locale}
-          onOpenSettings={setSettingsPlugin}
-          onSwitchPublisher={(target) => switchPublisher.mutate(target)}
-          onUninstall={(plugin) => void confirmUninstall(plugin)}
-          plugins={installedPlugins}
-          publisherOf={installedPluginPublisher}
-          publisherOffers={publisherOffers}
-          repositoryLabels={repositoryLabels}
-          switchingPluginIds={updatingPluginIds}
-          uninstallingPluginIds={uninstallingPluginIds}
+          actions={{
+            onOpenSettings: setSettingsPlugin,
+            onSwitchPublisher: (target) => switchPublisher.mutate(target),
+            onUninstall: (plugin) => void confirmUninstall(plugin),
+            switchingPluginIds: updatingPluginIds,
+            uninstallingPluginIds,
+          }}
+          catalog={{
+            focusPluginId,
+            loading: installed.isLoading,
+            locale,
+            plugins: installedPlugins,
+          }}
+          publishers={{
+            differentVersions,
+            publisherOf: installedPluginPublisher,
+            publisherOffers,
+            repositoryLabels,
+          }}
         />
 
         <AvailableSection
-          entries={visibleEntries}
-          failures={failures}
-          filter={availableFilter}
-          enabledRepositoryCount={enabledRepositories.length}
-          repositoryCount={repositories.length}
-          repositoryLabels={repositoryLabels}
-          installableCount={installableEntries.length}
-          installingPluginIds={installingPluginIds}
-          languages={availableLanguages}
-          listedCount={availableEntries.length}
-          loading={available.isLoading || (available.isFetching && availableEntries.length === 0)}
-          locale={locale}
-          onClearFilters={() => {
-            setAvailableFilter("");
-            setPluginLanguageFilter([]);
+          catalog={{
+            entries: visibleEntries,
+            failures,
+            installableCount: installableEntries.length,
+            listedCount: availableEntries.length,
+            loading: available.isLoading || (available.isFetching && availableEntries.length === 0),
+            locale,
+            onRetry: () => refreshAvailablePlugins(queryClient),
           }}
-          onFilterChange={setAvailableFilter}
-          onInstall={(entry) => {
-            if (isMultiSourcePlugin(entry.item)) openSourceForm(entry);
-            else install.mutate(entry);
+          filters={{
+            filter: availableFilter,
+            languages: availableLanguages,
+            onClear: () => {
+              setAvailableFilter("");
+              setPluginLanguageFilter([]);
+            },
+            onFilterChange: setAvailableFilter,
+            onLanguagesChange: setPluginLanguageFilter,
+            selectedLanguages: pluginLanguageFilter,
           }}
-          onLanguagesChange={setPluginLanguageFilter}
-          onOpenRepositories={() => setRepositoryListOpen(true)}
-          onRetry={() => refreshAvailablePlugins(queryClient)}
-          onSetRepository={openRepositoryDialog}
-          onSetUpSources={() => void navigate({ to: "/setup" })}
-          selectedLanguages={pluginLanguageFilter}
+          install={{
+            installingPluginIds,
+            onInstall: (entry) => {
+              if (isMultiSourcePlugin(entry.item)) openSourceForm(entry);
+              else install.mutate(entry);
+            },
+          }}
+          repositories={{
+            enabledCount: enabledRepositories.length,
+            labels: repositoryLabels,
+            onOpen: () => setRepositoryListOpen(true),
+            onSet: openRepositoryDialog,
+            onSetUpSources: () => void navigate({ to: "/setup" }),
+            totalCount: repositories.length,
+          }}
         />
       </PageFrame>
 
       <RepositoriesDialog
+        actions={{
+          onAdd: openRepositoryDialog,
+          onMove: moveRepository,
+          onRefresh: refreshRepository,
+          onRemove: (target) => void confirmRemoveRepository(target),
+          onToggle: toggleRepository,
+        }}
         error={editRepositories.error}
-        onAdd={openRepositoryDialog}
         onClose={closeRepositoryList}
-        onMove={moveRepository}
-        onRefresh={refreshRepository}
-        onRemove={(target) => void confirmRemoveRepository(target)}
-        onToggle={toggleRepository}
         opened={repositoryListOpen}
         repositories={repositories}
         status={repositoryStatus}
@@ -972,40 +988,46 @@ export function UpdatesSection({
   );
 }
 
-interface InstalledSectionProps {
-  /** Repository versions that are lower or cannot be ordered, by plugin id. */
-  differentVersions: ReadonlyMap<string, string>;
+export interface InstalledCatalogState {
   focusPluginId?: string;
   loading: boolean;
   locale: AppLocale;
-  onOpenSettings: (plugin: Plugin) => void;
-  onSwitchPublisher: (target: PluginUpdate) => void;
-  onUninstall: (plugin: Plugin) => void;
   plugins: readonly Plugin[];
+}
+
+export interface InstalledPublisherState {
+  /** Repository versions that are lower or cannot be ordered, by plugin id. */
+  differentVersions: ReadonlyMap<string, string>;
   publisherOf: PluginPublisherLookup;
   /** Repositories other than the publisher that offer a plugin, by plugin id. */
   publisherOffers: ReadonlyMap<string, readonly AvailableEntry[]>;
   repositoryLabels: ReadonlyMap<string, string>;
+}
+
+export interface InstalledPluginActions {
+  onOpenSettings: (plugin: Plugin) => void;
+  onSwitchPublisher: (target: PluginUpdate) => void;
+  onUninstall: (plugin: Plugin) => void;
   switchingPluginIds: ReadonlySet<string>;
   uninstallingPluginIds: ReadonlySet<string>;
 }
 
+interface InstalledSectionProps {
+  actions: InstalledPluginActions;
+  catalog: InstalledCatalogState;
+  publishers: InstalledPublisherState;
+}
+
 export function InstalledSection({
-  differentVersions,
-  focusPluginId,
-  loading,
-  locale,
-  onOpenSettings,
-  onSwitchPublisher,
-  onUninstall,
-  plugins,
-  publisherOf,
-  publisherOffers,
-  repositoryLabels,
-  switchingPluginIds,
-  uninstallingPluginIds,
+  actions,
+  catalog,
+  publishers,
 }: InstalledSectionProps) {
   const { t } = useTranslation();
+  const { focusPluginId, loading, locale, plugins } = catalog;
+  const { differentVersions, publisherOf, publisherOffers, repositoryLabels } = publishers;
+  const { onOpenSettings, onSwitchPublisher, onUninstall, switchingPluginIds, uninstallingPluginIds } =
+    actions;
   const labelOf = (repoUrl: string) => repositoryLabels.get(repoUrl) ?? repoUrl;
   const subtitleOf = (plugin: Plugin): string => {
     const parts = [pluginMeta(locale, plugin)];
@@ -1123,58 +1145,83 @@ export function InstalledSection({
   );
 }
 
-interface AvailableSectionProps {
-  enabledRepositoryCount: number;
+export interface AvailableRepositoriesState {
+  enabledCount: number;
+  labels: ReadonlyMap<string, string>;
+  onOpen: () => void;
+  onSet: () => void;
+  onSetUpSources: () => void;
+  totalCount: number;
+}
+
+export interface AvailableCatalogState {
   entries: readonly AvailableEntry[];
   failures: readonly RepoFetchFailure[];
-  filter: string;
   installableCount: number;
-  installingPluginIds: ReadonlySet<string>;
-  languages: readonly string[];
   /** Plugins the repository lists, installed or not. */
   listedCount: number;
   loading: boolean;
   locale: AppLocale;
-  onClearFilters: () => void;
-  onFilterChange: (filter: string) => void;
-  onInstall: (entry: AvailableEntry) => void;
-  onLanguagesChange: (languages: string[]) => void;
-  onOpenRepositories: () => void;
   onRetry: () => void;
-  onSetRepository: () => void;
-  onSetUpSources: () => void;
-  repositoryCount: number;
-  repositoryLabels: ReadonlyMap<string, string>;
+}
+
+export interface AvailableFiltersState {
+  filter: string;
+  languages: readonly string[];
+  onClear: () => void;
+  onFilterChange: (filter: string) => void;
+  onLanguagesChange: (languages: string[]) => void;
   selectedLanguages: readonly string[];
 }
 
+export interface AvailableInstallActions {
+  installingPluginIds: ReadonlySet<string>;
+  onInstall: (entry: AvailableEntry) => void;
+}
+
+interface AvailableSectionProps {
+  catalog: AvailableCatalogState;
+  filters: AvailableFiltersState;
+  install: AvailableInstallActions;
+  repositories: AvailableRepositoriesState;
+}
+
 export function AvailableSection({
-  enabledRepositoryCount,
-  entries,
-  failures,
-  filter,
-  installableCount,
-  installingPluginIds,
-  languages,
-  listedCount,
-  loading,
-  locale,
-  onClearFilters,
-  onFilterChange,
-  onInstall,
-  onLanguagesChange,
-  onOpenRepositories,
-  onRetry,
-  onSetRepository,
-  onSetUpSources,
-  repositoryCount,
-  repositoryLabels,
-  selectedLanguages,
+  catalog,
+  filters,
+  install,
+  repositories,
 }: AvailableSectionProps) {
   const { t } = useTranslation();
-  const hasRepository = enabledRepositoryCount > 0;
+  const {
+    entries,
+    failures,
+    installableCount,
+    listedCount,
+    loading,
+    locale,
+    onRetry,
+  } = catalog;
+  const {
+    filter,
+    languages,
+    onClear,
+    onFilterChange,
+    onLanguagesChange,
+    selectedLanguages,
+  } = filters;
+  const { installingPluginIds, onInstall } = install;
+  const {
+    enabledCount,
+    labels: repositoryLabels,
+    onOpen: onOpenRepositories,
+    onSet: onSetRepository,
+    onSetUpSources,
+    totalCount: repositoryCount,
+  } = repositories;
+  const hasRepository = enabledCount > 0;
   const labelOf = (repoUrl: string) =>
-    enabledRepositoryCount > 1 ? (repositoryLabels.get(repoUrl) ?? repoUrl) : null;
+    enabledCount > 1 ? (repositoryLabels.get(repoUrl) ?? repoUrl) : null;
   const toggleLanguage = (lang: string) =>
     onLanguagesChange(
       selectedLanguages.includes(lang)
@@ -1271,7 +1318,7 @@ export function AvailableSection({
         </ul>
       ) : installableCount > 0 ? (
         <StateView
-          action={{ label: t("extensions.available.clearFilters"), onClick: onClearFilters }}
+          action={{ label: t("extensions.available.clearFilters"), onClick: onClear }}
           message={t("extensions.available.noMatchesMessage")}
           title={t("common.noMatches")}
         />

@@ -113,7 +113,7 @@ async function deleteMatchingServerChapter(serverUrl: string, novel: NovelDetail
   const query = new URLSearchParams({ pluginId: novel.pluginId, novelPath: novel.path, chapterPath: chapter.path, includeUnavailable: "true" });
   if (chapter.chapterNumber != null) query.set("chapterNumber", chapter.chapterNumber);
   let entry: CatalogEntry;
-  try { entry = await contentServerRequest<CatalogEntry>(serverUrl, `/catalog/chapter?${query}`, token); }
+  try { entry = await contentServerRequest<CatalogEntry>(serverUrl, `/catalog/chapter?${query}`, { token }); }
   catch (error) {
     if (!(error instanceof ContentServerError && error.status === 404)) throw error;
     if (novel.sourceNovelId !== null) await setServerChapterDeletionExclusion(serverUrl, {

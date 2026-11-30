@@ -13,37 +13,45 @@ import {
 } from "../ui/icons";
 import { OverflowMenu, type OverflowMenuItem } from "../ui/OverflowMenu";
 
-interface LibraryAppBarProps {
-  /** Category tabs for the bar's leading slot; null where a side list shows them. */
-  categoryTabs?: ReactNode;
-  /** Shows the inline search field in place of the search icon. */
-  wide: boolean;
+export interface LibraryAppBarSearch {
+  onChange: (search: string) => void;
+  value: string;
+}
+
+export interface LibraryAppBarRefresh {
+  disabled: boolean;
+  onRefresh: () => void;
+  refreshing: boolean;
+}
+
+export interface LibraryAppBarActions {
   onManageCategories: () => void;
   onOpenViewOptions: () => void;
-  onRefresh: () => void;
-  onSearchChange: (search: string) => void;
+}
+
+interface LibraryAppBarProps {
+  actions: LibraryAppBarActions;
+  /** Category tabs for the bar's leading slot; null where a side list shows them. */
+  categoryTabs?: ReactNode;
   overflowItems: readonly OverflowMenuItem[];
-  refreshDisabled: boolean;
-  refreshing: boolean;
-  search: string;
+  refresh: LibraryAppBarRefresh;
+  search: LibraryAppBarSearch;
+  /** Shows the inline search field in place of the search icon. */
+  wide: boolean;
 }
 
 export function LibraryAppBar({
+  actions,
   categoryTabs = null,
-  wide,
-  onManageCategories,
-  onOpenViewOptions,
-  onRefresh,
-  onSearchChange,
   overflowItems,
-  refreshDisabled,
-  refreshing,
+  refresh,
   search,
+  wide,
 }: LibraryAppBarProps) {
   const { t } = useTranslation();
-  const [searchOpen, setSearchOpen] = useState(search !== "");
+  const [searchOpen, setSearchOpen] = useState(search.value !== "");
   const closeSearch = () => {
-    onSearchChange("");
+    search.onChange("");
     setSearchOpen(false);
   };
 
@@ -56,17 +64,17 @@ export function LibraryAppBar({
         onBack={closeSearch}
         title={t("nav.library")}
       >
-        <LibrarySearchField autoFocus onChange={onSearchChange} value={search} />
+        <LibrarySearchField autoFocus onChange={search.onChange} value={search.value} />
       </PageHeader>
     );
   }
 
   const searchField = wide ? (
-    <LibrarySearchField onChange={onSearchChange} value={search} />
+    <LibrarySearchField onChange={search.onChange} value={search.value} />
   ) : null;
 
   const manageCategories = (
-    <IconButton label={t("library.manageCategories")} onClick={onManageCategories} size="lg">
+    <IconButton label={t("library.manageCategories")} onClick={actions.onManageCategories} size="lg">
       <CategoryIcon />
     </IconButton>
   );
@@ -85,17 +93,17 @@ export function LibraryAppBar({
             </IconButton>
           )}
           <IconButton
-            disabled={refreshDisabled || refreshing}
+            disabled={refresh.disabled || refresh.refreshing}
             label={t("library.refresh")}
-            onClick={onRefresh}
+            onClick={refresh.onRefresh}
             size="lg"
           >
-            {refreshing ? <Loader size="sm" /> : <RefreshIcon />}
+            {refresh.refreshing ? <Loader size="sm" /> : <RefreshIcon />}
           </IconButton>
           <IconButton
             aria-haspopup="dialog"
             label={t("library.viewOptions.display")}
-            onClick={onOpenViewOptions}
+            onClick={actions.onOpenViewOptions}
             size="lg"
           >
             <ViewOptionsIcon />

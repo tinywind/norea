@@ -69,17 +69,40 @@ export async function withContentServerLookup<T>(run: (signal: AbortSignal) => P
   }
 }
 
-export async function contentServerRequest<T>(serverUrl: string, path: string, token?: string, method = "GET", body?: unknown, signal?: AbortSignal, timeoutSeconds = 30, options?: { headers?: Record<string, string>; acceptNotModified?: boolean }): Promise<T> {
+export interface ContentServerRequestOptions {
+  token?: string;
+  method?: string;
+  body?: unknown;
+  signal?: AbortSignal;
+  timeoutSeconds?: number;
+  headers?: Record<string, string>;
+  acceptNotModified?: boolean;
+}
+
+export async function contentServerRequest<T>(
+  serverUrl: string,
+  path: string,
+  options: ContentServerRequestOptions = {},
+): Promise<T> {
+  const {
+    token,
+    method = "GET",
+    body,
+    signal,
+    timeoutSeconds = 30,
+    headers,
+    acceptNotModified,
+  } = options;
   return withContentServerLookup(async deadline => {
     const response = await contentServerFetch(`${normalizeContentServerUrl(serverUrl)}/api/v1${path}`, {
       method,
-      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...options?.headers },
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
       connectTimeout: 10_000,
       maxRedirections: 0,
       signal: deadline,
     });
-    if (response.status === 304 && options?.acceptNotModified) return undefined as T;
+    if (response.status === 304 && acceptNotModified) return undefined as T;
     if (!response.ok) {
       if (response.status === 401 && token) {
         const { forgetContentDeviceRegistration } = await import("./device");

@@ -35,13 +35,17 @@ import {
 } from "../../lib/reader/progress-policy";
 import {
   useReaderStore,
-  type ReaderAppearanceSettings,
-  type ReaderGeneralSettings,
   type ReaderPdfPageFitMode,
 } from "../../store/reader";
 import { StateView } from "../AppFrame";
 import { MinusIcon, PlusIcon } from "../ui/icons";
-import type { ReaderContentHandle } from "./ReaderContent";
+import type {
+  ReaderChromeContract,
+  ReaderContentHandle,
+  ReaderNavigationContract,
+  ReaderSeekbarContract,
+  ReaderSettingsContract,
+} from "./ReaderContent";
 import { ReaderSeekbars } from "./ReaderSeekbars";
 import { ReaderStatusOverlay } from "./ReaderStatusOverlay";
 import { isInteractiveTarget, getReaderTapAction } from "./reader-content-metrics";
@@ -56,21 +60,18 @@ import {
 
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-interface PdfReaderContentProps {
-  appearanceSettings?: ReaderAppearanceSettings;
-  chromeDismissible?: boolean;
-  chromeVisible?: boolean;
+export interface PdfReaderDocumentContract {
   dataUrl: string;
-  generalSettings?: ReaderGeneralSettings;
   initialProgress?: number;
   localMediaContext?: ChapterMediaStorageContext;
-  onBoundaryPage?: (direction: 1 | -1) => void;
-  onPageIndexChange?: (pageIndex: number) => void;
-  onProgressChange?: (progress: number) => void;
-  onSeekbarActivity?: () => void;
-  onSeekbarActiveChange?: (active: boolean) => void;
-  onToggleChrome?: () => void;
-  seekbarContainer?: HTMLElement | null;
+}
+
+export interface PdfReaderContentProps {
+  document: PdfReaderDocumentContract;
+  settings?: ReaderSettingsContract;
+  chrome?: ReaderChromeContract;
+  seekbar?: ReaderSeekbarContract;
+  navigation?: ReaderNavigationContract;
   viewportHeight?: string;
 }
 
@@ -504,22 +505,37 @@ function PdfReaderContentInner(
   ref: Ref<ReaderContentHandle>,
 ) {
   const {
+    document: documentProp,
+    settings,
+    chrome,
+    seekbar,
+    navigation,
+    viewportHeight: requestedViewportHeight,
+  } = props;
+  const {
     dataUrl,
-    chromeDismissible = false,
-    chromeVisible = true,
     initialProgress = 0,
+    localMediaContext,
+  } = documentProp;
+  const {
+    appearance: appearanceSettings,
+    general: generalSettings,
+  } = settings ?? {};
+  const {
+    dismissible: chromeDismissible = false,
+    visible: chromeVisible = true,
+    onToggle: onToggleChrome,
+  } = chrome ?? {};
+  const {
+    container: seekbarContainer = null,
+    onActivity: onSeekbarActivity,
+    onActiveChange: onSeekbarActiveChange,
+  } = seekbar ?? {};
+  const {
     onBoundaryPage,
     onPageIndexChange,
     onProgressChange,
-    onSeekbarActivity,
-    onSeekbarActiveChange,
-    onToggleChrome,
-    localMediaContext,
-    seekbarContainer = null,
-    viewportHeight: requestedViewportHeight,
-    appearanceSettings,
-    generalSettings,
-  } = props;
+  } = navigation ?? {};
   const { t } = useTranslation();
   const pageActive = usePageActivity();
   const storedGeneral = useReaderStore((state) => state.general);

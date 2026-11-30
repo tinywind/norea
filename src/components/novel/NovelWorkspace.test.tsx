@@ -31,19 +31,49 @@ const chapter: ChapterListRow = {
 };
 
 const props: ComponentProps<typeof NovelWorkspace> = {
-  allowSourceAccess: false,
   novel: {
     id: 3, pluginId: "source-a", sourceNovelId: "novel", path: "/novel", name: "Novel", cover: "https://original.test/cover.jpg",
     summary: null, author: null, artist: null, status: null, genres: null, rating: null, inLibrary: false, isLocal: false,
     createdAt: 1, updatedAt: 1, libraryAddedAt: null, lastReadAt: null, statusOverride: null,
   },
-  chapters: [], chapterStats: undefined, downloadStatuses: new Map(), lastReadChapterId: undefined, libraryBusy: false,
-  onRead: vi.fn(), onSelectChapters: vi.fn(), onSelectGenre: vi.fn(), onToggleLibrary: vi.fn(), sourceName: "Source",
+  source: { allowAccess: false, name: "Source" },
+  chapters: { items: [], stats: undefined, downloadStatuses: new Map(), lastReadId: undefined },
+  actions: { libraryBusy: false, onRead: vi.fn(), onSelectChapters: vi.fn(), onSelectGenre: vi.fn(), onToggleLibrary: vi.fn() },
 };
 
-function render(overrides: Partial<ComponentProps<typeof NovelWorkspace>> = {}) {
-  const chapterStats = getNovelChapterStats(overrides.chapters ?? props.chapters);
-  return load(renderToStaticMarkup(<MantineProvider><NovelWorkspace {...props} chapterStats={chapterStats} {...overrides} /></MantineProvider>));
+interface RenderOverrides {
+  allowSourceAccess?: boolean;
+  categoryChips?: ComponentProps<typeof NovelWorkspace>["categoryChips"];
+  chapters?: ChapterListRow[];
+  chapterStats?: ComponentProps<typeof NovelWorkspace>["chapters"]["stats"];
+  lastReadChapterId?: number;
+  novel?: ComponentProps<typeof NovelWorkspace>["novel"];
+  offlineState?: ComponentProps<typeof NovelWorkspace>["chapters"]["offlineState"];
+}
+
+function render(overrides: RenderOverrides = {}) {
+  const items = overrides.chapters ?? props.chapters.items;
+  const stats = "chapterStats" in overrides ? overrides.chapterStats : getNovelChapterStats(items);
+  return load(renderToStaticMarkup(
+    <MantineProvider>
+      <NovelWorkspace
+        {...props}
+        categoryChips={overrides.categoryChips ?? props.categoryChips}
+        chapters={{
+          ...props.chapters,
+          items,
+          stats,
+          lastReadId: overrides.lastReadChapterId ?? props.chapters.lastReadId,
+          offlineState: overrides.offlineState ?? props.chapters.offlineState,
+        }}
+        novel={overrides.novel ?? props.novel}
+        source={{
+          ...props.source,
+          allowAccess: overrides.allowSourceAccess ?? props.source.allowAccess,
+        }}
+      />
+    </MantineProvider>,
+  ));
 }
 
 const buttonTexts = ($: ReturnType<typeof render>) =>
@@ -100,7 +130,11 @@ it("continues at the downloaded next chapter by number and offers From start", a
   const onRead = vi.fn();
   let tree: ReactNode = null;
   function Probe() {
-    tree = NovelWorkspace({ ...props, chapters, lastReadChapterId: 1, onRead });
+    tree = NovelWorkspace({
+      ...props,
+      actions: { ...props.actions, onRead },
+      chapters: { ...props.chapters, items: chapters, lastReadId: 1 },
+    });
     return null;
   }
   const harness = mountBackNavigationHarness();

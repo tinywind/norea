@@ -142,9 +142,9 @@ describe("runFinishedChapterCleanup", () => {
     await runFinishedChapterCleanup();
 
     expect(mocks.protectedIds).toHaveBeenCalledWith([1]);
-    const [, , eligible, , , priority] = mocks.enqueue.mock.calls[0]!;
-    expect(eligible.map((item: ChapterCleanupCandidate) => item.identity.chapter.id)).toEqual([1]);
-    expect(priority).toBe("background");
+    const [request] = mocks.enqueue.mock.calls[0]!;
+    expect(request.candidates.map((item: ChapterCleanupCandidate) => item.identity.chapter.id)).toEqual([1]);
+    expect(request.priority).toBe("background");
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["novel"] });
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["chapter"] });
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["download-cache"] });

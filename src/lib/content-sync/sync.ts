@@ -161,12 +161,12 @@ async function findUploadedChapter(server: string, token: string, row: Pick<Cont
   let entry: CatalogEntry;
   let available = true;
   try {
-    entry = await contentServerRequest<CatalogEntry>(server, `/catalog/chapter?${query}`, token, "GET", undefined, signal);
+    entry = await contentServerRequest<CatalogEntry>(server, `/catalog/chapter?${query}`, { token, ...(signal ? { signal } : {}) });
   } catch (error) {
     if (!(error instanceof ContentServerError) || error.status !== 404) throw error;
     query.set("includeUnavailable", "true");
     try {
-      entry = await contentServerRequest<CatalogEntry>(server, `/catalog/chapter?${query}`, token, "GET", undefined, signal);
+      entry = await contentServerRequest<CatalogEntry>(server, `/catalog/chapter?${query}`, { token, ...(signal ? { signal } : {}) });
     } catch (lookupError) {
       if (lookupError instanceof ContentServerError && lookupError.status === 404) return null;
       throw lookupError;
@@ -198,7 +198,7 @@ async function excludeServerDeletedChapters(server: string, token: string, rows:
     if (deletions.has(key)) continue;
     const query = new URLSearchParams({ pluginId: row.pluginId, novelPath: row.novelPath, chapterPath: row.chapterPath, includeUnavailable: "true" });
     try {
-      await contentServerRequest<CatalogEntry>(server, `/catalog/chapter?${query}`, token, "GET", undefined, signal);
+      await contentServerRequest<CatalogEntry>(server, `/catalog/chapter?${query}`, { token, ...(signal ? { signal } : {}) });
       continue;
     } catch (error) {
       if (!(error instanceof ContentServerError && error.status === 404)) throw error;
@@ -223,9 +223,10 @@ async function pullCatalog(server: string, token: string | null, cache: CatalogC
   try {
     while (more) {
       signal?.throwIfAborted();
-      const page = signal
-        ? await contentServerRequest<CatalogChangesPage>(server, `/catalog/changes?after=${cache.cursor}&limit=100`, token ?? undefined, "GET", undefined, signal)
-        : await contentServerRequest<CatalogChangesPage>(server, `/catalog/changes?after=${cache.cursor}&limit=100`, token ?? undefined);
+      const page = await contentServerRequest<CatalogChangesPage>(server, `/catalog/changes?after=${cache.cursor}&limit=100`, {
+        ...(token ? { token } : {}),
+        ...(signal ? { signal } : {}),
+      });
       signal?.throwIfAborted();
       assertDevice(server, token);
       if (page.hasMore && page.cursor <= cache.cursor) throw new Error("Content catalog cursor did not advance.");
@@ -245,7 +246,25 @@ async function pullCatalog(server: string, token: string | null, cache: CatalogC
   }
 }
 
-async function uploadLocalContent(server: string, token: string, cache: CatalogCache, rescan: boolean, deletedWorks: ReadonlySet<string>, conflictPolicy: UploadConflictPolicy, signal?: AbortSignal): Promise<void> {
+interface UploadLocalContentRequest {
+  server: string;
+  token: string;
+  cache: CatalogCache;
+  rescan: boolean;
+  deletedWorks: ReadonlySet<string>;
+  conflictPolicy: UploadConflictPolicy;
+  signal?: AbortSignal;
+}
+
+async function uploadLocalContent({
+  server,
+  token,
+  cache,
+  rescan,
+  deletedWorks,
+  conflictPolicy,
+  signal,
+}: UploadLocalContentRequest): Promise<void> {
   return withServerWorkDeletionExclusions(server, async deletedDirectories => {
     signal?.throwIfAborted();
     const isDeletedWork = (row: ContentSyncChapter) => row.sourceNovelId != null && deletedDirectories.has(serverWorkDeletionKey({ pluginId: row.pluginId, novelId: row.sourceNovelId }));
@@ -583,16 +602,37 @@ async function performSync(uploadContent = true, rescan = false, retryBlockedMig
     const cache = await catalogCache(serverUrl);
     assertCurrent();
     if (await compactUploadedFingerprints(cache)) await saveCatalog(serverUrl, cache);
-    const { deletedWorks, changedOutsideCache } = await syncWorkMetadata(serverUrl, token, uploadContent, assertCurrent, rescan, signal);
+    const { deletedWorks, changedOutsideCache } = await syncWorkMetadata(serverUrl, token, {
+      upload: uploadContent,
+      assertCurrent,
+      rescan,
+      signal,
+    });
     await syncWorkOverrides(serverUrl, token, uploadContent, assertCurrent, signal);
     await pullCatalog(serverUrl, token, cache, signal);
     if (uploadContent) {
       try {
-        await uploadLocalContent(serverUrl, token, cache, rescan, deletedWorks, uploadConflictPolicy, signal);
+        await uploadLocalContent({
+          server: serverUrl,
+          token,
+          cache,
+          rescan,
+          deletedWorks,
+          conflictPolicy: uploadConflictPolicy,
+          signal,
+        });
         await pullCatalog(serverUrl, token, cache, signal);
         if (Object.keys(cache.tombstones).length) {
           // Handle deletions consumed after the first upload phase without another catalog loop.
-          await uploadLocalContent(serverUrl, token, cache, false, deletedWorks, uploadConflictPolicy, signal);
+          await uploadLocalContent({
+            server: serverUrl,
+            token,
+            cache,
+            rescan: false,
+            deletedWorks,
+            conflictPolicy: uploadConflictPolicy,
+            signal,
+          });
         }
       } finally {
         emitContentSyncUploadSettled();
@@ -739,7 +779,7 @@ export async function downloadServerChapterFromServer(entry: CatalogEntry, serve
 
 async function mutateServerChapter(serverUrl: string, entry: CatalogEntry, restore: boolean): Promise<void> {
   const token = await registerContentDevice(serverUrl, useContentSyncStore.getState().deviceName);
-  await contentServerRequest(serverUrl, `/chapters/${encodeURIComponent(entry.id)}${restore ? "/restore" : ""}`, token, restore ? "POST" : "DELETE");
+  await contentServerRequest(serverUrl, `/chapters/${encodeURIComponent(entry.id)}${restore ? "/restore" : ""}`, { token, method: restore ? "POST" : "DELETE" });
 }
 export function deleteServerChapter(entry: CatalogEntry): Promise<void> {
   const server = useContentSyncStore.getState().serverUrl;

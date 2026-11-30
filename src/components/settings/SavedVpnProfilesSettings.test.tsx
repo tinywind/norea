@@ -45,7 +45,11 @@ vi.mock("../../store/plugin-vpn-url-test", () => ({
   usePluginVpnUrlTestStore: (select: (state: { results: Record<string, unknown> }) => unknown) => select({ results: mocks.urlTestResults }),
 }));
 import { SavedVpnProfilesSettings } from "./SavedVpnProfilesSettings";
-import { PluginVpnSelectionPanel } from "./PluginVpnSelectionPanel";
+import {
+  PluginVpnSelectionPanel,
+  type PluginVpnSelectionControls,
+  type PluginVpnSelectionUrlTest,
+} from "./PluginVpnSelectionPanel";
 import { IconButton } from "../IconButton";
 import { ResponsiveSheet } from "../ui/ResponsiveSheet";
 import { SettingsFieldRow, SettingsInlineControls } from "../SettingsPrimitives";
@@ -410,21 +414,21 @@ it("lists an imported profile by its host with the same list toggles and Preferr
 
 function selectAll(): ReactElement<Props>[] {
   openManager().find(element => element.props.label === "library.selection.start")!.props.onClick!();
-  const panel = render().find(element => element.type === PluginVpnSelectionPanel) as unknown as ReactElement<{ onSelectAll: () => void }>;
-  panel.props.onSelectAll();
+  const panel = render().find(element => element.type === PluginVpnSelectionPanel) as unknown as ReactElement<{ selection: PluginVpnSelectionControls }>;
+  panel.props.selection.onSelectAll();
   return render();
 }
-type PanelProps = { actions?: unknown; count: number; testTargets: unknown[]; untestableCount: number };
+type PanelProps = { selection: PluginVpnSelectionControls; urlTest: PluginVpnSelectionUrlTest };
 const selectionPanel = (view: ReactElement<Props>[]) => view.find(element => element.type === PluginVpnSelectionPanel) as unknown as ReactElement<PanelProps>;
 
 it("tests saved and imported profiles of the selection", () => {
   mocks.manual.data = [{ host: "vpn.example.net", hash: "c".repeat(64), savedAt: 5 }];
   const panel = selectionPanel(selectAll());
-  expect(panel.props.actions).toBeUndefined();
-  expect(panel.props.count).toBe(2);
-  expect(panel.props.testTargets).toEqual([
+  expect(panel.props.selection.actions).toBeUndefined();
+  expect(panel.props.selection.count).toBe(2);
+  expect(panel.props.urlTest.targets).toEqual([
     { host: "192.0.2.1", profile: { kind: "saved", id: "saved", expectedHash: "a".repeat(64) } },
     { host: "vpn.example.net", profile: { kind: "manual", host: "vpn.example.net", expectedHash: "c".repeat(64) } },
   ]);
-  expect(panel.props.untestableCount).toBe(0);
+  expect(panel.props.urlTest.untestableCount).toBe(0);
 });

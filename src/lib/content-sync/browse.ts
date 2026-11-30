@@ -58,10 +58,21 @@ function appendServerWorkFilterParams(params: URLSearchParams, filter: ServerWor
   for (const tag of filter.tags) params.append("tag", tag);
 }
 
-export function listServerWorks(server: string, token: string, filter: ServerWorkFilter, offset: number, signal?: AbortSignal, limit = 40): Promise<ServerWorkPage> {
+export interface ListServerWorksOptions {
+  offset: number;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
+export function listServerWorks(
+  server: string,
+  token: string,
+  filter: ServerWorkFilter,
+  { offset, limit = 40, signal }: ListServerWorksOptions,
+): Promise<ServerWorkPage> {
   const params = new URLSearchParams({ q: filter.query, offset: String(offset), limit: String(limit) });
   appendServerWorkFilterParams(params, filter);
-  return contentServerRequest(server, `/catalog/works?${params}`, token, "GET", undefined, signal);
+  return contentServerRequest(server, `/catalog/works?${params}`, { token, ...(signal ? { signal } : {}) });
 }
 
 export function listServerCatalogFilters(server: string, token: string, filter: ServerWorkFilter, signal?: AbortSignal): Promise<ServerCatalogFilters> {
@@ -69,7 +80,7 @@ export function listServerCatalogFilters(server: string, token: string, filter: 
   if (filter.query) params.set("q", filter.query);
   appendServerWorkFilterParams(params, filter);
   const queryString = params.toString();
-  return contentServerRequest(server, queryString ? `/catalog/filters?${queryString}` : "/catalog/filters", token, "GET", undefined, signal);
+  return contentServerRequest(server, queryString ? `/catalog/filters?${queryString}` : "/catalog/filters", { token, ...(signal ? { signal } : {}) });
 }
 
 /**
@@ -86,7 +97,7 @@ export async function listAllServerWorks(
   let offset = 0;
   for (;;) {
     signal?.throwIfAborted();
-    const page = await listServerWorks(server, token, filter, offset, signal, SERVER_WORK_PAGE_MAX);
+    const page = await listServerWorks(server, token, filter, { offset, limit: SERVER_WORK_PAGE_MAX, signal });
     for (const work of page.items) works.set(work.id, work);
     offset += page.items.length;
     onPage?.(works.size, Math.max(page.total, works.size));
@@ -221,7 +232,7 @@ export async function refreshServerNovel(
   const server = normalizeContentServerUrl(source.serverUrl);
   return runWorkMetadataSyncOperation(server, () => withServerWorkDeletionExclusions(server, async (excluded, deletionScope) => {
     const token = await registerContentDevice(server, useContentSyncStore.getState().deviceName);
-    const entry = await contentServerRequest<WorkCatalogEntry>(server, `/works/${encodeURIComponent(source.workId)}`, token);
+    const entry = await contentServerRequest<WorkCatalogEntry>(server, `/works/${encodeURIComponent(source.workId)}`, { token });
     const metadata = parseNovelMetadata(entry.metadata);
     if (entry.id !== source.workId || await contentWorkId(metadata.identity) !== source.workId) throw new Error("Server work identity does not match its metadata.");
     if (expectedNovel && migrationIdentityKey(metadata.identity) !== migrationIdentityKey(expectedNovel.identity)) {
@@ -243,8 +254,13 @@ export async function refreshServerNovel(
       ? await readStoredNovelMetadata(knownNovelMetadataDirectory(metadata.identity) ?? await availableNovelMetadataDirectory(metadata))
       : null;
     const reconciliation = current && Object.keys(current.metadata.chapters).some(number => !Object.hasOwn(metadata.chapters, number))
-      ? await (await import("./incoming-chapter-number-reconciliation")).prepareIncomingChapterNumberReconciliation(
-        server, token, entry, current.metadata, () => { if (isDeleted()) throw new ContentServerError(410); })
+      ? await (await import("./incoming-chapter-number-reconciliation")).prepareIncomingChapterNumberReconciliation({
+        server,
+        token,
+        entry,
+        current: current.metadata,
+        assertCurrent: () => { if (isDeleted()) throw new ContentServerError(410); },
+      })
       : undefined;
     const previous = reconciliation?.previousMetadata ?? current?.metadata;
     // Opening a retired source refreshes the destination's source metadata, not its manual composition.

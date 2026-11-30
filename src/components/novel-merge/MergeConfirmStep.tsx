@@ -4,18 +4,33 @@ import { StatusAlert } from "../ui/StatusAlert";
 import type { NovelMergeDecisionSummary } from "./merge-map-rows";
 import type { CompositionSummary } from "./merge-composition-editor";
 
-interface MergeConfirmStepProps {
-  compositionSummary?: CompositionSummary;
+export interface MergeNovelIdentity {
+  name: string;
+  pluginName: string;
+}
+
+export interface MergeConfirmSummary {
+  decisions: NovelMergeDecisionSummary;
+  composition?: CompositionSummary;
+}
+
+export interface MergeConfirmAction {
   error: string | null;
-  onConfirm: () => void;
-  onReloadCatalog?: () => void;
   pending: boolean;
-  reloadingCatalog?: boolean;
-  sourceName: string;
-  sourcePluginName: string;
-  summary: NovelMergeDecisionSummary;
-  targetName: string;
-  targetPluginName: string;
+  onConfirm: () => void;
+}
+
+export interface MergeConfirmCatalog {
+  reloading?: boolean;
+  onReload: () => void;
+}
+
+interface MergeConfirmStepProps {
+  source: MergeNovelIdentity;
+  target: MergeNovelIdentity;
+  summary: MergeConfirmSummary;
+  confirm: MergeConfirmAction;
+  catalog?: MergeConfirmCatalog;
 }
 
 const SUMMARY_ROWS: readonly {
@@ -34,18 +49,18 @@ const SUMMARY_ROWS: readonly {
 ];
 
 export function MergeConfirmStep({
-  compositionSummary,
-  error,
-  onConfirm,
-  onReloadCatalog,
-  pending,
-  reloadingCatalog,
-  sourceName,
-  sourcePluginName,
-  summary,
-  targetName,
-  targetPluginName,
+  source,
+  target,
+  summary: summaryData,
+  confirm,
+  catalog,
 }: MergeConfirmStepProps) {
+  const { name: sourceName, pluginName: sourcePluginName } = source;
+  const { name: targetName, pluginName: targetPluginName } = target;
+  const { decisions: summary, composition: compositionSummary } = summaryData;
+  const { error, pending, onConfirm } = confirm;
+  const onReloadCatalog = catalog?.onReload;
+  const reloadingCatalog = catalog?.reloading;
   const { t } = useTranslation();
 
   return (

@@ -259,7 +259,7 @@ async function runSynchronization(serverUrl: string, controller: AbortController
     check();
     await assertUserStateAvailable();
     check();
-    const capabilities = await contentServerRequest<ContentCapabilities>(serverUrl, "/capabilities", undefined, "GET", undefined, signal);
+    const capabilities = await contentServerRequest<ContentCapabilities>(serverUrl, "/capabilities", { signal });
     check();
     if (capabilities.userStateVersion !== USER_STATE_VERSION) {
       throw new Error("This content server does not support shared user changes. Update the server before sharing.");
@@ -613,7 +613,7 @@ export async function rebindUserStateWorkspace(mode: UserStateRebindMode): Promi
   try {
     await withUserStateRebind(async () => {
       await assertUserStateAvailable();
-      const capabilities = await contentServerRequest<ContentCapabilities>(serverUrl, "/capabilities", undefined, "GET");
+      const capabilities = await contentServerRequest<ContentCapabilities>(serverUrl, "/capabilities");
       if (capabilities.userStateVersion !== USER_STATE_VERSION) {
         throw new Error("This content server does not support shared user changes. Update the server before sharing.");
       }

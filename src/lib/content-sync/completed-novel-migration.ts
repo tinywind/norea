@@ -94,7 +94,7 @@ export async function reconcileCompletedNovelMigrations(
   }
   if (!pending.length) return 0;
   const capabilities = await contentServerRequest<{ workMigrationReconcileVersion?: number }>(
-    server, "/capabilities", token, "GET", undefined, signal);
+    server, "/capabilities", { token, ...(signal ? { signal } : {}) });
   check();
   if (capabilities.workMigrationReconcileVersion !== 1) return 0;
   let completed = 0;
@@ -105,7 +105,7 @@ export async function reconcileCompletedNovelMigrations(
     if (!request) {
       let source: WorkMigrationSnapshot;
       try {
-        source = await contentServerRequest<WorkMigrationSnapshot>(server, "/works/" + sourceId + "/migration-snapshot", token, "GET", undefined, signal);
+        source = await contentServerRequest<WorkMigrationSnapshot>(server, "/works/" + sourceId + "/migration-snapshot", { token, ...(signal ? { signal } : {}) });
       } catch (error) {
         check();
         if (error instanceof ContentServerError && (error.status === 404 || error.status === 410)) {
@@ -115,7 +115,7 @@ export async function reconcileCompletedNovelMigrations(
         throw error;
       }
       const targetId = await contentWorkId(job.target);
-      const target = await contentServerRequest<WorkMigrationSnapshot>(server, "/works/" + targetId + "/migration-snapshot", token, "GET", undefined, signal);
+      const target = await contentServerRequest<WorkMigrationSnapshot>(server, "/works/" + targetId + "/migration-snapshot", { token, ...(signal ? { signal } : {}) });
       check();
       if (!snapshotMatches(source, job.source, sourceId) || !snapshotMatches(target, job.target, targetId)) {
         throw new PendingNovelMigrationError(1, "The current migration metadata does not match its saved identities.", false);
@@ -131,7 +131,7 @@ export async function reconcileCompletedNovelMigrations(
     await runServerWorkDeletion(server, sourceId, async () => {
       let result: { operationId: string; deletedWork: WorkCatalogEntry };
       try {
-        result = await contentServerRequest(server, "/works/" + sourceId + "/migration-reconcile", token, "POST", exact, signal, 300);
+        result = await contentServerRequest(server, "/works/" + sourceId + "/migration-reconcile", { token, method: "POST", body: exact, ...(signal ? { signal } : {}), timeoutSeconds: 300 });
       } catch (error) {
         check();
         if (error instanceof ContentServerError && error.status === 409)

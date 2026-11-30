@@ -464,17 +464,29 @@ export function androidScraperCurrentUrl(sourceId: string): Promise<string | nul
   return callNative<string | null>("currentUrl", { sourceId }, 5_000);
 }
 
-export function androidWebviewFetch(
-  url: string,
-  init: FetchInitWire,
-  contextUrl: string | null,
-  userAgent: string | null,
-  sourceId: string | undefined,
-  executor: ScraperExecutorId,
-  timeoutMs: number,
-  signal?: AbortSignal,
-  priority?: string,
-): Promise<FetchResultWire> {
+export interface AndroidWebviewFetchRequest {
+  readonly url: string;
+  readonly init: FetchInitWire;
+  readonly contextUrl: string | null;
+  readonly userAgent: string | null;
+  readonly sourceId?: string;
+  readonly executor: ScraperExecutorId;
+  readonly timeoutMs: number;
+  readonly signal?: AbortSignal;
+  readonly priority?: string;
+}
+
+export function androidWebviewFetch({
+  url,
+  init,
+  contextUrl,
+  userAgent,
+  sourceId,
+  executor,
+  timeoutMs,
+  signal,
+  priority,
+}: AndroidWebviewFetchRequest): Promise<FetchResultWire> {
   return callNetworkNative<FetchResultWire>(
     "fetch",
     {
@@ -492,16 +504,27 @@ export function androidWebviewFetch(
   );
 }
 
-export function androidWebviewExtract(
-  url: string,
-  beforeScript: string | null,
-  timeoutMs: number,
-  userAgent: string | null,
-  sourceId: string | undefined,
-  executor: ScraperExecutorId,
-  signal?: AbortSignal,
-  chapterNavigationScript?: string,
-): Promise<string> {
+export interface AndroidWebviewExtractRequest {
+  readonly url: string;
+  readonly beforeScript: string | null;
+  readonly timeoutMs: number;
+  readonly userAgent: string | null;
+  readonly sourceId?: string;
+  readonly executor: ScraperExecutorId;
+  readonly signal?: AbortSignal;
+  readonly chapterNavigationScript?: string;
+}
+
+export function androidWebviewExtract({
+  url,
+  beforeScript,
+  timeoutMs,
+  userAgent,
+  sourceId,
+  executor,
+  signal,
+  chapterNavigationScript,
+}: AndroidWebviewExtractRequest): Promise<string> {
   return callNetworkNative<string>(
     "extract",
     {

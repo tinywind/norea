@@ -149,7 +149,7 @@ it("queries a bounded page without fetching synchronization history", async () =
     statuses: ["Ongoing", "On Hiatus"],
     tags: ["Fantasy", "Drama"],
     uncategorized: true,
-  }, 40);
+  }, { offset: 40 });
   expect(contentServerRequest).toHaveBeenCalledOnce();
   const path = vi.mocked(contentServerRequest).mock.calls[0]![1];
   expect(path).toBe("/catalog/works?q=Book+%26+title&offset=40&limit=40&source=source&status=Ongoing&status=On+Hiatus&category=cat-1&uncategorized=true&tag=Fantasy&tag=Drama");
@@ -190,7 +190,7 @@ it("installs only the selected work and retains its origin for later downloads",
   vi.mocked(contentServerRequest).mockResolvedValue({ id, metadata, hasCover: false });
   expect(await refreshServerNovel({ serverUrl: "http://server", workId: id })).toBe(42);
   expect(contentServerRequest).toHaveBeenCalledOnce();
-  expect(contentServerRequest).toHaveBeenCalledWith("http://server", `/works/${id}`, "device");
+  expect(contentServerRequest).toHaveBeenCalledWith("http://server", `/works/${id}`, { token: "device" });
   expect(installStoredNovelMetadata).toHaveBeenCalledWith(metadata, undefined, expect.any(Function));
   expect(recordInstalledWorkMetadata).toHaveBeenCalledWith("http://server", installed, false);
   expect(rememberServerNovelSource).toHaveBeenCalledWith(42, { serverUrl: "http://server", workId: id });
@@ -237,7 +237,7 @@ it("reinstalls metadata and cover when opening an existing local work whose loca
   expect(await openServerNovel("http://server", {
     id, sequence: 1, identity: metadata.identity, novel: metadata.novel, hasCover: true, chapterCount: 1,
   })).toBe(42);
-  expect(contentServerRequest).toHaveBeenCalledExactlyOnceWith("http://server", `/works/${id}`, "device");
+  expect(contentServerRequest).toHaveBeenCalledExactlyOnceWith("http://server", `/works/${id}`, { token: "device" });
   expect(installStoredNovelMetadata).toHaveBeenCalledWith(serverMetadata, coverBytes, expect.any(Function));
   expect(recordInstalledWorkMetadata).toHaveBeenCalledWith("http://server", installed, true);
   expect(rememberServerNovelSource).toHaveBeenCalledWith(42, { serverUrl: "http://server", workId: id });
@@ -413,7 +413,7 @@ it("reuses a completed legacy migration target and refreshes its current metadat
   expect(listIncomingMigrationSummaries).toHaveBeenCalledWith("http://server", true);
   expect(findNovelBySource).toHaveBeenCalledWith("target-source", "/target-book");
   expect(findNovelBySource).not.toHaveBeenCalledWith("source", "/book");
-  expect(contentServerRequest).toHaveBeenCalledExactlyOnceWith("http://server", "/works/" + targetId, "device");
+  expect(contentServerRequest).toHaveBeenCalledExactlyOnceWith("http://server", "/works/" + targetId, { token: "device" });
   expect(installStoredNovelMetadata).toHaveBeenCalledWith(migratedMetadata, undefined, expect.any(Function));
   expect(cacheServerChapters).toHaveBeenCalledWith(900, chapters);
   expect(rememberServerNovelSource).toHaveBeenCalledWith(900, { serverUrl: "http://server", workId: targetId });

@@ -148,14 +148,13 @@ async function runOnce(): Promise<void> {
       return;
     }
     const locale = useAppearanceStore.getState().appLocale;
-    const result = await enqueueFinishedChapterCleanup(
+    const result = await enqueueFinishedChapterCleanup({
       filters,
       serverSetting,
-      eligible,
-      translate(locale, "finishedCleanup.task"),
-      undefined,
-      "background",
-    ).promise;
+      candidates: eligible,
+      title: translate(locale, "finishedCleanup.task"),
+      priority: "background",
+    }).promise;
     const deleted = result.results
       .filter((item) => item.status === "deleted")
       .map((item) => item.chapterId);

@@ -32,13 +32,46 @@ function elements(node: ReactNode): ReactElement<ElementProps>[] {
 
 const focusHandlers = { onFocus: vi.fn(), onBlur: vi.fn() };
 
-function topBar(overrides: Partial<Parameters<typeof ReaderTopBar>[0]> = {}) {
+interface TopBarOverrides {
+  bookmarked?: boolean;
+  bookmarkDisabled?: boolean;
+  bookmarkLoading?: boolean;
+  chapterName?: string;
+  incognitoMode?: boolean;
+  novelName?: string;
+  repairMediaAttention?: boolean;
+  repairMediaDisabled?: boolean;
+  repairMediaLoading?: boolean;
+  settingsOpen?: boolean;
+  showMediaRepair?: boolean;
+}
+
+function topBar(overrides: TopBarOverrides = {}) {
   return elements(ReaderTopBar({
-    bookmarked: false, bookmarkDisabled: false, bookmarkLoading: false, chapterName: "Chapter three",
-    focusHandlers, incognitoMode: false, novelName: "The Work", onBack: vi.fn(),
-    onOpenSettings: vi.fn(), onRepairMedia: vi.fn(), onToggleBookmark: vi.fn(), repairMediaAttention: false,
-    repairMediaDisabled: false, repairMediaLoading: false, settingsOpen: false, showMediaRepair: false,
-    ...overrides,
+    reader: {
+      chapterName: "chapterName" in overrides ? overrides.chapterName : "Chapter three",
+      incognitoMode: overrides.incognitoMode ?? false,
+      novelName: "novelName" in overrides ? overrides.novelName : "The Work",
+    },
+    navigation: {
+      focusHandlers,
+      settingsOpen: overrides.settingsOpen ?? false,
+      onBack: vi.fn(),
+      onOpenSettings: vi.fn(),
+    },
+    bookmark: {
+      active: overrides.bookmarked ?? false,
+      disabled: overrides.bookmarkDisabled ?? false,
+      loading: overrides.bookmarkLoading ?? false,
+      onToggle: vi.fn(),
+    },
+    mediaRepair: {
+      attention: overrides.repairMediaAttention ?? false,
+      disabled: overrides.repairMediaDisabled ?? false,
+      loading: overrides.repairMediaLoading ?? false,
+      visible: overrides.showMediaRepair ?? false,
+      onRepair: vi.fn(),
+    },
   }));
 }
 

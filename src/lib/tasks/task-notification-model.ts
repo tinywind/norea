@@ -172,7 +172,7 @@ export class TaskNotificationTracker {
       return [{
         key,
         title: taskNotificationGroupTitle(t, key),
-        body: groupBody(t, key, state, progress, detail, results),
+        body: groupBody(t, { key, state, progress, detail, results }),
         pausable: true,
         paused: this.pausedGroups.has(key),
         progress,
@@ -303,13 +303,17 @@ function groupDetail(state: NotificationGroupState): string | undefined {
   return task ? task.detail ?? task.subject?.novelName ?? task.subject?.chapterName ?? task.source?.name ?? task.title : undefined;
 }
 
+interface NotificationGroupBodyInput {
+  key: TaskNotificationGroupKey;
+  state: NotificationGroupState;
+  progress: TaskProgress | undefined;
+  detail: string | undefined;
+  results: ChapterDownloadBatchResult;
+}
+
 function groupBody(
   t: TaskNotificationTranslate,
-  key: TaskNotificationGroupKey,
-  state: NotificationGroupState,
-  progress: TaskProgress | undefined,
-  detail: string | undefined,
-  results: ChapterDownloadBatchResult,
+  { key, state, progress, detail, results }: NotificationGroupBodyInput,
 ): string {
   if (key === "downloads" && progress?.total) {
     return results.failed > 0 || results.cancelled > 0

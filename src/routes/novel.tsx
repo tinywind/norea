@@ -878,36 +878,46 @@ export function NovelDetailPage({ id }: NovelDetailPageProps) {
             <aside className="norea-novel-info-pane">
               <NovelWorkspace
                 key={novel.id}
-                allowSourceAccess={allowSourceAccess}
-                hasServerSource={Boolean(serverSourceQuery.data)}
+                novel={novel}
+                source={{
+                  allowAccess: allowSourceAccess,
+                  hasServer: Boolean(serverSourceQuery.data),
+                  name: sourceName,
+                }}
+                chapters={{
+                  items: chapters,
+                  stats: chaptersQuery.data ? chapterStats : undefined,
+                  checkingNew: serverSync.checking,
+                  downloadStatuses: statuses,
+                  lastReadId: lastReadChapterId,
+                  offlineState,
+                }}
+                actions={{
+                  libraryBusy: toggle.isPending,
+                  onRead: openChapter,
+                  onSelectChapters: () => setChapterSelectionMode(true),
+                  onSelectGenre: (genre) => {
+                    showTagInLibrary(genre);
+                    void navigate({ to: "/" });
+                  },
+                  onToggleLibrary: toggleLibrary,
+                }}
                 categoryChips={novel.inLibrary || novel.categories?.length || serverSourceQuery.data ? (
                   <NovelCategoryEditor
                     key={novel.id}
-                    initialCategories={novel.categories}
                     active={active}
-                    novelId={novel.id}
-                    novelName={novel.name}
-                    onCloseSheet={() => setCategorySheetOpen(false)}
-                    onOpenSheet={() => setCategorySheetOpen(true)}
-                    sheetOpen={categorySheetOpen}
+                    novel={{
+                      id: novel.id,
+                      name: novel.name,
+                      initialCategories: novel.categories,
+                    }}
+                    sheet={{
+                      opened: categorySheetOpen,
+                      onClose: () => setCategorySheetOpen(false),
+                      onOpen: () => setCategorySheetOpen(true),
+                    }}
                   />
                 ) : null}
-                chapters={chapters}
-                chapterStats={chaptersQuery.data ? chapterStats : undefined}
-                checkingNewChapters={serverSync.checking}
-                downloadStatuses={statuses}
-                lastReadChapterId={lastReadChapterId}
-                libraryBusy={toggle.isPending}
-                novel={novel}
-                offlineState={offlineState}
-                onRead={openChapter}
-                onSelectChapters={() => setChapterSelectionMode(true)}
-                onSelectGenre={(genre) => {
-                  showTagInLibrary(genre);
-                  void navigate({ to: "/" });
-                }}
-                onToggleLibrary={toggleLibrary}
-                sourceName={sourceName}
                 titleRef={titleRef}
               />
             </aside>
@@ -1116,39 +1126,49 @@ export function NovelDetailPage({ id }: NovelDetailPageProps) {
                 />
               ) : (
                 <VirtualChapterList
-                  chapters={visibleChapters}
-                  canDeleteDownloads={!novel.isLocal}
-                  reorderMode={novel.isLocal && reorderMode}
-                  deleteBusyChapterId={clearDownload.variables}
-                  duplicateSourceChapterCounts={sourceDuplicateChapterCounts}
-                  deletePending={clearDownload.isPending}
-                  jumpRequest={jumpRequest}
-                  continueChapterId={continueChapterId}
-                  rangeStartChapterId={chapterSelectionMode ? rangeStartChapterId : null}
-                  repairBusyChapterId={repairMedia.variables?.id}
-                  repairPending={repairMedia.isPending}
-                  reorderPending={reorderLocalChapters.isPending}
-                  scrollElement={scrollElement}
-                  selectedChapterIds={selectedChapterIds}
-                  selectionMode={chapterSelectionMode}
-                  statuses={statuses}
-                  onOpen={(chapter) => {
-                    openChapter(
-                      chapter,
-                      continueReadingTarget?.fromStart &&
-                        chapter.id === continueReadingTarget.chapter.id
-                        ? { fromStart: true }
-                        : undefined,
-                    );
+                  chapters={{
+                    items: visibleChapters,
+                    duplicateSourceCounts: sourceDuplicateChapterCounts,
                   }}
-                  onDownload={downloadChapter}
-                  onExtendSelection={extendChapterSelection}
-                  onRepairMedia={(chapter) => repairMedia.mutate(chapter)}
-                  onReorderChapter={reorderLocalChapter}
-                  onToggleSelected={toggleChapterSelected}
-                  onDeleteDownload={(chapterId) => {
-                    if (novel.isLocal) return;
-                    deleteChapterDownload(chapterId);
+                  navigation={{
+                    continueChapterId,
+                    jumpRequest,
+                    scrollElement,
+                    onOpen: (chapter) => {
+                      openChapter(
+                        chapter,
+                        continueReadingTarget?.fromStart &&
+                          chapter.id === continueReadingTarget.chapter.id
+                          ? { fromStart: true }
+                          : undefined,
+                      );
+                    },
+                  }}
+                  selection={{
+                    active: chapterSelectionMode,
+                    rangeStartId: chapterSelectionMode ? rangeStartChapterId : null,
+                    selectedIds: selectedChapterIds,
+                    onExtend: extendChapterSelection,
+                    onToggle: toggleChapterSelected,
+                  }}
+                  reorder={{
+                    active: novel.isLocal && reorderMode,
+                    pending: reorderLocalChapters.isPending,
+                    onReorder: reorderLocalChapter,
+                  }}
+                  downloads={{
+                    canDelete: !novel.isLocal,
+                    deleteBusyChapterId: clearDownload.variables,
+                    deletePending: clearDownload.isPending,
+                    repairBusyChapterId: repairMedia.variables?.id,
+                    repairPending: repairMedia.isPending,
+                    statuses,
+                    onDelete: (chapterId) => {
+                      if (novel.isLocal) return;
+                      deleteChapterDownload(chapterId);
+                    },
+                    onDownload: downloadChapter,
+                    onRepairMedia: (chapter) => repairMedia.mutate(chapter),
                   }}
                 />
               )}
@@ -1159,14 +1179,18 @@ export function NovelDetailPage({ id }: NovelDetailPageProps) {
 
       {differenceManagerOpen && managedServerWork ? <ChapterDifferenceManager
         key={`${id}:${managedServerWork.serverUrl}:${managedServerWork.workId}`}
-        novelId={id} source={managedServerWork} differences={differenceQuery.data?.differences ?? []}
+        novelId={id}
+        source={managedServerWork}
+        differences={differenceQuery.data?.differences ?? []}
+        scan={{
+          refreshing: differenceQuery.isFetching,
+          progress: differenceQuery.progress,
+          errors: differenceQuery.data?.errors.length ?? 0,
+          error: differenceQuery.error,
+          onRefresh: () => { void differenceQuery.refetch(); },
+          onCancel: differenceQuery.cancel,
+        }}
         onClose={() => { differenceQuery.cancel(); setDifferenceManagerOpen(false); }}
-        onRefresh={() => { void differenceQuery.refetch(); }}
-        onCancelScan={differenceQuery.cancel}
-        refreshing={differenceQuery.isFetching}
-        scanProgress={differenceQuery.progress}
-        scanErrors={differenceQuery.data?.errors.length ?? 0}
-        scanError={differenceQuery.error}
       /> : null}
 
       <ChapterRangeSheet

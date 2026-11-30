@@ -33,6 +33,15 @@ import {
   updateSettingsToast,
 } from "./settings-toast";
 
+interface MaintenanceTaskSpec {
+  kind: MainTaskKind;
+  title: string;
+  message: string;
+  warning: string;
+  action: () => Promise<{ rowsAffected: number }>;
+  successMessage: (rowsAffected: number) => string;
+}
+
 /** Global destructive actions. Contextual ones stay with their own settings. */
 export function ResetSection({ busyAction, isBusy, onBusyChange }: SettingsBusyProps) {
   const { t } = useTranslation();
@@ -48,14 +57,14 @@ export function ResetSection({ busyAction, isBusy, onBusyChange }: SettingsBusyP
   const [keepScopedReaderSettings, setKeepScopedReaderSettings] =
     useState(true);
 
-  async function runMaintenance(
-    kind: MainTaskKind,
-    title: string,
-    message: string,
-    warning: string,
-    action: () => Promise<{ rowsAffected: number }>,
-    successMessage: (rowsAffected: number) => string,
-  ): Promise<void> {
+  async function runMaintenance({
+    kind,
+    title,
+    message,
+    warning,
+    action,
+    successMessage,
+  }: MaintenanceTaskSpec): Promise<void> {
     const confirmed = await confirm({
       title,
       message: warning,
@@ -181,21 +190,21 @@ export function ResetSection({ busyAction, isBusy, onBusyChange }: SettingsBusyP
             disabled={isBusy}
             loading={busyAction === "maintenance.clearReadingProgress"}
             onClick={() => {
-              void runMaintenance(
-                "maintenance.clearReadingProgress",
-                t("settings.data.readingProgress.button"),
-                t("settings.data.readingProgress.busy"),
-                t("settings.data.readingProgress.warning"),
-                async () => {
+              void runMaintenance({
+                kind: "maintenance.clearReadingProgress",
+                title: t("settings.data.readingProgress.button"),
+                message: t("settings.data.readingProgress.busy"),
+                warning: t("settings.data.readingProgress.warning"),
+                action: async () => {
                   const result = await clearReadingProgress();
                   resetReadingProgressState();
                   return result;
                 },
-                (rowsAffected) =>
+                successMessage: (rowsAffected) =>
                   t("settings.data.readingProgress.done", {
                     count: rowsAffected,
                   }),
-              );
+              });
             }}
           >
             {t("settings.data.readingProgress.button")}
@@ -211,17 +220,17 @@ export function ResetSection({ busyAction, isBusy, onBusyChange }: SettingsBusyP
             disabled={isBusy}
             loading={busyAction === "maintenance.clearUpdates"}
             onClick={() => {
-              void runMaintenance(
-                "maintenance.clearUpdates",
-                t("settings.data.updatesQueue.button"),
-                t("settings.data.updatesQueue.busy"),
-                t("settings.data.updatesQueue.warning"),
-                clearUpdatesTab,
-                (rowsAffected) =>
+              void runMaintenance({
+                kind: "maintenance.clearUpdates",
+                title: t("settings.data.updatesQueue.button"),
+                message: t("settings.data.updatesQueue.busy"),
+                warning: t("settings.data.updatesQueue.warning"),
+                action: clearUpdatesTab,
+                successMessage: (rowsAffected) =>
                   t("settings.data.updatesQueue.done", {
                     count: rowsAffected,
                   }),
-              );
+              });
             }}
           >
             {t("settings.data.updatesQueue.button")}

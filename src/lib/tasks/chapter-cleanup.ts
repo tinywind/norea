@@ -343,14 +343,23 @@ export function isChapterCleanupActive(): boolean {
     (task.status === "queued" || task.status === "running"));
 }
 
-export function enqueueFinishedChapterCleanup(
-  filters: ChapterCleanupFilters,
-  serverSetting: string,
-  candidates: readonly ChapterCleanupCandidate[],
-  title: string,
-  onProgress?: ChapterCleanupRunOptions["onProgress"],
-  priority: TaskPriority = "background",
-): TaskHandle<ChapterCleanupResult> {
+export interface EnqueueFinishedChapterCleanupRequest {
+  filters: ChapterCleanupFilters;
+  serverSetting: string;
+  candidates: readonly ChapterCleanupCandidate[];
+  title: string;
+  onProgress?: ChapterCleanupRunOptions["onProgress"];
+  priority?: TaskPriority;
+}
+
+export function enqueueFinishedChapterCleanup({
+  filters,
+  serverSetting,
+  candidates,
+  title,
+  onProgress,
+  priority = "background",
+}: EnqueueFinishedChapterCleanupRequest): TaskHandle<ChapterCleanupResult> {
   let execution: Promise<ChapterCleanupResult> | undefined;
   const handle = taskScheduler.enqueueMain({
     kind: "maintenance.clearDownloadedContent",

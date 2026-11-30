@@ -480,17 +480,25 @@ function SortableCategoryRow({
   );
 }
 
-interface CategoryListProps {
+export interface LibraryCategoryListState {
   activeId: number | null;
   entries: readonly LibraryCategoryEntry[];
   error: unknown;
   loading: boolean;
+}
+
+export interface LibraryCategoryActions {
   onCreate: () => void;
   onDelete: (category: LibraryCategory) => void;
   onRename: (category: LibraryCategory) => void;
   onReorder?: (orderedIds: number[]) => void;
-  onSelect: (id: number | null) => void;
   reordering?: boolean;
+}
+
+interface CategoryListProps {
+  actions: LibraryCategoryActions;
+  categories: LibraryCategoryListState;
+  onSelect: (id: number | null) => void;
 }
 
 /**
@@ -499,17 +507,12 @@ interface CategoryListProps {
  * desktop panel and Manage categories.
  */
 export function CategoryList({
-  activeId,
-  entries,
-  error,
-  loading,
-  onCreate,
-  onDelete,
-  onRename,
-  onReorder,
+  actions,
+  categories,
   onSelect,
-  reordering = false,
 }: CategoryListProps) {
+  const { activeId, entries, error, loading } = categories;
+  const { onCreate, onDelete, onRename, onReorder, reordering = false } = actions;
   const { t } = useTranslation();
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -666,7 +669,9 @@ export function CategoryList({
   );
 }
 
-interface CategoryManagerProps extends Omit<CategoryListProps, "onSelect"> {
+interface CategoryManagerProps {
+  actions: LibraryCategoryActions;
+  categories: LibraryCategoryListState;
   onClose: () => void;
   onSelect: (id: number | null) => void;
   opened: boolean;
@@ -674,10 +679,11 @@ interface CategoryManagerProps extends Omit<CategoryListProps, "onSelect"> {
 
 /** Manage categories: a full-screen dialog on phones, a modal on wider screens. */
 export function CategoryManager({
+  actions,
+  categories,
   onClose,
   onSelect,
   opened,
-  ...listProps
 }: CategoryManagerProps) {
   const { t } = useTranslation();
 
@@ -688,7 +694,8 @@ export function CategoryManager({
       title={t("library.manageCategories")}
     >
       <CategoryList
-        {...listProps}
+        actions={actions}
+        categories={categories}
         onSelect={(id) => {
           onSelect(id);
           onClose();

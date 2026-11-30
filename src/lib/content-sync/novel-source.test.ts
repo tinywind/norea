@@ -62,7 +62,7 @@ it("checks the configured server before downloading an ordinary plugin chapter",
   const onPhase = vi.fn();
   expect(await tryDownloadServerChapter(job, undefined, onPhase)).toBe(true);
   expect(onPhase.mock.calls).toEqual([["server-lookup"], ["server-download"]]);
-  expect(contentServerRequest).toHaveBeenCalledWith("http://configured", expect.stringContaining("/catalog/chapter?"), "device-key", "GET", undefined, expect.any(AbortSignal));
+  expect(contentServerRequest).toHaveBeenCalledWith("http://configured", expect.stringContaining("/catalog/chapter?"), { token: "device-key", signal: expect.any(AbortSignal) });
   expect(downloadServerChapterFromServer).toHaveBeenCalledWith(entry, "http://configured", {
     token: "device-key", target: entry.manifest.identity,
   });
@@ -418,7 +418,7 @@ it("downloads from the persisted origin without using the configured server", as
   await rememberServerNovelSource(3, { serverUrl: "http://origin", workId: "work-a" });
   expect(await tryDownloadServerChapter(job)).toBe(true);
   expect(registerContentDevice).toHaveBeenCalledWith("http://origin", "Tablet", expect.any(AbortSignal));
-  expect(contentServerRequest).toHaveBeenCalledWith("http://origin", expect.stringContaining("/catalog/chapter?pluginId=source-a&novelPath=%2Fnovel%2Fa&chapterPath=%2Fchapter%2F7"), "device-key", "GET", undefined, expect.any(AbortSignal));
+  expect(contentServerRequest).toHaveBeenCalledWith("http://origin", expect.stringContaining("/catalog/chapter?pluginId=source-a&novelPath=%2Fnovel%2Fa&chapterPath=%2Fchapter%2F7"), { token: "device-key", signal: expect.any(AbortSignal) });
   expect(downloadServerChapterFromServer).toHaveBeenCalledWith(entry, "http://origin", { token: "device-key", target: entry.manifest.identity });
 });
 
