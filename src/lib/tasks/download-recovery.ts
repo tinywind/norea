@@ -1,3 +1,5 @@
+import { translate } from "../../i18n";
+import { useAppearanceStore } from "../../store/appearance";
 import { getDownloadRecoveryPolicy, normalizeDownloadRecoveryPolicy, type DownloadRecoveryAction, type DownloadRecoveryPolicy } from "../../store/download-recovery";
 import { isAbortError } from "../abort";
 import { isChapterMediaIncompleteError } from "../chapter-media/errors";
@@ -1612,7 +1614,14 @@ export class DownloadRecoveryController {
         }
         let pendingProfileTransition: RecoveryEpisode | undefined;
         if (episode) {
-          context.setDetail(episode.action === "nextProfile" ? "Waiting for the next VPN profile." : "Waiting for download recovery.");
+          context.setDetail(
+            translate(
+              useAppearanceStore.getState().appLocale,
+              episode.action === "nextProfile"
+                ? "downloads.recovery.waitingNextProfile"
+                : "downloads.recovery.waitingDetail",
+            ),
+          );
           await waitUntil(episode.nextRetryAt, context.signal);
           context.signal.throwIfAborted();
           // A server copy may have arrived while recovery waited. Check again before
@@ -1686,7 +1695,12 @@ export class DownloadRecoveryController {
           }
           this.commitEpisode(key, draft);
           episode = draft;
-          context.setDetail("Retrying download with the selected recovery policy.");
+          context.setDetail(
+            translate(
+              useAppearanceStore.getState().appLocale,
+              "downloads.recovery.retryingWithPolicy",
+            ),
+          );
         }
         try {
           deferred = false;

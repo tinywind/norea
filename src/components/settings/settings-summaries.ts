@@ -73,7 +73,7 @@ export function buildSettingsSummaries(
   t: Translate,
 ): Record<SettingsSectionId, string> {
   return {
-    appearance: `${getAppTheme(state.appThemeId).label} · ${t(
+    appearance: `${t(getAppTheme(state.appThemeId).labelKey)} · ${t(
       THEME_MODE_LABEL_KEYS[state.themeMode],
     )}`,
     general: t(state.appLocale === "ko" ? "locale.ko" : "locale.en"),

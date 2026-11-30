@@ -61,9 +61,12 @@ export interface ContentDeletionAction {
   downloadedChapterIds?: readonly number[];
   run: () => Promise<WorkCatalogEntry | void>;
 }
+export type ContentDeletionFailureReason = "waiting-for-server-deletion";
+
 export interface ContentDeletionResult {
   id: string;
   status: "succeeded" | "failed";
+  reason?: ContentDeletionFailureReason;
   error?: string;
   deletedWork?: WorkCatalogEntry;
 }
@@ -274,7 +277,7 @@ export async function runContentDeletion(actions: readonly ContentDeletionAction
   for (const action of actions) {
     if (results.get(action.id)?.status === "succeeded") continue;
     if (action.requires && results.get(action.requires)?.status !== "succeeded") {
-      results.set(action.id, { id: action.id, status: "failed", error: "Waiting for the server deletion to succeed." });
+      results.set(action.id, { id: action.id, status: "failed", reason: "waiting-for-server-deletion" });
     } else {
       const startedAt = Date.now();
       try {

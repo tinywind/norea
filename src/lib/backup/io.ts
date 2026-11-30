@@ -1,12 +1,18 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { translate } from "../../i18n";
+import { useAppearanceStore } from "../../store/appearance";
 import { packBackup } from "./pack";
 import { applyBackupSnapshot, gatherBackupSnapshot } from "./snapshot";
 import { unpackBackup } from "./unpack";
 
-const ZIP_FILTER_NAME = "Norea Backup";
-
 function zipFilter(): { name: string; extensions: string[] } {
-  return { name: ZIP_FILTER_NAME, extensions: ["zip"] };
+  return {
+    name: translate(
+      useAppearanceStore.getState().appLocale,
+      "settings.backup.fileFilter",
+    ),
+    extensions: ["zip"],
+  };
 }
 
 function twoDigits(value: number): string {

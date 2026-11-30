@@ -24,7 +24,7 @@ export function ServerWorkDeleteButton({ source, name, disabled, onOpenChange, o
     onSuccess: changed => { if (changed) onDeleted?.(); },
   });
   return <IconButton size="lg" tone="danger" disabled={disabled || remove.isPending}
-    label={`${t("contentSync.deleteWorkServer")}: ${name}`} onClick={() => remove.mutate()}>
+    label={t("contentSync.deleteWorkServerFor", { name })} onClick={() => remove.mutate()}>
     <TrashIcon />
   </IconButton>;
 }

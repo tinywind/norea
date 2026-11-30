@@ -459,7 +459,7 @@ export function DownloadCacheNovelCard({
             title={novel.novelName}
           >
             <button
-              aria-label={`${t("downloads.openNovel")}: ${novel.novelName}`}
+              aria-label={t("downloads.openNovelNamed", { name: novel.novelName })}
               className="norea-downloads-novel-open norea-state-layer"
               disabled={novelDeleting}
               onClick={onOpenNovel}

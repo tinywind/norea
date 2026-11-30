@@ -227,12 +227,18 @@ function DeletionConfirmation({ id, request }: { id: number; request: ContentDel
               const targets = actions.filter(action => action.side === side);
               if (!targets.length) return null;
               const done = targets.filter(action => succeeded.has(action.id)).length;
-              return <Text size="sm" key={side}>{t(`contentDeletion.${side}`)}: {done}/{targets.length}</Text>;
+              return <Text size="sm" key={side}>{t("contentDeletion.sideProgress", { side: t(`contentDeletion.${side}`), done, total: targets.length })}</Text>;
             })}
             {failed.length ? <StatusAlert color="danger" title={t("contentDeletion.partialFailure", { count: failed.length })}>
-              <Stack gap="xs">{failed.slice(0, 10).map(result => <Text size="sm" key={result.id}>
-                {actions.find(action => action.id === result.id)?.name}: {result.error}
-              </Text>)}</Stack>
+              <Stack gap="xs">{failed.slice(0, 10).map(result => {
+                const name = actions.find(action => action.id === result.id)?.name ?? result.id;
+                const detail = result.reason === "waiting-for-server-deletion"
+                  ? t("contentDeletion.waitingForServerDeletion")
+                  : result.error ?? t("common.actionFailed");
+                return <Text size="sm" key={result.id}>
+                  {t("contentDeletion.failedItem", { name, detail })}
+                </Text>;
+              })}</Stack>
             </StatusAlert> : null}
           </Stack> : null}
         </>

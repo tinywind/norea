@@ -1078,7 +1078,7 @@ export function InstalledSection({
                         label={t("extensions.publisher.choose")}
                         trigger={
                           <IconButton
-                            label={`${t("extensions.publisher.choose")}: ${plugin.name}`}
+                            label={t("extensions.publisher.chooseFor", { name: plugin.name })}
                             size="lg"
                           >
                             <RepositoryIcon />
@@ -1087,7 +1087,7 @@ export function InstalledSection({
                       />
                     ) : null}
                   {hasPluginInputs(plugin) ? (
-                    <IconButton label={`${t("common.settings")}: ${plugin.name}`} onClick={() => onOpenSettings(plugin)} size="lg">
+                    <IconButton label={t("extensions.settingsFor", { name: plugin.name })} onClick={() => onOpenSettings(plugin)} size="lg">
                       <SettingsIcon />
                     </IconButton>
                   ) : null}

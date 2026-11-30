@@ -44,10 +44,11 @@ export function ReaderStatusOverlay({
     let disposed = false;
     const update = () => {
       if (!manager || disposed) return;
+      const percent = Math.round(manager.level * 100);
       setBattery(
-        `${Math.round(manager.level * 100)}%${
-          manager.charging ? ` ${t("readerContent.charging")}` : ""
-        }`,
+        manager.charging
+          ? t("readerContent.batteryCharging", { percent })
+          : t("readerContent.battery", { percent }),
       );
     };
     void nav

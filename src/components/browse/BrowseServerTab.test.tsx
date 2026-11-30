@@ -200,7 +200,7 @@ it("shows the user's categories on the cards of the works that have them", () =>
   mocks.categories.set("/first", ["Later", "Favorites"]);
   const elements = render();
   expect(mocks.categoryLookups.at(-1)).toEqual(["http://server", [work("first").identity, work("second").identity], true]);
-  const labels = elements.filter(element => element.type === "span" && element.props["aria-label"]?.startsWith("categories.title"));
+  const labels = elements.filter(element => element.type === "span" && element.props["aria-label"] === "categories.listLabel");
   expect(labels.map(label => label.props.children)).toEqual(["Later, Favorites"]);
 });
 

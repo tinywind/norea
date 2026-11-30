@@ -19,6 +19,8 @@ vi.mock("./unpack", () => ({
 }));
 
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { translate } from "../../i18n";
+import { useAppearanceStore } from "../../store/appearance";
 import {
   BACKUP_FORMAT_VERSION,
   type BackupManifest,
@@ -152,6 +154,29 @@ describe("backup import/export flow", () => {
     });
     expect(gatherBackupSnapshotMock).toHaveBeenCalledTimes(1);
     expect(packBackupMock).toHaveBeenCalledWith(manifest, destination);
+  });
+
+  it("localizes the backup file picker filter using the active locale", async () => {
+    const previousLocale = useAppearanceStore.getState().appLocale;
+    useAppearanceStore.setState({ appLocale: "ko" });
+    saveMock.mockResolvedValue(null);
+    openMock.mockResolvedValue(null);
+    try {
+      await exportBackupToFile();
+      await importBackupFromFile();
+      const expectedName = translate("ko", "settings.backup.fileFilter");
+      expect(saveMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filters: [{ name: expectedName, extensions: ["zip"] }],
+        }),
+      );
+      expect(openMock).toHaveBeenCalledWith({
+        multiple: false,
+        filters: [{ name: expectedName, extensions: ["zip"] }],
+      });
+    } finally {
+      useAppearanceStore.setState({ appLocale: previousLocale });
+    }
   });
 
   it("skips export work when the save dialog is cancelled", async () => {

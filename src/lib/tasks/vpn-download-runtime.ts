@@ -1,3 +1,5 @@
+import { translate } from "../../i18n";
+import { useAppearanceStore } from "../../store/appearance";
 import { listChaptersByNovel } from "../../db/queries/chapter";
 import {
   cancelPendingVpnDownloadBatch, cancelPendingVpnDownloadJobs,
@@ -522,6 +524,18 @@ function capabilities(): VpnDownloadRuntimeSnapshot["capabilities"] {
   } catch { return unsupported; }
 }
 
+function defaultVpnDownloadsTitle(): string {
+  return translate(useAppearanceStore.getState().appLocale, "vpnDownload.fallbackTitle");
+}
+
+function fallbackVpnBatchTitle(jobs: readonly ChapterDownloadJob[]): string {
+  const workKeys = new Set(jobs.map(job => JSON.stringify([job.pluginId, job.novelId])));
+  if (workKeys.size === 1) {
+    return jobs[0]?.novelName ?? jobs[0]?.title ?? defaultVpnDownloadsTitle();
+  }
+  return defaultVpnDownloadsTitle();
+}
+
 export function initializeVpnDownloadRuntime(): Promise<void> {
   initialization ??= (async () => {
     const afterDeviceRestore = takeDeviceRestoreMarker();
@@ -545,7 +559,7 @@ export function initializeVpnDownloadRuntime(): Promise<void> {
       const group = restored.get(job.vpnBatchId!) ?? [];
       group.push(job); restored.set(job.vpnBatchId!, group);
     }
-    for (const [batchId, jobs] of restored) stageBatch({ jobs, title: jobs[0]?.novelName ?? jobs[0]?.title ?? "VPN downloads" }, batchId, false);
+    for (const [batchId, jobs] of restored) stageBatch({ jobs, title: fallbackVpnBatchTitle(jobs) }, batchId, false);
     if (!activeRun && (pending.length || coordinator.getPlans().some(plan => plan.ranges.some(range => range.phase !== "completed" && range.phase !== "cancelled")))) {
       const settings = useVpnDownloadStore.getState();
       activeRun = { id: pending[0]?.job.vpnBatchId ?? coordinator.getPlans().find(plan => plan.ranges.some(range => range.phase !== "completed" && range.phase !== "cancelled"))?.batchId ?? `vpn-run-${crypto.randomUUID()}`,
@@ -746,7 +760,7 @@ async function launchVpnDownloadRun(options: VpnDownloadLaunchOptions, shouldRes
       if (!canAdmitRunWork(run)) return;
       if (jobs.length) {
         run.receivedWork = true;
-        const handle = stageBatch({ jobs, title: "VPN downloads" }, run.id, false);
+        const handle = stageBatch({ jobs, title: fallbackVpnBatchTitle(jobs) }, run.id, false);
         await handle.materialized;
       }
     };
@@ -873,7 +887,7 @@ export async function resumeVpnDownloadRun(): Promise<void> {
   const resuming = (async () => {
     const ready = await run.handover?.commitReady(run.id);
     if (!current()) return;
-    if (ready?.length) { run.receivedWork = true; stageBatch({ jobs: ready, title: "VPN downloads" }, run.id, false); }
+    if (ready?.length) { run.receivedWork = true; stageBatch({ jobs: ready, title: fallbackVpnBatchTitle(ready) }, run.id, false); }
     const pending = await persistVpnDownload("loading pending VPN jobs", listPendingVpnDownloadJobs);
     if (!current()) return;
     const unassigned = new Map<string, ChapterDownloadJob[]>();
@@ -884,7 +898,7 @@ export async function resumeVpnDownloadRun(): Promise<void> {
     }
     for (const [batchId, jobs] of unassigned) {
       run.receivedWork = true;
-      stageBatch({ jobs, title: jobs[0]?.novelName ?? "VPN downloads" }, batchId, false);
+      stageBatch({ jobs, title: fallbackVpnBatchTitle(jobs) }, batchId, false);
     }
     const targets: VpnDownloadRangeTarget[] = [];
     for (const plan of coordinator.getPlans()) {
@@ -1062,7 +1076,7 @@ function stageBatch(request: ChapterDownloadBatchJob, runBatchId: string, persis
   batches.set(id, batch);
   for (const group of groups.values()) {
     const first = group[0]!;
-    const draft: PendingDraft = { work: { id: `vpn-draft-${crypto.randomUUID()}`, batchId: id, title: first.novelName ?? request.title,
+    const draft: PendingDraft = { work: { id: `vpn-draft-${crypto.randomUUID()}`, batchId: id, title: first.novelName ?? (groups.size === 1 ? request.title : first.title || request.title),
       pluginId: first.pluginId, novelId: first.novelId!, chapters: [], selectedChapterIds: group.map(job => job.id), error: null,
       phase: first.vpnWorkPaused ? "paused" : "preparing", userPaused: first.vpnWorkPaused === true }, jobs: group, starting: false };
     drafts.set(draft.work.id, draft); batch.draftIds.add(draft.work.id);

@@ -582,7 +582,7 @@ export function RootLayout() {
             className="norea-rail-mark"
             src="/app-icon.svg"
           />
-          <span className="norea-rail-title">Norea</span>
+          <span className="norea-rail-title">{t("more.appName")}</span>
         </div>
         <nav
           className="norea-rail-nav"

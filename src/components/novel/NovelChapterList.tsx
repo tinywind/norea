@@ -223,11 +223,11 @@ function ChapterListItem({
     const state = downloadActive
       ? t(effectiveStatus.kind === "running" ? "common.downloading" : effectiveStatus.retryAt ? "novel.downloadRetrying" : "common.queued")
       : serverMissingNoSource
-        ? `${t("novel.serverMissing")}: ${t("tasks.error.serverMissingNoSource")}`
+        ? t("novel.serverMissingDetail", { message: t("tasks.error.serverMissingNoSource") })
         : serverMissingFailure
           ? t("novel.serverMissing")
           : failedMessage
-            ? `${t("novel.downloadFailed")}: ${failedMessage}`
+            ? t("novel.downloadFailedDetail", { message: failedMessage })
             : chapter.mediaRepairNeeded && effectiveStatus?.kind !== "done"
               ? t("novel.mediaRepairNeeded")
               : onServer

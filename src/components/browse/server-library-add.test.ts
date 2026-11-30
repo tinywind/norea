@@ -24,6 +24,7 @@ vi.mock("./use-quick-add", () => ({ addQuickAddTargetToLibrary: mocks.addToLibra
 import {
   addServerWorksToLibrary,
   enqueueServerLibraryAdd,
+  failedWorkNames,
   SERVER_LIBRARY_ADD_CONCURRENCY,
   ServerLibraryAddError,
   type ServerLibraryAddResult,
@@ -119,7 +120,7 @@ it("runs one main-lane task with progress and retries only the failed works", as
   const failure = await spec.run(taskContext).catch((error: unknown) => error);
   expect(failure).toBeInstanceOf(ServerLibraryAddError);
   expect((failure as ServerLibraryAddError).message).toBe(
-    "serverLibraryAdd.added(count=2) · serverLibraryAdd.failedCount(count=1): Book b",
+    "serverLibraryAdd.failedSummary(summary=serverLibraryAdd.added(count=2) · serverLibraryAdd.failedCount(count=1),names=Book b)",
   );
   expect(taskContext.setProgress).toHaveBeenLastCalledWith({ current: 3, total: 3 });
   expect(taskContext.setDetail).toHaveBeenLastCalledWith("serverLibraryAdd.progress(current=3,total=3)");
@@ -173,6 +174,18 @@ it("adds an out-of-library migration target through the normal server quick-add 
   expect(result).toEqual({ added: 1, failed: [], pending: [], skipped: 0 });
   expect(mocks.addToLibrary).toHaveBeenCalledWith({ kind: "server", server: "http://server", work: retired }, "Add");
   expect(mocks.addNovelsToCategory).toHaveBeenCalledWith([902], 7);
+});
+
+it("formats failed work overflow through a parameterized locale key", () => {
+  const result: ServerLibraryAddResult = {
+    added: 0,
+    skipped: 0,
+    pending: [],
+    failed: ["a", "b", "c", "d", "e", "f", "g"].map(id => ({ error: "offline", work: work(id) })),
+  };
+  expect(failedWorkNames(result, t)).toBe(
+    "serverLibraryAdd.failedWorksOverflow(names=Book a, Book b, Book c, Book d, Book e,count=2)",
+  );
 });
 
 it("reports an ambiguous migration without marking the source as added or mutating library categories", async () => {

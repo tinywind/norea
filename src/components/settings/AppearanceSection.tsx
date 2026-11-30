@@ -47,13 +47,13 @@ function ThemeSwatches({
         });
         return {
           id: theme.id,
-          label: theme.label,
+          label: t(theme.labelKey),
           background: roles.bg,
           surface: roles.surfaceRaised,
           accent: roles.accent,
         };
       }),
-    [scheme],
+    [scheme, t],
   );
 
   return (

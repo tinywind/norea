@@ -351,7 +351,7 @@ export function DownloadsSection({ isBusy }: { isBusy: boolean }) {
               max={60}
               step={1}
               clampBehavior="strict"
-              suffix={` ${t("common.seconds")}`}
+              suffix={t("common.secondsInputSuffix")}
               onChange={(value) => {
                 if (typeof value === "number") {
                   setChapterDownloadCooldownSeconds(value);

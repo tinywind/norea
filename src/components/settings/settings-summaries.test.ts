@@ -62,6 +62,15 @@ describe("settings section summaries", () => {
     expect(summaries({ autoBackupSchedule: "weekly" }).backup).toBe("Weekly backup · 192.168.0.10:8080");
     expect(summaries({ autoBackupSchedule: "daily", contentServerUrl: "" }).backup).toBe("Daily backup · No content server");
   });
+  it("localizes the app theme name in Korean summaries", () => {
+    const result = buildSettingsSummaries(
+      { ...base, appThemeId: "lavender", themeMode: "dark", appLocale: "ko" },
+      (key, values) => translate("ko", key, values),
+    );
+    expect(result.appearance).toBe(
+      `${translate("ko", "settings.app.appTheme.lavender")} · ${translate("ko", "settings.app.themeMode.dark")}`,
+    );
+  });
 });
 
 describe("storage folder label", () => {

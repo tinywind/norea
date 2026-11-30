@@ -1,3 +1,5 @@
+import { translate } from "../../i18n";
+import { useAppearanceStore } from "../../store/appearance";
 import { getDownloadRecoveryPolicy, type DownloadRecoveryPolicy } from "../../store/download-recovery";
 import { downloadRecovery, downloadRecoveryKey, isDownloadRecoveryNextProfile } from "./download-recovery";
 import { getChapterById, listExistingChapterIds, markChapterMediaRepairPending, type ChapterRow } from "../../db/queries/chapter";
@@ -2055,7 +2057,12 @@ export function enqueueChapterMediaRepair(
         !isHtmlLikeChapterContentType(storedContentType) ||
         !content
       ) {
-        setDetail("No stored media to repair");
+        setDetail(
+          translate(
+            useAppearanceStore.getState().appLocale,
+            "downloads.repair.noStoredMedia",
+          ),
+        );
         reportProgress(
           { current: progressTotal, total: progressTotal },
           { force: true },
@@ -2172,13 +2179,13 @@ export function enqueueChapterMediaRepair(
         throw missingRepairChapterError(job);
       }
       if (isTauriRuntime()) forgetFailures([job.id]);
-      if (media.mediaFailures.length > 0) {
-        setDetail(
-          `${media.mediaFailures.length} media assets using remote fallback`,
-        );
-      } else {
-        setDetail(`${media.storedMediaCount} media assets repaired`);
-      }
+      setDetail(
+        translate(
+          useAppearanceStore.getState().appLocale,
+          "downloads.repair.repairedAssets",
+          { count: media.storedMediaCount },
+        ),
+      );
       reportProgress(
         { current: progressTotal, total: progressTotal },
         { force: true },

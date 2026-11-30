@@ -60,6 +60,34 @@ export function ChapterDownloadRetryingStatus() {
   );
 }
 
+function renderFailureHeading(
+  t: ReturnType<typeof useTranslation>["t"],
+  source: string,
+  message: string,
+) {
+  const sourceToken = "\u0000source\u0000";
+  const messageToken = "\u0000message\u0000";
+  const formatted = t("downloads.failures.heading", {
+    source: sourceToken,
+    message: messageToken,
+  });
+  const messageIndex = formatted.indexOf(messageToken);
+  if (messageIndex < 0) {
+    return t("downloads.failures.heading", { source, message });
+  }
+  const prefix = formatted.slice(0, messageIndex).replaceAll(sourceToken, source);
+  const suffix = formatted
+    .slice(messageIndex + messageToken.length)
+    .replaceAll(sourceToken, source);
+  return (
+    <>
+      {prefix ? <span className="norea-download-failure-source">{prefix}</span> : null}
+      {message}
+      {suffix}
+    </>
+  );
+}
+
 /** Needs attention lines for persisted chapter failures, with recovery and record removal actions per group. */
 export function ChapterDownloadFailureAttention() {
   const { locale, t } = useTranslation();
@@ -87,12 +115,11 @@ export function ChapterDownloadFailureAttention() {
             ? "downloads.failures.serverMissingNoSource"
             : "downloads.failures.serverMissing"
           : MESSAGE_KEYS[group.failureClass];
-        const sourceLabel = t("downloads.failures.source", { source });
         const count = group.chapterIds.length.toLocaleString(locale);
         const message = t(messageKey, { count, host: group.challengeHost });
         const actionPendingKey = `${group.key}:action`;
         const recover = () => act(actionPendingKey, group.key, () => group.action === "verify"
-          ? verifyGroup(group, `${sourceLabel} ${message}`)
+          ? verifyGroup(group, t("downloads.failures.heading", { source, message }))
           : retryGroup(group));
         return (
           <section
@@ -107,7 +134,7 @@ export function ChapterDownloadFailureAttention() {
             </span>
             <div className="norea-source-access-copy">
               <Text component="h3" fw="var(--norea-weight-bold)" size="sm">
-                <span className="norea-download-failure-source">{sourceLabel}</span>{" "}{message}
+                {renderFailureHeading(t, source, message)}
               </Text>
               {group.serverMissing ? null : (
                 <Text c="dimmed" component="p" size="xs">

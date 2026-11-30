@@ -116,7 +116,7 @@ export function DownloadRecoverySettings({ isBusy = false }: { isBusy?: boolean 
           allowDecimal={false}
           allowNegative={false}
           clampBehavior="strict"
-          suffix={` ${t("common.seconds")}`}
+          suffix={t("common.secondsInputSuffix")}
           disabled={isBusy}
           onChange={(value) => {
             if (!isBusy && typeof value === "number") policy.setPolicy({ retryDelaySeconds: value });

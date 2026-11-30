@@ -247,7 +247,7 @@ export function BrowseServerTab({ active, onSelectionModeChange, selectionHeader
               <span className="norea-source-card-title" title={work.novel.name}>{work.novel.name}</span>
               <span className="norea-source-card-meta">{t("contentSync.catalogCount", { count: work.chapterCount })}</span>
               {categories ? (
-                <span aria-label={`${t("categories.title")}: ${categories}`} className="norea-source-card-categories norea-user-category-name" title={categories}>
+                <span aria-label={t("categories.listLabel", { categories })} className="norea-source-card-categories norea-user-category-name" title={categories}>
                   {categories}
                 </span>
               ) : null}

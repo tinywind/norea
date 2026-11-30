@@ -105,7 +105,7 @@ function UpdateDownloadControl({
         label={t("novel.retryDownload")}
         onClick={onDownload}
         size="lg"
-        title={`${t("novel.retryDownload")}: ${status.error}`}
+        title={t("novel.retryDownloadWithError", { error: status.error })}
         tone="danger"
       >
         <RetryIcon size="1.25rem" />

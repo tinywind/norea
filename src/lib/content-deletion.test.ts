@@ -216,6 +216,7 @@ it("preserves local work when server deletion fails and retains its directory fo
   vi.mocked(removeChapterStorageDirectory).mockRejectedValueOnce(new Error("storage unavailable")).mockResolvedValue(undefined);
   const plan = await prepareContentDeletion({ kind: "server-work", source, title: "Book" }, { ...options, local: true });
   const first = await runContentDeletion(plan);
+  expect(first[1]).toEqual({ id: first[1]!.id, status: "failed", reason: "waiting-for-server-deletion" });
   expect(deleteLocalNovelRecords).not.toHaveBeenCalled();
   const second = await runContentDeletion(plan, first);
   expect(second.map(result => result.status)).toEqual(["succeeded", "failed"]);

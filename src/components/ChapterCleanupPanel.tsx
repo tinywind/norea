@@ -203,8 +203,11 @@ export function ChapterCleanupPanel({ opened, onClose }: { opened: boolean; onCl
           label={t("chapterCleanup.includeGoalKept", { count: protectedCounts.goalKept })}
           onChange={event => { const checked = event.currentTarget.checked; setApproval(current => ({ ...current, includeGoalKept: checked })); }} /> : null}
         <Text size="xs" c="dimmed">{t("chapterCleanup.estimate")}</Text>
-        {filters.server !== "any" ? <Text size="sm">{t("chapterCleanup.servers", { servers: servers.slice(0, 50).join(", ") || t("chapterCleanup.none") })}{servers.length > 50 ? " (+" + (servers.length - 50) + ")" : ""}</Text> : null}
-        {skipEntries.map(([reason, count]) => <Text size="sm" key={reason}>{t(SKIP_LABELS[reason])}: {count}</Text>)}
+        {filters.server !== "any" ? <Text size="sm">{servers.length > 50
+          ? t("chapterCleanup.serversOverflow", { servers: servers.slice(0, 50).join(", "), more: servers.length - 50 })
+          : t("chapterCleanup.servers", { servers: servers.join(", ") || t("chapterCleanup.none") })
+        }</Text> : null}
+        {skipEntries.map(([reason, count]) => <Text size="sm" key={reason}>{t("chapterCleanup.reasonCount", { reason: t(SKIP_LABELS[reason]), count })}</Text>)}
         {groups.length ? <details open><summary>{t("chapterCleanup.works")}</summary>
           <Stack gap={2}>{groups.slice(page * 50, (page + 1) * 50).map(([id, work]) => <Text key={id} size="sm">{work.name}: {work.count}</Text>)}</Stack>
           {groups.length > 50 ? <Group><TextButton size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>{t("chapterCleanup.previous")}</TextButton>
@@ -219,7 +222,10 @@ export function ChapterCleanupPanel({ opened, onClose }: { opened: boolean; onCl
         <TextButton onClick={() => { if (taskId.current) taskScheduler.cancel(taskId.current); }}>{t("chapterCleanup.cancelTask")}</TextButton></Stack> : null}
       {result && !running ? <Stack gap="xs"><Text fw="var(--norea-weight-bold)">{t("chapterCleanup.result", { deleted: result.deleted, skipped: result.skipped, failed: result.failed, cancelled: result.cancelled, size: formatBytes(result.bytesFreed, locale) })}</Text>
         {[...resultReasons.entries()].slice(0, 10).map(([reason, count]) => <Text size="sm" key={reason}>
-          {reason === "other" ? t("chapterCleanup.skip.other") : t(SKIP_LABELS[reason as ChapterCleanupSkipReason])}: {count}
+          {t("chapterCleanup.reasonCount", {
+            reason: reason === "other" ? t("chapterCleanup.skip.other") : t(SKIP_LABELS[reason as ChapterCleanupSkipReason]),
+            count,
+          })}
         </Text>)}
         {result.results.some(item => item.status === "failed" && item.reason) ? <details>
           <summary>{t("chapterCleanup.failureDetails")}</summary>

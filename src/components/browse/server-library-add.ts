@@ -120,10 +120,11 @@ export function serverLibraryAddSummary(t: Translate, result: ServerLibraryAddRe
 const LISTED_FAILURES = 5;
 
 /** The first failed work names, then a count of the rest. */
-export function failedWorkNames(result: ServerLibraryAddResult): string {
+export function failedWorkNames(result: ServerLibraryAddResult, t: Translate): string {
   const names = result.failed.map(failure => failure.work.novel.name);
+  const listed = names.slice(0, LISTED_FAILURES).join(", ");
   const rest = names.length - LISTED_FAILURES;
-  return `${names.slice(0, LISTED_FAILURES).join(", ")}${rest > 0 ? ` +${rest}` : ""}`;
+  return rest > 0 ? t("serverLibraryAdd.failedWorksOverflow", { names: listed, count: rest }) : listed;
 }
 
 /**
@@ -169,7 +170,13 @@ export function enqueueServerLibraryAdd(
       remaining = [...result.failed.map(failure => failure.work), ...result.pending];
       signal.throwIfAborted();
       if (result.failed.length > 0) {
-        throw new ServerLibraryAddError(`${serverLibraryAddSummary(t, result)}: ${failedWorkNames(result)}`, result);
+        throw new ServerLibraryAddError(
+          t("serverLibraryAdd.failedSummary", {
+            summary: serverLibraryAddSummary(t, result),
+            names: failedWorkNames(result, t),
+          }),
+          result,
+        );
       }
       return result;
     },

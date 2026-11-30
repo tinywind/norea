@@ -226,18 +226,28 @@ it("keeps client retention controls disabled by default and forwards explicit op
 
 it("displays background and blocked user-state failures identically to the notification summary", () => {
   const { t } = useTranslation();
+  const rawError = "Server temporarily unavailable";
   mocks.store.runtimeByServer["https://server.example"] = {
     phase: "idle",
     error: null,
-    backgroundError: "Server temporarily unavailable",
+    backgroundError: rawError,
     backgroundBlocked: false,
     revision: 1,
   };
   const syncRow = () =>
     view().find(item => item.props.label === "Reading information" && "error" in (item.props as Record<string, unknown>));
-  expect((syncRow()?.props as { error?: string } | undefined)?.error).toBe(
-    formatUserStateErrorSummary("Server temporarily unavailable", false, t),
+  const line = (syncRow()?.props as { error?: ReactElement<{ error: string }> } | undefined)?.error!;
+  expect(line.props.error).toBe(rawError);
+  const rendered = (line.type as (props: { error: string }) => ReactElement<Props>)(line.props);
+  expect((rendered.props.children as unknown[])[0]).toBe(
+    formatUserStateErrorSummary(rawError, false, t),
   );
+  const details = controls(rendered);
+  expect(details.some(item => item.type === "button" && item.props.children === "Details")).toBe(true);
+  expect(details.some(item => item.props.children === rawError)).toBe(true);
+
+  const workspaceRaw = "User state: the workspace or retained cursor changed. Pending changes were retained.";
+  expect(formatUserStateErrorSummary(workspaceRaw, false, t)).toBe(t("userState.error.workspaceChanged"));
 
   mocks.store.runtimeByServer["https://server.example"] = {
     phase: "idle",

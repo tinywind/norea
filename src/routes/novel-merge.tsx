@@ -197,10 +197,28 @@ interface NovelMergePageProps {
   sourceNovelId: number;
 }
 
+export class NovelMergeSameIdentityError extends Error {
+  constructor(readonly code: "target-must-differ" | "same-work-identity") {
+    super(
+      code === "target-must-differ"
+        ? "The target must have a different work identity."
+        : "The source and target have the same work identity.",
+    );
+    this.name = "NovelMergeSameIdentityError";
+  }
+}
+
 export function formatNovelMergeError(
   error: unknown,
   t: (key: TranslationKey) => string,
 ): string {
+  if (error instanceof NovelMergeSameIdentityError) {
+    return t(
+      error.code === "target-must-differ"
+        ? "novelMerge.error.targetMustDiffer"
+        : "novelMerge.error.sameWorkIdentity",
+    );
+  }
   if (error instanceof NovelMergePreviewValidationError) {
     return t("novelMerge.findTarget.previewInvalid");
   }
@@ -335,7 +353,7 @@ export function NovelMergePage({ sourceNovelId }: NovelMergePageProps) {
     meta: { errorPresentation: "inline" },
     mutationFn: async (candidate: MergeTargetCandidate & { preserveComposition?: boolean }) => {
       if (sourceNovel?.pluginId === candidate.pluginId && sourceNovel.path === candidate.item.path) {
-        throw new Error("The target must have a different work identity.");
+        throw new NovelMergeSameIdentityError("target-must-differ");
       }
       const task = enqueueNovelMergeTargetPreviewTask({
         item: candidate.item,
@@ -349,7 +367,7 @@ export function NovelMergePage({ sourceNovelId }: NovelMergePageProps) {
         const novel = await resolveNovelMergeTargetPreview(candidate.pluginId, { ...detail, path: candidate.item.path });
         if (sourceNovel?.pluginId === candidate.pluginId &&
           sourceNovel.sourceNovelId && sourceNovel.sourceNovelId === novel.novelId) {
-          throw new Error("The source and target have the same work identity.");
+          throw new NovelMergeSameIdentityError("same-work-identity");
         }
         const sourceChapters = await listChaptersByNovel(sourceNovelId);
         return { ...candidate, novel, sourceChapters };

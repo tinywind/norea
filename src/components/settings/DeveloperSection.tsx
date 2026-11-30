@@ -215,7 +215,7 @@ export function DeveloperSection({ busyAction, isBusy, onBusyChange }: SettingsB
             max={120}
             step={5}
             clampBehavior="strict"
-            suffix={` ${t("common.seconds")}`}
+            suffix={t("common.secondsInputSuffix")}
             onChange={(value) => {
               if (typeof value === "number") {
                 setSourceRequestTimeoutSeconds(value);

@@ -12,6 +12,7 @@ import {
 import {
   filterMergeTargetSearchResult,
   formatNovelMergeError,
+  NovelMergeSameIdentityError,
   validateNovelMergeDecisions,
   type NovelMergeChapterDecision,
   type NovelMergeDecisionSourceChapter,
@@ -137,6 +138,12 @@ describe("formatNovelMergeError", () => {
     expect(
       formatNovelMergeError(new NovelMergeResourceNotFoundError("target-plugin-not-installed"), t),
     ).toBe("novelMerge.error.targetPluginNotInstalled");
+    expect(
+      formatNovelMergeError(new NovelMergeSameIdentityError("target-must-differ"), t),
+    ).toBe("novelMerge.error.targetMustDiffer");
+    expect(
+      formatNovelMergeError(new NovelMergeSameIdentityError("same-work-identity"), t),
+    ).toBe("novelMerge.error.sameWorkIdentity");
     expect(formatNovelMergeError(new Error("Unexpected error"), t)).toBe(
       "Unexpected error",
     );

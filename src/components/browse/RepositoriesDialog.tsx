@@ -140,7 +140,7 @@ export function RepositoriesDialog({
                       <>
                         <IconButton
                           disabled={!repository.enabled}
-                          label={`${t("common.refresh")}: ${label}`}
+                          label={t("extensions.repositories.refresh", { name: label })}
                           onClick={() => onRefresh(repository)}
                           size="lg"
                         >

@@ -188,7 +188,7 @@ export function VpnDownloadWorkRow({ work, snapshot, actions = runtimeActions }:
           {work.canPause || work.held ? (
             <IconButton
               disabled={busy || !runEnabled}
-              label={`${t(work.canPause ? "vpnDownload.pauseWork" : "vpnDownload.resumeWork")}: ${work.title}`}
+              label={t(work.canPause ? "vpnDownload.pauseWorkFor" : "vpnDownload.resumeWorkFor", { title: work.title })}
               loading={busy}
               onClick={() => {
                 if (runEnabled) void run(work.key, () => work.canPause
@@ -203,7 +203,7 @@ export function VpnDownloadWorkRow({ work, snapshot, actions = runtimeActions }:
           <IconButton
             aria-expanded={detailsOpened}
             aria-haspopup="dialog"
-            label={`${t("vpnDownload.details")}: ${work.title}`}
+            label={t("vpnDownload.detailsFor", { title: work.title })}
             onClick={() => setDetailsOpened(true)}
             size="lg"
           >

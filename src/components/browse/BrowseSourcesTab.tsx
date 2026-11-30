@@ -124,7 +124,7 @@ function SourceRow({ clearingCookies, locale, menuItems, onOpen, onOpenSite, onT
       />
       <span className="norea-source-row-trailing">
         {onOpenSite ? (
-          <IconButton disabled={clearingCookies} label={`${t("common.openSite")}: ${plugin.name}`} onClick={onOpenSite} size="lg">
+          <IconButton disabled={clearingCookies} label={t("common.openSiteFor", { name: plugin.name })} onClick={onOpenSite} size="lg">
             <SourceIcon />
           </IconButton>
         ) : null}

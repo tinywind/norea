@@ -1,3 +1,4 @@
+import type { TranslationKey } from "../i18n";
 import { parseColor } from "./color";
 
 export type AppThemeId =
@@ -34,7 +35,7 @@ export interface Md3Palette {
 
 export interface AppThemeDefinition {
   id: AppThemeId;
-  label: string;
+  labelKey: TranslationKey;
   light: Md3Palette;
   dark: Md3Palette;
 }
@@ -42,7 +43,7 @@ export interface AppThemeDefinition {
 export const APP_THEMES: AppThemeDefinition[] = [
   {
     id: "default",
-    label: "Moss",
+    labelKey: "settings.app.appTheme.default",
     light: {
       name: "Moss",
       primary: "rgb(61, 110, 88)",
@@ -86,7 +87,7 @@ export const APP_THEMES: AppThemeDefinition[] = [
   },
   {
     id: "midnight-dusk",
-    label: "Midnight Dusk",
+    labelKey: "settings.app.appTheme.midnightDusk",
     light: {
       name: "Daybreak Bloom",
       primary: "rgb(240, 36, 117)",
@@ -130,7 +131,7 @@ export const APP_THEMES: AppThemeDefinition[] = [
   },
   {
     id: "teal-turquoise",
-    label: "Teal Turquoise",
+    labelKey: "settings.app.appTheme.tealTurquoise",
     light: {
       name: "Teal",
       primary: "rgb(0, 106, 106)",
@@ -174,7 +175,7 @@ export const APP_THEMES: AppThemeDefinition[] = [
   },
   {
     id: "yotsuba",
-    label: "Yotsuba",
+    labelKey: "settings.app.appTheme.yotsuba",
     light: {
       name: "Yotsuba",
       primary: "rgb(174, 50, 0)",
@@ -218,7 +219,7 @@ export const APP_THEMES: AppThemeDefinition[] = [
   },
   {
     id: "lavender",
-    label: "Lavender",
+    labelKey: "settings.app.appTheme.lavender",
     light: {
       name: "Lavender",
       primary: "rgb(121, 68, 173)",
@@ -262,7 +263,7 @@ export const APP_THEMES: AppThemeDefinition[] = [
   },
   {
     id: "strawberry-daiquiri",
-    label: "Strawberry Daiquiri",
+    labelKey: "settings.app.appTheme.strawberryDaiquiri",
     light: {
       name: "Strawberry Daiquiri",
       primary: "rgb(182, 30, 64)",
@@ -306,7 +307,7 @@ export const APP_THEMES: AppThemeDefinition[] = [
   },
   {
     id: "tako",
-    label: "Tako",
+    labelKey: "settings.app.appTheme.tako",
     light: {
       name: "Tako",
       primary: "#66577E",
@@ -350,7 +351,7 @@ export const APP_THEMES: AppThemeDefinition[] = [
   },
   {
     id: "catppuccin",
-    label: "Catppuccin",
+    labelKey: "settings.app.appTheme.catppuccin",
     light: {
       name: "Catppuccin",
       primary: "rgb(136, 57, 239)",
@@ -394,7 +395,7 @@ export const APP_THEMES: AppThemeDefinition[] = [
   },
   {
     id: "yinyang",
-    label: "Yinyang",
+    labelKey: "settings.app.appTheme.yinyang",
     light: {
       name: "Yinyang",
       primary: "#000000",
@@ -437,11 +438,6 @@ export const APP_THEMES: AppThemeDefinition[] = [
     },
   },
 ];
-
-export const APP_THEME_OPTIONS = APP_THEMES.map((theme) => ({
-  value: theme.id,
-  label: theme.label,
-}));
 
 export function getAppTheme(id: AppThemeId): AppThemeDefinition {
   return APP_THEMES.find((theme) => theme.id === id) ?? APP_THEMES[0]!;

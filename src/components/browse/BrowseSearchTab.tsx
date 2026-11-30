@@ -366,7 +366,7 @@ export function SearchResultSection({
         <PluginIcon plugin={plugin} />
         <h3 className="norea-search-result-title" id={headingId}>
           <button
-            aria-label={`${t("globalSearch.openSource")}: ${plugin.name}`}
+            aria-label={t("globalSearch.openSourceFor", { name: plugin.name })}
             className="norea-search-result-source norea-state-layer"
             onClick={() => onOpenSource(plugin)}
             title={t("globalSearch.openSource")}
@@ -382,13 +382,13 @@ export function SearchResultSection({
           <IconButton
             active={pinned}
             aria-pressed={pinned}
-            label={`${pinned ? t("browse.unpin") : t("browse.pin")}: ${plugin.name}`}
+            label={t(pinned ? "browse.unpinNamed" : "browse.pinNamed", { name: plugin.name })}
             onClick={() => onTogglePinned(plugin.id)}
             size="lg"
           >
             {pinned ? <UnpinIcon /> : <PinIcon />}
           </IconButton>
-          <IconButton label={`${t("common.openSite")}: ${plugin.name}`} onClick={() => onOpenSite(plugin)} size="lg">
+          <IconButton label={t("common.openSiteFor", { name: plugin.name })} onClick={() => onOpenSite(plugin)} size="lg">
             <SourceIcon />
           </IconButton>
           <IconButton
@@ -429,7 +429,7 @@ export function SearchResultSection({
               </span>
               {categories ? (
                 <span
-                  aria-label={`${t("categories.title")}: ${categories}`}
+                  aria-label={t("categories.listLabel", { categories })}
                   className="norea-source-card-categories norea-user-category-name"
                   title={categories}
                 >

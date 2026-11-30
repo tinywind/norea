@@ -339,7 +339,7 @@ it("publishes a non-pausable contentSync card and cancels background failure toa
     expect.objectContaining({
       key: "contentSync",
       title: "tasks.notification.contentSyncFailed",
-      body: "Server unreachable",
+      body: "userState.error.generic",
       action: { type: "openBackupSettings" },
     }),
   ]);
@@ -419,7 +419,7 @@ it("updates the background failure toast to a remaining active failure when the 
   });
   await vi.advanceTimersByTimeAsync(0);
   expect(payload().completions).toEqual([
-    expect.objectContaining({ key: "contentSync", body: "User state rejected" }),
+    expect.objectContaining({ key: "contentSync", body: "userState.error.generic" }),
   ]);
 
   clearBackgroundSyncFailure("userState", "http://server", { force: true });

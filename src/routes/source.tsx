@@ -347,7 +347,7 @@ function SourceNovelButton({
           </span>
           {categoryText ? (
             <span
-              aria-label={`${t("categories.title")}: ${categoryText}`}
+              aria-label={t("categories.listLabel", { categories: categoryText })}
               className="norea-list-item-subtitle norea-source-row-categories norea-user-category-name"
               title={categoryText}
             >
@@ -396,7 +396,7 @@ function SourceNovelButton({
             </span>
             {categoryText ? (
               <span
-                aria-label={`${t("categories.title")}: ${categoryText}`}
+                aria-label={t("categories.listLabel", { categories: categoryText })}
                 className="norea-source-catalog-card-categories norea-user-category-name"
                 title={categoryText}
               >
@@ -413,7 +413,7 @@ function SourceNovelButton({
           </span>
           {categoryText ? (
             <span
-              aria-label={`${t("categories.title")}: ${categoryText}`}
+              aria-label={t("categories.listLabel", { categories: categoryText })}
               className="norea-source-catalog-card-categories norea-user-category-name"
               title={categoryText}
             >

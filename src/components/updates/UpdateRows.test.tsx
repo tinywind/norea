@@ -76,7 +76,7 @@ describe("UpdateRow", () => {
       '[role="status"][aria-label="common.queued"] .tabler-icon-clock',
     )).toHaveLength(1);
     const failed = render(<UpdateRow {...rowProps} downloadStatus={{ error: "Timed out", kind: "failed" }} />);
-    expect(failed('button[aria-label="novel.retryDownload"]').attr("title")).toBe("novel.retryDownload: Timed out");
+    expect(failed('button[aria-label="novel.retryDownload"]').attr("title")).toBe('novel.retryDownloadWithError{"error":"Timed out"}');
     expect(failed('button[aria-label="novel.downloadChapter"]')).toHaveLength(0);
   });
 

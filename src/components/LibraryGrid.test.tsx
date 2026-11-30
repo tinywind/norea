@@ -182,14 +182,14 @@ it.each<LibraryDisplayMode>(["comfortable", "compact", "list"])(
       ));
 
     const allTab = renderWithTab(null);
-    const labels = allTab('[aria-label^="categories.title:"]');
+    const labels = allTab('[aria-label="categories.listLabel"]');
     expect(labels.map((_, el) => allTab(el).text()).get()).toEqual(["Star, Reading", "Reading"]);
     if (displayMode !== "list") {
       expect(labels.filter(".norea-library-card-meta > *")).toHaveLength(2);
     }
 
     const readingTab = renderWithTab(2);
-    const readingLabels = readingTab('[aria-label^="categories.title:"]').map((_, el) => readingTab(el).text()).get();
+    const readingLabels = readingTab('[aria-label="categories.listLabel"]').map((_, el) => readingTab(el).text()).get();
     expect(readingLabels).toEqual(["Star"]);
   },
 );
@@ -212,7 +212,7 @@ it("keeps categories hidden in covers-only mode", () => {
       />
     </MantineProvider>,
   ));
-  expect($('[aria-label^="categories.title:"]')).toHaveLength(0);
+  expect($('[aria-label="categories.listLabel"]')).toHaveLength(0);
 });
 
 it.each<LibraryDisplayMode>(["comfortable", "list"])("announces one busy status for the %s loading skeleton", (displayMode) => {

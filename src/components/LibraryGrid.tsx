@@ -264,7 +264,7 @@ const LibraryCard = memo(function LibraryCard({ displayMode, ...item }: LibraryI
           {showDownloadBadges ? <DownloadedBadge count={novel.chaptersDownloaded} state={offlineState} /> : null}
           {categoryText ? (
             <span
-              aria-label={`${t("categories.title")}: ${categoryText}`}
+              aria-label={t("categories.listLabel", { categories: categoryText })}
               className="norea-library-card-categories norea-user-category-name"
               title={categoryText}
             >
@@ -304,7 +304,7 @@ const LibraryListRow = memo(function LibraryListRow(item: LibraryItemProps) {
           <span className="norea-library-row-author">{getCreatorLabel(novel, t)}</span>
           {categoryText ? (
             <span
-              aria-label={`${t("categories.title")}: ${categoryText}`}
+              aria-label={t("categories.listLabel", { categories: categoryText })}
               className="norea-library-row-categories norea-user-category-name"
               title={categoryText}
             >

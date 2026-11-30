@@ -59,7 +59,7 @@ export function startServerLibraryAdd(
     .catch((error: unknown) => {
       if (isAbortError(error)) return;
       if (error instanceof ServerLibraryAddError) {
-        retryToast(toastId, serverLibraryAddSummary(t, error.result), failedWorkNames(error.result), t("common.retry"),
+        retryToast(toastId, serverLibraryAddSummary(t, error.result), failedWorkNames(error.result, t), t("common.retry"),
           () => restart(error.result.failed.map(failure => failure.work)));
         return;
       }

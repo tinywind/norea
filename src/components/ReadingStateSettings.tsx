@@ -7,7 +7,7 @@ import { describeError } from "../lib/errors";
 import { subscribeAppLifecycle } from "../lib/app-lifecycle";
 import { ContentServerError } from "../lib/content-sync/client";
 import { DEFAULT_DEVICE_NAME_QUERY_KEY, getDefaultDeviceName } from "../lib/content-sync/device";
-import { formatUserStateErrorSummary } from "../lib/content-sync/error-summary";
+import { userStateErrorKey } from "../lib/content-sync/error-summary";
 import {
   getUserStateStatus, rebindUserStateWorkspace, resolveUserStateConflict,
   resumeUserStateAfterRestore, synchronizeUserState,
@@ -214,6 +214,20 @@ function UserStateConflictCard({ conflict, busy, onResolve }: {
   );
 }
 
+/** A user-state failure as one plain sentence; the raw error stays one tap away for reports. */
+function UserStateErrorLine({ error }: { error: string }) {
+  const { t } = useTranslation();
+  const [showRaw, setShowRaw] = useState(false);
+  return (
+    <>
+      {t(userStateErrorKey(error))}
+      <button aria-expanded={showRaw} className="norea-settings-form-error-details" type="button"
+        onClick={() => setShowRaw(!showRaw)}>{t("common.details")}</button>
+      <Text className="norea-settings-form-error-raw" hidden={!showRaw} size="sm">{error}</Text>
+    </>
+  );
+}
+
 export function ReadingStateSettings({ serverUrl }: { serverUrl: string }) {
   const { locale, t } = useTranslation();
   const deviceName = useContentSyncStore(state => state.deviceName);
@@ -300,12 +314,25 @@ export function ReadingStateSettings({ serverUrl }: { serverUrl: string }) {
   const data = status.data;
   const pausedAfterRestore = data?.pausedAfterRestore === true;
   const epochMismatch = data?.epochMismatch ?? null;
-  const runtimeError = runtime.error
-    ? formatUserStateErrorSummary(runtime.error, runtime.blocked === true, t)
-    : runtime.backgroundError
-      ? formatUserStateErrorSummary(runtime.backgroundError, runtime.backgroundBlocked === true, t)
+  const blockedMessage = t("contentSync.blocked");
+  const effectiveBlocked =
+    actionError === blockedMessage ||
+    (!actionError && (
+      runtime.error
+        ? runtime.blocked === true
+        : runtime.backgroundError
+          ? runtime.backgroundBlocked === true
+          : false
+    ));
+  const rawError =
+    actionError && actionError !== blockedMessage
+      ? actionError
+      : runtime.error || runtime.backgroundError || (status.error ? describeError(status.error) : null);
+  const error = effectiveBlocked
+    ? blockedMessage
+    : rawError
+      ? <UserStateErrorLine error={rawError} />
       : null;
-  const error = actionError || runtimeError || (status.error ? describeError(status.error) : null);
   const lastSuccess = data?.lastSuccessAt ? t("userState.lastSuccess", {
     time: formatDateTimeForLocale(locale, data.lastSuccessAt),
   }) : null;
@@ -383,7 +410,7 @@ export function ReadingStateSettings({ serverUrl }: { serverUrl: string }) {
               </Stack>
             </Paper>
           ) : null}
-          {error ? <Text size="sm" c="danger" role="alert" style={{ overflowWrap: "anywhere" }}>{error}</Text> : null}
+          {error ? <Text component="div" size="sm" c="danger" role="alert" style={{ overflowWrap: "anywhere" }}>{error}</Text> : null}
           {data ? (
             <>
               <Text size="sm" role="status">{counts}</Text>
