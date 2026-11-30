@@ -1,3 +1,4 @@
+import type { PluginVpnServerProtocol } from "../plugin-vpn";
 import type { SavedVpnProfile } from "../plugin-vpn-profiles";
 import type { SourceAccessChallenge } from "../plugins/types";
 import type { VpnDownloadRangePlan } from "./vpn-download-ranges";
@@ -44,6 +45,7 @@ export interface VpnDownloadProfileCandidate {
   candidateId: string;
   ip: string;
   score: number;
+  protocol?: PluginVpnServerProtocol;
 }
 
 export interface VpnDownloadRangeTarget {

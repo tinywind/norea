@@ -9,6 +9,7 @@
   "settings.data.pluginVpn.tested.details": "{protocol} · tested {date}",
   "settings.data.pluginVpn.tested.working": "Working",
   "settings.data.pluginVpn.tested.failing": "{count} recent connection failures",
+  "settings.data.pluginVpn.tested.reallowAll": "Clear exclusions for all tested servers ({count})",
   "settings.data.pluginVpn.saved.manage": "Manage VPN profiles",
   "settings.data.pluginVpn.saved.connect": "Connect to {ip}",
   "settings.data.pluginVpn.saved.close": "Close VPN profile manager",

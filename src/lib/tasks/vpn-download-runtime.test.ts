@@ -2786,3 +2786,163 @@ describe("cancelled recovery cleanup", () => {
     }
   });
 });
+
+describe("automatic VPN candidate discovery tracking", () => {
+  it("keeps recently failed candidates suppressed across 10-minute empty-pool refreshes while discovering new and lower-ranked servers", async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const working = { id: "e".repeat(64), ip: "203.0.113.25", protocol: "tcp" as const, hash: "e".repeat(64), score: 50, testedAt: 1, failures: 0 };
+    const initialServers = Array.from({ length: 26 }, (_, index) => ({
+      candidateId: `cand-${index + 1}`,
+      ip: `203.0.113.${index + 1}`,
+      protocol: "tcp" as const,
+      score: 1000 - index * 10,
+    }));
+    const refreshedServers = [
+      { candidateId: "cand-new", ip: "198.51.100.77", protocol: "tcp" as const, score: 2000 },
+      ...initialServers.map((server, index) => (
+        index < 12 ? { ...server, candidateId: `cand-rotated-${index + 1}` } : server
+      )),
+    ];
+    let finderCall = 0;
+    boundary.profiles.mockResolvedValue({ limit: 20, profiles: [], cleanupError: null });
+    boundary.automatic.mockResolvedValue([]);
+    boundary.connect.mockImplementation(async (worker, profile) => ({
+      supported: true, worker, phase: "connected", profile, proxyPort: 12000 + worker.slot, error: null,
+    }));
+    boundary.finder.mockImplementation(async (refresh: boolean) => {
+      finderCall++;
+      return refresh && finderCall > 1 ? refreshedServers : initialServers;
+    });
+    const testedIds: string[] = [];
+    boundary.testCandidate.mockImplementation(async (candidateId: string) => {
+      testedIds.push(candidateId);
+      if (candidateId === "cand-25") {
+        boundary.automatic.mockResolvedValue([working]);
+        return true;
+      }
+      return false;
+    });
+
+    const runtime = await import("./vpn-download-runtime");
+    try {
+      await runtime.startVpnDownloadRun({ workerCount: 1, captchaPolicy: "pause", cloudflarePolicy: "pause" });
+      const batch = interceptChapterDownloadBatch({ jobs: [jobs[0]!], title: "Scan full list" })!;
+      await batch.materialized;
+
+      // Pass 1: tests #1..#12, all fail -> transitions cleanly to profiles-exhausted.
+      await vi.waitFor(() => expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]?.ranges[0]?.pauseReason).toBe("profiles-exhausted"));
+      expect(testedIds).toEqual(Array.from({ length: 12 }, (_, index) => `cand-${index + 1}`));
+      expect(boundary.finder).toHaveBeenLastCalledWith(true);
+
+      // Advance past EMPTY_POOL_REFRESH_MS (10m): refresh runs, #1..#12 stay suppressed even with rotated candidateIds,
+      // while the genuinely new server and #13..#23 are tested next.
+      now += 11 * 60 * 1000;
+      const plan = runtime.getVpnDownloadRuntimeSnapshot().plans[0]!;
+      await runtime.resumeVpnDownloadRange(plan.id, plan.ranges[0]!.id);
+      await vi.waitFor(() => expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]?.ranges[0]?.pauseReason).toBe("profiles-exhausted"));
+      expect(boundary.finder).toHaveBeenLastCalledWith(true);
+      expect(testedIds.slice(12)).toEqual([
+        "cand-new",
+        ...Array.from({ length: 11 }, (_, index) => `cand-${index + 13}`),
+      ]);
+
+      // Pass 3: continues to #24 (fails) and #25 (passes) and resumes downloading immediately.
+      now += 60 * 1000;
+      await runtime.resumeVpnDownloadRange(plan.id, plan.ranges[0]!.id);
+      await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(1));
+      expect(testedIds.slice(24)).toEqual(["cand-24", "cand-25"]);
+      expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]?.ranges[0]).toMatchObject({ profileId: working.id, phase: "running" });
+    } finally {
+      nowSpy.mockRestore();
+      await runtime.cancelVpnDownloadRun().catch(() => undefined);
+    }
+  });
+
+  it("skips active batch-excluded IPs during discovery and does not burn aborted probes or retest before cooldown", async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const working = { id: "d".repeat(64), ip: "203.0.113.52", protocol: "tcp" as const, hash: "d".repeat(64), score: 50, testedAt: 1, failures: 0 };
+    boundary.profiles.mockResolvedValue({ limit: 20, profiles: [], cleanupError: null });
+    boundary.automatic.mockResolvedValue([]);
+    boundary.connect.mockImplementation(async (worker, profile) => ({
+      supported: true, worker, phase: "connected", profile, proxyPort: 12000 + worker.slot, error: null,
+    }));
+    boundary.finder.mockResolvedValue([
+      { candidateId: "cand-excluded", ip: "203.0.113.51", protocol: "tcp" as const, score: 500 },
+      { candidateId: "cand-abortable", ip: "203.0.113.52", protocol: "tcp" as const, score: 50 },
+    ]);
+
+    let probeCall = 0;
+    let releaseFirstProbe!: () => void;
+    boundary.testCandidate.mockImplementation(async (candidateId: string, signal: AbortSignal) => {
+      probeCall++;
+      if (probeCall === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstProbe = resolve;
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        throw new DOMException("Aborted", "AbortError");
+      }
+      if (probeCall === 2) return false;
+      if (candidateId === "cand-abortable") {
+        boundary.automatic.mockResolvedValue([working]);
+        return true;
+      }
+      return false;
+    });
+
+    const runtime = await import("./vpn-download-runtime");
+    try {
+      await runtime.startVpnDownloadRun({ workerCount: 1, captchaPolicy: "pause", cloudflarePolicy: "pause" });
+      const batchId = runtime.getVpnDownloadRuntimeSnapshot().run!.id;
+      boundary.issues.push({
+        batchId,
+        ip: "203.0.113.51",
+        profileId: "evicted-profile",
+        profileHash: "c".repeat(64),
+        planId: "old-plan",
+        rangeId: "old-range",
+        generation: 1,
+        cause: "captcha",
+        recordedAt: now,
+        excluded: true,
+        revision: 1,
+      });
+
+      const batch = interceptChapterDownloadBatch({ jobs: [jobs[0]!], title: "Cooldown and exclusion" })!;
+      await batch.materialized;
+
+      // Active batch-excluded IP is skipped; probe starts directly on cand-abortable.
+      await vi.waitFor(() => expect(boundary.testCandidate).toHaveBeenCalledTimes(1));
+      expect(boundary.testCandidate.mock.calls[0]![0]).toBe("cand-abortable");
+
+      // Aborting the in-flight probe does not record it as failed.
+      const pausing = runtime.pauseVpnDownloadRun();
+      releaseFirstProbe();
+      await pausing;
+
+      // Resuming retries cand-abortable (call #2), which fails -> profiles-exhausted.
+      await runtime.resumeVpnDownloadRun();
+      await vi.waitFor(() => expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]?.ranges[0]?.pauseReason).toBe("profiles-exhausted"));
+      expect(boundary.testCandidate).toHaveBeenCalledTimes(2);
+
+      // Resuming within cooldown does not re-test cand-abortable.
+      now += 15 * 60 * 1000;
+      const plan = runtime.getVpnDownloadRuntimeSnapshot().plans[0]!;
+      await runtime.resumeVpnDownloadRange(plan.id, plan.ranges[0]!.id);
+      await vi.waitFor(() => expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]?.ranges[0]?.pauseReason).toBe("profiles-exhausted"));
+      expect(boundary.testCandidate).toHaveBeenCalledTimes(2);
+
+      // After the 60-minute cooldown expires, cand-abortable becomes eligible again and succeeds.
+      now += 50 * 60 * 1000;
+      await runtime.resumeVpnDownloadRange(plan.id, plan.ranges[0]!.id);
+      await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(1));
+      expect(boundary.testCandidate).toHaveBeenCalledTimes(3);
+      expect(boundary.testCandidate.mock.calls[2]![0]).toBe("cand-abortable");
+    } finally {
+      nowSpy.mockRestore();
+      await runtime.cancelVpnDownloadRun().catch(() => undefined);
+    }
+  });
+});

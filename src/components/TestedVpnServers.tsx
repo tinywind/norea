@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Group, Stack, Text } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { formatDateTimeForLocale, useTranslation } from "../i18n";
+import { listVpnDownloadProfileIssues, VPN_DOWNLOAD_PROFILE_ISSUES_QUERY_KEY } from "../db/queries/vpn-download-profile-issues";
+import { formatDateTimeForLocale, useTranslation, type TranslationKey } from "../i18n";
 import { describeError } from "../lib/errors";
 import {
   approveWorkingAutomaticPluginVpnProfiles,
@@ -10,13 +11,23 @@ import {
   type AutomaticVpnProfile,
 } from "../lib/plugin-vpn-automatic";
 import { SAVED_PLUGIN_VPN_PROFILES_QUERY_KEY } from "../lib/plugin-vpn-profiles";
-import { notifyVpnDownloadProfilesChanged } from "../lib/tasks/vpn-download-runtime";
+import { notifyVpnDownloadProfilesChanged, reallowVpnDownloadBatchProfile } from "../lib/tasks/vpn-download-runtime";
+import type { VpnDownloadProfileIssue, VpnDownloadProfileIssueCause } from "../lib/tasks/vpn-download-types";
 import { showSettingsToast } from "./settings/settings-toast";
 import { IconButton } from "./IconButton";
-import { PreferIcon, RetryIcon } from "./ui/icons";
+import { PreferIcon, RestartIcon, RetryIcon } from "./ui/icons";
 import { StatusAlert } from "./ui/StatusAlert";
 
 const VPN_GATE_SERVER_VERDICTS_QUERY_KEY = ["vpn-gate-server-verdicts"] as const;
+const CAUSE_KEYS: Record<VpnDownloadProfileIssueCause, TranslationKey> = {
+  captcha: "settings.data.pluginVpn.saved.cause.captcha",
+  cloudflare: "settings.data.pluginVpn.saved.cause.cloudflare",
+  "connection-failed": "settings.data.pluginVpn.saved.cause.connection-failed",
+  "authentication-required": "settings.data.pluginVpn.saved.cause.authentication-required",
+  "tunnel-lost": "settings.data.pluginVpn.saved.cause.tunnel-lost",
+  "page-unresponsive": "settings.data.pluginVpn.saved.cause.page-unresponsive",
+  "site-forbidden": "settings.data.pluginVpn.saved.cause.site-forbidden",
+};
 
 /** A tested server without a recent worker tunnel failure. */
 export function isWorkingTestedServer(server: AutomaticVpnProfile): boolean {
@@ -24,20 +35,38 @@ export function isWorkingTestedServer(server: AutomaticVpnProfile): boolean {
 }
 
 /**
- * The automatic pool of tested VPN Gate servers, for review only. VPN
- * downloads use it by default; these servers carry no O/X verdict, and
+ * The automatic pool of tested VPN Gate servers, for review and batch exclusion recovery.
+ * VPN downloads use it by default; these servers carry no O/X verdict, and
  * "Approve all working" is the one action that turns them into O files.
  */
 export function TestedVpnServers({ disabled = false }: { disabled?: boolean }) {
   const { locale, t } = useTranslation();
   const client = useQueryClient();
-  const [approveError, setApproveError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const servers = useQuery({
     queryKey: AUTOMATIC_PLUGIN_VPN_PROFILES_QUERY_KEY,
     queryFn: listAutomaticPluginVpnProfiles,
     meta: { errorPresentation: "inline" },
   });
+  const issues = useQuery({
+    queryKey: VPN_DOWNLOAD_PROFILE_ISSUES_QUERY_KEY,
+    queryFn: () => listVpnDownloadProfileIssues(),
+    meta: { errorPresentation: "inline" },
+  });
   const working = (servers.data ?? []).filter(isWorkingTestedServer);
+  const serverIps = new Set((servers.data ?? []).map((server) => server.ip));
+  const activeExclusionsByIp = new Map<string, VpnDownloadProfileIssue[]>();
+  for (const issue of issues.data ?? []) {
+    if (!issue.excluded || !serverIps.has(issue.ip)) continue;
+    const list = activeExclusionsByIp.get(issue.ip) ?? [];
+    list.push(issue);
+    activeExclusionsByIp.set(issue.ip, list);
+  }
+  for (const list of activeExclusionsByIp.values()) {
+    list.sort((left, right) => right.recordedAt - left.recordedAt);
+  }
+  const excludedIssues = [...activeExclusionsByIp.values()].flat();
+  const excludedServerCount = activeExclusionsByIp.size;
   const approve = useMutation({
     meta: { errorPresentation: "inline" },
     mutationFn: async () => {
@@ -45,16 +74,55 @@ export function TestedVpnServers({ disabled = false }: { disabled?: boolean }) {
       await notifyVpnDownloadProfilesChanged();
       return approved;
     },
-    onMutate: () => setApproveError(null),
+    onMutate: () => setActionError(null),
     onSuccess: (approved) => {
       showSettingsToast("ok", t("settings.data.pluginVpn.tested.approved", { count: approved.length }));
     },
-    onError: (error) => setApproveError(describeError(error)),
+    onError: (error) => setActionError(describeError(error)),
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: AUTOMATIC_PLUGIN_VPN_PROFILES_QUERY_KEY }),
         client.invalidateQueries({ queryKey: SAVED_PLUGIN_VPN_PROFILES_QUERY_KEY }),
         client.invalidateQueries({ queryKey: VPN_GATE_SERVER_VERDICTS_QUERY_KEY }),
+      ]),
+  });
+  const reallow = useMutation({
+    meta: { errorPresentation: "inline" },
+    mutationFn: async (issue: VpnDownloadProfileIssue) => {
+      await reallowVpnDownloadBatchProfile(issue.batchId, issue.ip, issue.revision);
+      await notifyVpnDownloadProfilesChanged();
+    },
+    onMutate: () => setActionError(null),
+    onError: (error) => setActionError(describeError(error)),
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: VPN_DOWNLOAD_PROFILE_ISSUES_QUERY_KEY }),
+        client.invalidateQueries({ queryKey: AUTOMATIC_PLUGIN_VPN_PROFILES_QUERY_KEY }),
+      ]),
+  });
+  const reallowAll = useMutation({
+    meta: { errorPresentation: "inline" },
+    mutationFn: async (targets: readonly VpnDownloadProfileIssue[]) => {
+      const results = await Promise.allSettled(
+        targets.map((issue) => reallowVpnDownloadBatchProfile(issue.batchId, issue.ip, issue.revision)),
+      );
+      await notifyVpnDownloadProfilesChanged();
+      const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
+      if (failures.length) {
+        throw new Error(
+          t("settings.data.pluginVpn.saved.reallowAllFailed", {
+            count: failures.length,
+            error: [...new Set(failures.map((result) => describeError(result.reason)))].join("; "),
+          }),
+        );
+      }
+    },
+    onMutate: () => setActionError(null),
+    onError: (error) => setActionError(describeError(error)),
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: VPN_DOWNLOAD_PROFILE_ISSUES_QUERY_KEY }),
+        client.invalidateQueries({ queryKey: AUTOMATIC_PLUGIN_VPN_PROFILES_QUERY_KEY }),
       ]),
   });
 
@@ -77,6 +145,9 @@ export function TestedVpnServers({ disabled = false }: { disabled?: boolean }) {
     );
   }
 
+  const actionDisabled = disabled || approve.isPending || reallow.isPending || reallowAll.isPending;
+  const reallowLocked = actionDisabled || issues.isPending || issues.isError;
+
   return (
     <Stack gap="sm">
       <Group justify="space-between" wrap="wrap">
@@ -86,37 +157,95 @@ export function TestedVpnServers({ disabled = false }: { disabled?: boolean }) {
             working: working.length,
           })}
         </Text>
-        <IconButton
-          label={t("settings.data.pluginVpn.tested.approveAll", { count: working.length })}
-          size="lg"
-          disabled={disabled || working.length === 0}
-          loading={approve.isPending}
-          onClick={() => approve.mutate()}
-        >
-          <PreferIcon />
-        </IconButton>
+        <Group gap="xs" wrap="nowrap">
+          {excludedIssues.length > 0 ? (
+            <IconButton
+              label={t("settings.data.pluginVpn.tested.reallowAll", { count: excludedServerCount })}
+              size="lg"
+              disabled={reallowLocked}
+              loading={reallowAll.isPending}
+              onClick={() => reallowAll.mutate(excludedIssues)}
+            >
+              <RestartIcon />
+            </IconButton>
+          ) : null}
+          <IconButton
+            label={t("settings.data.pluginVpn.tested.approveAll", { count: working.length })}
+            size="lg"
+            disabled={actionDisabled || working.length === 0}
+            loading={approve.isPending}
+            onClick={() => approve.mutate()}
+          >
+            <PreferIcon />
+          </IconButton>
+        </Group>
       </Group>
-      {approveError ? <StatusAlert color="danger" role="alert">{approveError}</StatusAlert> : null}
+      {issues.isError ? (
+        <StatusAlert
+          color="danger"
+          role="alert"
+          trailing={
+            <IconButton label={t("common.retry")} size="lg" onClick={() => void issues.refetch()}>
+              <RetryIcon />
+            </IconButton>
+          }
+        >
+          {describeError(issues.error)}
+        </StatusAlert>
+      ) : null}
+      {actionError ? <StatusAlert color="danger" role="alert">{actionError}</StatusAlert> : null}
       {servers.data.length === 0 ? (
         <Text c="dimmed" size="sm">{t("settings.data.pluginVpn.tested.empty")}</Text>
       ) : (
         <ul className="norea-tested-vpn-servers">
-          {servers.data.map((server) => (
-            <li className="norea-tested-vpn-server" key={server.id}>
-              <Text fw="var(--norea-weight-bold)" size="sm">{server.ip}</Text>
-              <Text c="dimmed" size="sm">
-                {t("settings.data.pluginVpn.tested.details", {
-                  date: formatDateTimeForLocale(locale, server.testedAt * 1000),
-                  protocol: server.protocol.toUpperCase(),
-                })}
-              </Text>
-              <Text c={isWorkingTestedServer(server) ? "dimmed" : "danger"} size="sm">
-                {isWorkingTestedServer(server)
-                  ? t("settings.data.pluginVpn.tested.working")
-                  : t("settings.data.pluginVpn.tested.failing", { count: server.failures })}
-              </Text>
-            </li>
-          ))}
+          {servers.data.map((server) => {
+            const activeExclusions = activeExclusionsByIp.get(server.ip) ?? [];
+            return (
+              <li className="norea-tested-vpn-server" key={server.id}>
+                <Text fw="var(--norea-weight-bold)" size="sm">{server.ip}</Text>
+                <Text c="dimmed" size="sm">
+                  {t("settings.data.pluginVpn.tested.details", {
+                    date: formatDateTimeForLocale(locale, server.testedAt * 1000),
+                    protocol: server.protocol.toUpperCase(),
+                  })}
+                </Text>
+                <Text c={isWorkingTestedServer(server) ? "dimmed" : "danger"} size="sm">
+                  {isWorkingTestedServer(server)
+                    ? t("settings.data.pluginVpn.tested.working")
+                    : t("settings.data.pluginVpn.tested.failing", { count: server.failures })}
+                </Text>
+                {activeExclusions.map((issue) => (
+                  <Stack key={issue.batchId} gap={4}>
+                    <Group justify="space-between" wrap="wrap">
+                      <Text size="sm">{t(CAUSE_KEYS[issue.cause])}</Text>
+                      <Text c="warn" size="sm">{t("settings.data.pluginVpn.saved.excluded")}</Text>
+                    </Group>
+                    <Text c="dimmed" size="sm">{formatDateTimeForLocale(locale, issue.recordedAt)}</Text>
+                    <Text c="dimmed" size="xs" style={{ overflowWrap: "anywhere" }}>
+                      {t("settings.data.pluginVpn.saved.issueOwner", {
+                        batch: issue.batchId,
+                        range: issue.rangeId,
+                        generation: issue.generation,
+                      })}
+                    </Text>
+                    <IconButton
+                      label={t("settings.data.pluginVpn.saved.reallow")}
+                      size="lg"
+                      disabled={reallowLocked}
+                      loading={
+                        reallow.isPending &&
+                        reallow.variables?.batchId === issue.batchId &&
+                        reallow.variables?.ip === issue.ip
+                      }
+                      onClick={() => reallow.mutate(issue)}
+                    >
+                      <RestartIcon />
+                    </IconButton>
+                  </Stack>
+                ))}
+              </li>
+            );
+          })}
         </ul>
       )}
     </Stack>

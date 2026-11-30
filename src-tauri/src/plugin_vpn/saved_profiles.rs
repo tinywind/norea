@@ -539,7 +539,12 @@ impl SavedProfileVault {
         let evicted = self.evict_oldest();
         self.persist()?;
         clear_preferences(pool, &evicted).await?;
-        for ip in self.automatic.set_limit(limit)? { self.invalidate_ip(&ip); }
+        let excluded = if self.automatic.len() > limit {
+            crate::db::vpn::list_active_excluded_vpn_profile_ips(pool).await?
+        } else {
+            HashSet::new()
+        };
+        for ip in self.automatic.set_limit(limit, &excluded)? { self.invalidate_ip(&ip); }
         Ok(self.snapshot_with_error(self.cleanup_orphans()))
     }
 
@@ -609,11 +614,13 @@ impl SavedProfileVault {
         self.require_healthy()?;
         self.reconcile(pool).await?;
         let marked = marked_ips(pool).await?;
+        let excluded = crate::db::vpn::list_active_excluded_vpn_profile_ips(pool).await?;
         test.publish(|| {
-            let (profile, removed) = self.automatic.add(ip, bytes, score, tested_at, self.index.limit, &marked)?;
+            let candidate = automatic::AutomaticProfileCandidate { ip, bytes, score, tested_at };
+            let (profile, removed) = self.automatic.add(candidate, self.index.limit, &marked, &excluded)?;
             for ip in removed { self.invalidate_ip(&ip); }
             Ok(profile)
-        })
+        }).map(Option::flatten)
     }
 
     /// Approves, as O, every tested server without a recent worker tunnel failure ("Approve all
@@ -1047,19 +1054,29 @@ mod tests {
             .await
             .unwrap();
         sqlx::query("CREATE TABLE vpn_gate_server_verdict (ip TEXT PRIMARY KEY NOT NULL, verdict TEXT NOT NULL CHECK(verdict IN ('works', 'fails')), updated_at INTEGER NOT NULL DEFAULT (unixepoch()))").execute(&pool).await.unwrap();
+        sqlx::query("CREATE TABLE vpn_download_plan (id TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL, revision INTEGER NOT NULL)").execute(&pool).await.unwrap();
+        sqlx::query("CREATE TABLE vpn_download_profile_issue (batch_id TEXT NOT NULL, ip TEXT NOT NULL, profile_id TEXT NOT NULL, profile_hash TEXT NOT NULL, plan_id TEXT NOT NULL, range_id TEXT NOT NULL, generation INTEGER NOT NULL, cause TEXT NOT NULL, recorded_at INTEGER NOT NULL, excluded INTEGER NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY (batch_id, ip))").execute(&pool).await.unwrap();
         let vault = SavedProfileVault::open(directory.path().join("profiles")).unwrap();
         (directory, pool, vault)
+    }
+
+    async fn try_add_automatic(
+        vault: &mut SavedProfileVault, pool: &SqlitePool, ip: &str, bytes: &[u8], score: u64, tested_at: i64,
+    ) -> Result<Option<automatic::AutomaticVpnProfile>, String> {
+        let tests = super::super::automatic_candidate_tests::AutomaticCandidateTests::default();
+        tests.prepare("test-probe")?;
+        let test = tests.start("test-probe")?;
+        let added = vault.add_automatic(pool, ip, bytes, score, tested_at, &test).await;
+        test.finish(Ok(matches!(&added, Ok(Some(_)))))?;
+        added
     }
 
     async fn add_automatic(
         vault: &mut SavedProfileVault, pool: &SqlitePool, ip: &str, bytes: &[u8], score: u64, tested_at: i64,
     ) -> Result<automatic::AutomaticVpnProfile, String> {
-        let tests = super::super::automatic_candidate_tests::AutomaticCandidateTests::default();
-        tests.prepare("test-probe")?;
-        let test = tests.start("test-probe")?;
-        let added = vault.add_automatic(pool, ip, bytes, score, tested_at, &test).await;
-        test.finish(Ok(added.is_ok()))?;
-        added?.ok_or_else(|| "the test probe was cancelled".to_string())
+        try_add_automatic(vault, pool, ip, bytes, score, tested_at)
+            .await?
+            .ok_or_else(|| "the test probe was cancelled or evicted".to_string())
     }
 
     #[tokio::test]
@@ -1145,6 +1162,41 @@ mod tests {
         for _ in 0..automatic::RETIRE_AFTER_FAILURES { vault.record_automatic_result(&best.id, &best.hash, false).unwrap(); }
         assert!(vault.read_lease(&pool, "download:1:2:range").await.is_err());
         assert_eq!(vault.automatic_profiles(&pool).await.unwrap().iter().map(|profile| profile.ip.as_str()).collect::<Vec<_>>(), vec!["1.1.1.1"]);
+    }
+
+    #[tokio::test]
+    async fn add_automatic_returns_none_when_evicted_and_evicts_active_batch_exclusions_first() {
+        let (_directory, pool, mut vault) = fixture().await;
+        vault.set_limit(&pool, 2).await.unwrap();
+        let first = add_automatic(&mut vault, &pool, "8.8.8.8", &profile("8.8.8.8", "tcp"), 2_000_000, 1).await.unwrap();
+        let second = add_automatic(&mut vault, &pool, "8.8.4.4", &profile("8.8.4.4", "tcp"), 1_500_000, 1).await.unwrap();
+
+        // Full pool of healthy non-excluded higher-score servers: lower-score candidate is evicted and returns None.
+        let rejected = try_add_automatic(&mut vault, &pool, "1.1.1.1", &profile("1.1.1.1", "tcp"), 600_000, 2).await.unwrap();
+        assert!(rejected.is_none());
+        assert_eq!(vault.automatic_profiles(&pool).await.unwrap().iter().map(|p| p.ip.as_str()).collect::<Vec<_>>(), vec!["8.8.8.8", "8.8.4.4"]);
+
+        // An exclusion from a completed plan does not deprioritize a healthy server.
+        sqlx::query("INSERT INTO vpn_download_plan (id, payload, revision) VALUES ('done-plan', '{\"batchId\":\"done-batch\",\"ranges\":[{\"phase\":\"completed\"}]}', 1)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO vpn_download_profile_issue VALUES ('done-batch', '8.8.4.4', ?, ?, 'done-plan', 'r1', 1, 'captcha', 100, 1, 1)")
+            .bind(&second.id).bind(&second.hash).execute(&pool).await.unwrap();
+        assert!(try_add_automatic(&mut vault, &pool, "1.1.1.1", &profile("1.1.1.1", "tcp"), 600_000, 3).await.unwrap().is_none());
+
+        // An exclusion in an active plan deprioritizes that server so a newly passing lower-score server is retained.
+        sqlx::query("INSERT INTO vpn_download_plan (id, payload, revision) VALUES ('active-plan', '{\"batchId\":\"active-batch\",\"ranges\":[{\"phase\":\"paused\"}]}', 1)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO vpn_download_profile_issue VALUES ('active-batch', '8.8.8.8', ?, ?, 'active-plan', 'r1', 1, 'captcha', 200, 1, 1)")
+            .bind(&first.id).bind(&first.hash).execute(&pool).await.unwrap();
+        let retained = try_add_automatic(&mut vault, &pool, "1.1.1.1", &profile("1.1.1.1", "tcp"), 600_000, 4).await.unwrap();
+        assert_eq!(retained.unwrap().ip, "1.1.1.1");
+        assert_eq!(vault.automatic_profiles(&pool).await.unwrap().iter().map(|p| p.ip.as_str()).collect::<Vec<_>>(), vec!["8.8.4.4", "1.1.1.1"]);
+
+        // A failing server is also evicted in favor of a newly passing lower-score server.
+        vault.record_automatic_result(&second.id, &second.hash, false).unwrap();
+        let replacement = try_add_automatic(&mut vault, &pool, "1.0.0.1", &profile("1.0.0.1", "tcp"), 500_000, 5).await.unwrap();
+        assert_eq!(replacement.unwrap().ip, "1.0.0.1");
+        assert_eq!(vault.automatic_profiles(&pool).await.unwrap().iter().map(|p| p.ip.as_str()).collect::<Vec<_>>(), vec!["1.1.1.1", "1.0.0.1"]);
     }
 
     #[tokio::test]
