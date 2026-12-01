@@ -17,9 +17,9 @@ use super::core::{
 use super::stored_chapter::resolve_stored_chapter_reference_in_tx;
 use super::types::{
     is_local_user_state_entity, merge_user_state_composition, parse_stored_chapter_path,
-    parse_user_state_record, user_state_entity_key, ParsedUserStateRecord,
-    UserStateApplyEffectsDto, UserStateChapterReferenceDto, UserStateEntityDto,
-    UserStateResumeEffectDto, UserStateValueDto, UserStateWorkReferenceDto,
+    parse_user_state_record, user_state_entity_key, user_state_work_key_parts,
+    ParsedUserStateRecord, UserStateApplyEffectsDto, UserStateChapterReferenceDto,
+    UserStateEntityDto, UserStateResumeEffectDto, UserStateValueDto, UserStateWorkReferenceDto,
     USER_STATE_PRELINK_BASE_REVISION,
 };
 
@@ -979,40 +979,168 @@ pub async fn defer_user_state_for_novel_in_tx(
         }
         let source_novel_id = non_empty_source_id(w.get("source_novel_id"));
         let novel_path: String = w.get("path");
-        let reopened = sqlx::query(
-            "UPDATE user_state_record SET applied_revision = 0, deferred_reason = NULL, deferred_detail = NULL \
-             WHERE deferred_reason IS NOT NULL \
-               AND COALESCE(json_extract(payload, '$.entity.kind'), '') <> 'library' \
-               AND json_extract(payload, '$.entity.work.pluginId') = ?1 \
-               AND (json_extract(payload, '$.entity.work.novelPath') = ?3 \
-                    OR (?2 IS NOT NULL AND lower(json_extract(payload, '$.entity.work.sourceNovelId')) = lower(?2)))",
-        )
-        .bind(&plugin_id)
-        .bind(&source_novel_id)
-        .bind(&novel_path)
-        .execute(&mut *conn)
-        .await
-        .map_err(|err| format!("db user state: reopen deferred work records: {err}"))?;
-        let has_waiting = if reopened.rows_affected() > 0 {
-            true
-        } else {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT 1 FROM user_state_record \
-                 WHERE applied_revision < revision \
-                   AND COALESCE(json_extract(payload, '$.entity.kind'), '') <> 'library' \
-                   AND json_extract(payload, '$.entity.work.pluginId') = ?1 \
-                   AND (json_extract(payload, '$.entity.work.novelPath') = ?3 \
-                        OR (?2 IS NOT NULL AND lower(json_extract(payload, '$.entity.work.sourceNovelId')) = lower(?2))) \
-                 LIMIT 1",
+        let namespaces: Vec<String> =
+            sqlx::query_scalar("SELECT DISTINCT namespace FROM user_state_record")
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(|err| format!("db user state: list deferred record namespaces: {err}"))?;
+        if namespaces.is_empty() {
+            return Ok(());
+        }
+
+        let mut work_key_needles: Vec<String> = Vec::with_capacity(2);
+        if let Some(ref sid) = source_novel_id {
+            let wk = user_state_work_key_parts(&plugin_id, Some(sid), &novel_path);
+            work_key_needles.push(serde_json::to_string(&wk).unwrap());
+        }
+        let path_wk = user_state_work_key_parts(&plugin_id, None, &novel_path);
+        work_key_needles.push(serde_json::to_string(&path_wk).unwrap());
+
+        let mut exact_keys: Vec<String> = Vec::with_capacity(work_key_needles.len() * 2);
+        let mut key_ranges: Vec<(String, String)> = Vec::with_capacity(work_key_needles.len() * 3);
+        for encoded_wk in &work_key_needles {
+            for kind in ["composition", "resume"] {
+                exact_keys.push(format!(r#"["{kind}",{encoded_wk}]"#));
+            }
+            for kind in ["bookmark", "membership", "reading"] {
+                key_ranges.push((
+                    format!(r#"["{kind}",{encoded_wk},"#),
+                    format!(r#"["{kind}",{encoded_wk}-"#),
+                ));
+            }
+        }
+        let encoded_exact_keys = serde_json::to_string(&exact_keys).unwrap();
+        let single_plugin = serde_json::to_string(&plugin_id).unwrap();
+        let double_plugin = serde_json::to_string(&single_plugin).unwrap();
+        let plugin_needle = format!("[{},", &double_plugin[1..double_plugin.len() - 1]);
+        let path_json_needle = serde_json::to_string(&novel_path).unwrap();
+
+        let mut reopened_count: u64 = 0;
+        for ns in &namespaces {
+            let exact_res = sqlx::query(
+                "UPDATE user_state_record \
+                 SET applied_revision = 0, deferred_reason = NULL, deferred_detail = NULL \
+                 WHERE namespace = ?1 \
+                   AND entity_key IN (SELECT value FROM json_each(?2)) \
+                   AND deferred_reason IS NOT NULL",
             )
-            .bind(&plugin_id)
-            .bind(&source_novel_id)
-            .bind(&novel_path)
-            .fetch_optional(&mut *conn)
+            .bind(ns)
+            .bind(&encoded_exact_keys)
+            .execute(&mut *conn)
             .await
-            .map_err(|err| format!("db user state: check waiting work records: {err}"))?
-            .is_some()
-        };
+            .map_err(|err| format!("db user state: reopen exact deferred work records: {err}"))?;
+            reopened_count = reopened_count.saturating_add(exact_res.rows_affected());
+
+            for (lower, upper) in &key_ranges {
+                let range_res = sqlx::query(
+                    "UPDATE user_state_record \
+                     SET applied_revision = 0, deferred_reason = NULL, deferred_detail = NULL \
+                     WHERE namespace = ?1 \
+                       AND entity_key >= ?2 AND entity_key < ?3 \
+                       AND deferred_reason IS NOT NULL",
+                )
+                .bind(ns)
+                .bind(lower)
+                .bind(upper)
+                .execute(&mut *conn)
+                .await
+                .map_err(|err| {
+                    format!("db user state: reopen range deferred work records: {err}")
+                })?;
+                reopened_count = reopened_count.saturating_add(range_res.rows_affected());
+            }
+
+            let path_res = sqlx::query(
+                "UPDATE user_state_record \
+                 SET applied_revision = 0, deferred_reason = NULL, deferred_detail = NULL \
+                 WHERE namespace = ?1 \
+                   AND deferred_reason IS NOT NULL \
+                   AND NOT (entity_key >= '[\"library\",' AND entity_key < '[\"library\"-') \
+                   AND NOT (entity_key >= '[\"category\",' AND entity_key < '[\"category\"-') \
+                   AND instr(entity_key, ?2) > 0 \
+                   AND instr(payload, ?3) > 0 \
+                   AND COALESCE(json_extract(payload, '$.entity.kind'), '') <> 'library' \
+                   AND json_extract(payload, '$.entity.work.pluginId') = ?4 \
+                   AND json_extract(payload, '$.entity.work.novelPath') = ?5",
+            )
+            .bind(ns)
+            .bind(&plugin_needle)
+            .bind(&path_json_needle)
+            .bind(&plugin_id)
+            .bind(&novel_path)
+            .execute(&mut *conn)
+            .await
+            .map_err(|err| format!("db user state: reopen deferred work records: {err}"))?;
+            reopened_count = reopened_count.saturating_add(path_res.rows_affected());
+        }
+
+        let mut has_waiting = reopened_count > 0;
+        if !has_waiting {
+            'wait_check: for ns in &namespaces {
+                let exact_waiting = sqlx::query_scalar::<_, i64>(
+                    "SELECT 1 FROM user_state_record \
+                     WHERE namespace = ?1 \
+                       AND entity_key IN (SELECT value FROM json_each(?2)) \
+                       AND applied_revision < revision \
+                     LIMIT 1",
+                )
+                .bind(ns)
+                .bind(&encoded_exact_keys)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(|err| format!("db user state: check exact waiting work records: {err}"))?;
+                if exact_waiting.is_some() {
+                    has_waiting = true;
+                    break 'wait_check;
+                }
+                for (lower, upper) in &key_ranges {
+                    let range_waiting = sqlx::query_scalar::<_, i64>(
+                        "SELECT 1 FROM user_state_record \
+                         WHERE namespace = ?1 \
+                           AND entity_key >= ?2 AND entity_key < ?3 \
+                           AND applied_revision < revision \
+                         LIMIT 1",
+                    )
+                    .bind(ns)
+                    .bind(lower)
+                    .bind(upper)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(|err| {
+                        format!("db user state: check range waiting work records: {err}")
+                    })?;
+                    if range_waiting.is_some() {
+                        has_waiting = true;
+                        break 'wait_check;
+                    }
+                }
+                let path_waiting = sqlx::query_scalar::<_, i64>(
+                    "SELECT 1 FROM user_state_record \
+                     WHERE namespace = ?1 \
+                       AND applied_revision < revision \
+                       AND NOT (entity_key >= '[\"library\",' AND entity_key < '[\"library\"-') \
+                       AND NOT (entity_key >= '[\"category\",' AND entity_key < '[\"category\"-') \
+                       AND instr(entity_key, ?2) > 0 \
+                       AND instr(payload, ?3) > 0 \
+                       AND COALESCE(json_extract(payload, '$.entity.kind'), '') <> 'library' \
+                       AND json_extract(payload, '$.entity.work.pluginId') = ?4 \
+                       AND json_extract(payload, '$.entity.work.novelPath') = ?5 \
+                     LIMIT 1",
+                )
+                .bind(ns)
+                .bind(&plugin_needle)
+                .bind(&path_json_needle)
+                .bind(&plugin_id)
+                .bind(&novel_path)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(|err| format!("db user state: check waiting work records: {err}"))?;
+                if path_waiting.is_some() {
+                    has_waiting = true;
+                    break 'wait_check;
+                }
+            }
+        }
         if has_waiting {
             ctx.record_user_state_deferred_novel(novel_id);
         }

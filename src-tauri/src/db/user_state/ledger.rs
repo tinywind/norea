@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -173,6 +173,7 @@ pub async fn purge_and_settle_local_user_state_in_tx(
              json_extract(payload, '$.entity.kind') = 'library'
              OR json_extract(payload, '$.entity.work.pluginId') = 'local'
              OR (json_extract(payload, '$.entity.kind') = 'composition'
+                 AND instr(payload, '"local"') > 0
                  AND EXISTS (
                    SELECT 1 FROM json_each(payload, '$.value.composition.entries') e,
                                  json_each(e.value, '$.sources') s
@@ -193,6 +194,7 @@ pub async fn purge_and_settle_local_user_state_in_tx(
                    AND (json_extract(entity_json, '$.kind') = 'library' \
                         OR json_extract(entity_json, '$.work.pluginId') = 'local' \
                         OR (json_extract(entity_json, '$.kind') = 'composition' \
+                            AND instr(value_json, '\"local\"') > 0 \
                             AND EXISTS ( \
                               SELECT 1 FROM json_each(value_json, '$.composition.entries') e, \
                                             json_each(e.value, '$.sources') s \
@@ -258,6 +260,7 @@ pub async fn purge_and_settle_local_user_state_in_tx(
                          json_extract(payload, '$.entity.kind') = 'library' \
                          OR json_extract(payload, '$.entity.work.pluginId') = 'local' \
                          OR (json_extract(payload, '$.entity.kind') = 'composition' \
+                             AND instr(payload, '\"local\"') > 0 \
                              AND EXISTS ( \
                                SELECT 1 FROM json_each(payload, '$.value.composition.entries') e, \
                                              json_each(e.value, '$.sources') s \
@@ -307,61 +310,149 @@ async fn settle_held_source_records_in_tx(
     if held.id_pairs.is_empty() && held.paths.is_empty() {
         return Ok(0);
     }
-    let id_json: Vec<JsonValue> = held
-        .id_pairs
-        .iter()
-        .map(|(plugin_id, novel_id)| json!({ "pluginId": plugin_id, "sourceNovelId": novel_id }))
-        .collect();
-    let path_json: Vec<JsonValue> = held
-        .paths
-        .iter()
-        .map(|(plugin_id, novel_path)| json!({ "pluginId": plugin_id, "novelPath": novel_path }))
-        .collect();
-    let plugin_needles: Vec<String> = held
-        .id_pairs
-        .iter()
-        .map(|(plugin_id, _)| plugin_id)
-        .chain(held.paths.iter().map(|(plugin_id, _)| plugin_id))
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .map(|plugin_id| {
-            let single = serde_json::to_string(plugin_id).unwrap();
-            let double = serde_json::to_string(&single).unwrap();
-            format!("[{},", &double[1..double.len() - 1])
-        })
-        .collect();
-    let encoded_ids = serde_json::to_string(&id_json).unwrap();
-    let encoded_paths = serde_json::to_string(&path_json).unwrap();
-    let encoded_needles = serde_json::to_string(&plugin_needles).unwrap();
-    let res = sqlx::query(
-        "UPDATE user_state_record \
-         SET applied_revision = revision, deferred_reason = NULL, deferred_detail = NULL \
-         WHERE namespace = ?1 \
-           AND (applied_revision < revision OR deferred_reason IS NOT NULL) \
-           AND EXISTS (SELECT 1 FROM json_each(?4) hp WHERE instr(entity_key, hp.value) > 0) \
-           AND json_extract(payload, '$.entity.kind') <> 'category' \
-           AND ( \
-             (json_extract(payload, '$.entity.work.sourceNovelId') IS NOT NULL \
-              AND (json_extract(payload, '$.entity.work.pluginId'), \
-                   lower(json_extract(payload, '$.entity.work.sourceNovelId'))) IN ( \
-                SELECT json_extract(h.value, '$.pluginId'), json_extract(h.value, '$.sourceNovelId') \
-                FROM json_each(?2) h \
-              )) \
-             OR (json_extract(payload, '$.entity.work.pluginId'), \
-                 json_extract(payload, '$.entity.work.novelPath')) IN ( \
-               SELECT json_extract(hp.value, '$.pluginId'), json_extract(hp.value, '$.novelPath') \
-               FROM json_each(?3) hp \
-             ) \
-           )",
-    )
-    .bind(namespace)
-    .bind(&encoded_ids)
-    .bind(&encoded_paths)
-    .bind(&encoded_needles)
-    .execute(&mut *conn)
-    .await
-    .map_err(|err| format!("db user state: settle held migration source records: {err}"))?;
-    Ok(res.rows_affected())
+
+    let mut total_settled: u64 = 0;
+
+    // Pass 1: settle rows whose primary-key entity_key directly embeds a held work key.
+    let mut exact_keys: Vec<String> = Vec::new();
+    let mut key_ranges: Vec<(String, String)> = Vec::new();
+    let mut seen_work_keys: HashSet<String> = HashSet::new();
+    for (plugin_id, novel_id) in &held.id_pairs {
+        let work_key = user_state_work_key_parts(plugin_id, Some(novel_id), "");
+        if seen_work_keys.insert(work_key.clone()) {
+            let encoded_wk = serde_json::to_string(&work_key).unwrap();
+            for kind in ["composition", "library", "resume"] {
+                exact_keys.push(format!(r#"["{kind}",{encoded_wk}]"#));
+            }
+            for kind in ["bookmark", "membership", "reading"] {
+                key_ranges.push((
+                    format!(r#"["{kind}",{encoded_wk},"#),
+                    format!(r#"["{kind}",{encoded_wk}-"#),
+                ));
+            }
+        }
+    }
+    for (plugin_id, novel_path) in &held.paths {
+        let work_key = user_state_work_key_parts(plugin_id, None, novel_path);
+        if seen_work_keys.insert(work_key.clone()) {
+            let encoded_wk = serde_json::to_string(&work_key).unwrap();
+            for kind in ["composition", "library", "resume"] {
+                exact_keys.push(format!(r#"["{kind}",{encoded_wk}]"#));
+            }
+            for kind in ["bookmark", "membership", "reading"] {
+                key_ranges.push((
+                    format!(r#"["{kind}",{encoded_wk},"#),
+                    format!(r#"["{kind}",{encoded_wk}-"#),
+                ));
+            }
+        }
+    }
+
+    for batch in json_batches(&exact_keys, |k| k.len() + 4) {
+        let encoded = serde_json::to_string(batch).unwrap();
+        let res = sqlx::query(
+            "UPDATE user_state_record \
+             SET applied_revision = revision, deferred_reason = NULL, deferred_detail = NULL \
+             WHERE namespace = ?1 \
+               AND entity_key IN (SELECT value FROM json_each(?2)) \
+               AND (applied_revision < revision OR deferred_reason IS NOT NULL)",
+        )
+        .bind(namespace)
+        .bind(&encoded)
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| format!("db user state: settle held migration exact source records: {err}"))?;
+        total_settled = total_settled.saturating_add(res.rows_affected());
+    }
+    for (lower, upper) in &key_ranges {
+        let res = sqlx::query(
+            "UPDATE user_state_record \
+             SET applied_revision = revision, deferred_reason = NULL, deferred_detail = NULL \
+             WHERE namespace = ?1 \
+               AND entity_key >= ?2 AND entity_key < ?3 \
+               AND (applied_revision < revision OR deferred_reason IS NOT NULL)",
+        )
+        .bind(namespace)
+        .bind(lower)
+        .bind(upper)
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| format!("db user state: settle held migration range source records: {err}"))?;
+        total_settled = total_settled.saturating_add(res.rows_affected());
+    }
+
+    // Pass 2: settle any remaining rows matching a held novelPath under a different sourceNovelId.
+    let mut paths_by_plugin: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (plugin_id, novel_path) in &held.paths {
+        paths_by_plugin
+            .entry(plugin_id.as_str())
+            .or_default()
+            .push(novel_path.as_str());
+    }
+    for (plugin_id, paths) in paths_by_plugin {
+        let single = serde_json::to_string(plugin_id).unwrap();
+        let double = serde_json::to_string(&single).unwrap();
+        let plugin_needle = format!("[{},", &double[1..double.len() - 1]);
+        if paths.len() == 1 {
+            let novel_path = paths[0];
+            let path_json = serde_json::to_string(novel_path).unwrap();
+            let res = sqlx::query(
+                "UPDATE user_state_record \
+                 SET applied_revision = revision, deferred_reason = NULL, deferred_detail = NULL \
+                 WHERE namespace = ?1 \
+                   AND (applied_revision < revision OR deferred_reason IS NOT NULL) \
+                   AND instr(entity_key, ?2) > 0 \
+                   AND instr(payload, ?3) > 0 \
+                   AND json_extract(payload, '$.entity.kind') <> 'category' \
+                   AND json_extract(payload, '$.entity.work.pluginId') = ?4 \
+                   AND json_extract(payload, '$.entity.work.novelPath') = ?5",
+            )
+            .bind(namespace)
+            .bind(&plugin_needle)
+            .bind(&path_json)
+            .bind(plugin_id)
+            .bind(novel_path)
+            .execute(&mut *conn)
+            .await
+            .map_err(|err| {
+                format!("db user state: settle held migration source path records: {err}")
+            })?;
+            total_settled = total_settled.saturating_add(res.rows_affected());
+        } else {
+            let path_needles: Vec<String> = paths
+                .iter()
+                .map(|path| serde_json::to_string(path).unwrap())
+                .collect();
+            let encoded_needles = serde_json::to_string(&path_needles).unwrap();
+            let encoded_paths = serde_json::to_string(&paths).unwrap();
+            let res = sqlx::query(
+                "UPDATE user_state_record \
+                 SET applied_revision = revision, deferred_reason = NULL, deferred_detail = NULL \
+                 WHERE namespace = ?1 \
+                   AND (applied_revision < revision OR deferred_reason IS NOT NULL) \
+                   AND instr(entity_key, ?2) > 0 \
+                   AND EXISTS (SELECT 1 FROM json_each(?3) np WHERE instr(payload, np.value) > 0) \
+                   AND json_extract(payload, '$.entity.kind') <> 'category' \
+                   AND json_extract(payload, '$.entity.work.pluginId') = ?4 \
+                   AND json_extract(payload, '$.entity.work.novelPath') IN ( \
+                     SELECT value FROM json_each(?5) \
+                   )",
+            )
+            .bind(namespace)
+            .bind(&plugin_needle)
+            .bind(&encoded_needles)
+            .bind(plugin_id)
+            .bind(&encoded_paths)
+            .execute(&mut *conn)
+            .await
+            .map_err(|err| {
+                format!("db user state: settle held migration source path records: {err}")
+            })?;
+            total_settled = total_settled.saturating_add(res.rows_affected());
+        }
+    }
+
+    Ok(total_settled)
 }
 
 fn now_ms() -> i64 {
