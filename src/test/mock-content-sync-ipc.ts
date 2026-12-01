@@ -27,9 +27,9 @@ import { normalizeContentServerUrl } from "../lib/content-sync/client";
 import {
   incomingMigrationFromLineage,
   INCOMING_MIGRATION_CACHE_PREFIX,
-  parseWorkMigrationLineage,
+  parseWorkMigrationFeedSummary,
   type IncomingMigration,
-  type WorkMigrationLineage,
+  type WorkMigrationFeedSummary,
 } from "../lib/content-sync/migration-feed-state";
 import type { PackageManifest } from "../lib/content-sync/native";
 import type {
@@ -454,7 +454,7 @@ function parseStoredIncoming(row: {
   payload: string;
 }): IncomingMigration {
   const raw = JSON.parse(row.payload) as IncomingMigration;
-  const lineage = parseWorkMigrationLineage(raw.lineage);
+  const lineage = parseWorkMigrationFeedSummary(raw.lineage);
   const serverUrl = normalizeContentServerUrl(raw.serverUrl);
   if (
     raw.version !== 1 ||
@@ -513,7 +513,7 @@ export async function saveIncomingMigrationInTestDb(
   record: IncomingMigration,
 ): Promise<IncomingMigration> {
   const serverUrl = normalizeContentServerUrl(record.serverUrl);
-  const lineage = parseWorkMigrationLineage(record.lineage);
+  const lineage = parseWorkMigrationFeedSummary(record.lineage);
   const proposed: IncomingMigration = {
     version: 1,
     serverUrl,
@@ -1462,7 +1462,7 @@ export function createContentSyncIpcHandler(
 
       if (command === "db_content_sync_remember_incoming_migration_page") {
         const server = args.serverUrl as string;
-        const items = (args.items ?? []) as WorkMigrationLineage[];
+        const items = (args.items ?? []) as WorkMigrationFeedSummary[];
         const cursor = args.cursor as number;
         await options.runTransaction(async (db) => {
           const serverUrl = normalizeContentServerUrl(server);
@@ -1486,7 +1486,7 @@ export function createContentSyncIpcHandler(
             const saved = await saveIncomingMigrationInTestDb(db, record);
             previous.set(entry.operationId, saved);
           }
-          const successors = new Map<string, WorkMigrationLineage[]>();
+          const successors = new Map<string, WorkMigrationFeedSummary[]>();
           for (const value of previous.values()) {
             if (!value.lineage.active) continue;
             const edges = successors.get(value.lineage.sourceWork.id) ?? [];
@@ -1520,6 +1520,79 @@ export function createContentSyncIpcHandler(
         return {
           handled: true,
           result: { value: null, effects: {} } satisfies DbMutationEnvelope<null>,
+        };
+      }
+
+      if (command === "db_content_sync_compact_incoming_migrations") {
+        const serverUrl = normalizeContentServerUrl(args.serverUrl as string);
+        const compacted = await options.runTransaction(async (db) => {
+          const prefix = serverReceiptPrefix(serverUrl);
+          const rows = await db.select<{ cacheKey: string; payload: string }[]>(
+            "SELECT cache_key AS cacheKey,payload FROM content_sync_cache WHERE substr(cache_key,1,length($1))=$1 AND length(payload)>4096 ORDER BY cache_key",
+            [prefix],
+          );
+          let count = 0;
+          for (const row of rows) {
+            const parsed = parseStoredIncoming(row);
+            await db.execute(
+              "INSERT INTO content_sync_cache(cache_key,payload) VALUES($1,$2) ON CONFLICT(cache_key) DO UPDATE SET payload=excluded.payload",
+              [row.cacheKey, JSON.stringify(parsed)],
+            );
+            count += 1;
+          }
+          return count;
+        });
+        return {
+          handled: true,
+          result: { value: compacted, effects: {} } satisfies DbMutationEnvelope<number>,
+        };
+      }
+
+      if (command === "db_content_sync_complete_absent_incoming_migrations") {
+        const serverUrl = normalizeContentServerUrl(args.serverUrl as string);
+        const operationIds = (args.operationIds ?? []) as string[];
+        const completed = await options.runTransaction(async (db) => {
+          const hasNovelTable = await db.select<{ name: string }[]>(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='novel'",
+          );
+          if (!hasNovelTable.length) return [] as string[];
+          const seen = new Set<string>();
+          const finished: string[] = [];
+          for (const opId of operationIds) {
+            if (seen.has(opId)) continue;
+            seen.add(opId);
+            const key = receiptKey(serverUrl, opId);
+            const found = await db.select<{ cacheKey: string; payload: string }[]>(
+              "SELECT cache_key AS cacheKey,payload FROM content_sync_cache WHERE cache_key=$1",
+              [key],
+            );
+            if (!found[0]) continue;
+            const record = parseStoredIncoming(found[0]);
+            if (
+              !record.lineage.active ||
+              !record.lineage.fullDecisionCoverage ||
+              record.status === "completed" ||
+              record.status === "inactive"
+            ) {
+              continue;
+            }
+            const present = await db.select<{ found: number }[]>(
+              "SELECT EXISTS(SELECT 1 FROM novel WHERE plugin_id=$1 AND (path=$2 OR (source_novel_id IS NOT NULL AND source_novel_id=$3))) AS found",
+              [record.source.pluginId, record.source.novelPath, record.source.novelId],
+            );
+            if (sqliteBoolean(present[0]?.found)) continue;
+            await saveIncomingMigrationInTestDb(db, {
+              ...record,
+              status: "completed",
+              error: undefined,
+            });
+            finished.push(opId);
+          }
+          return finished;
+        });
+        return {
+          handled: true,
+          result: { value: completed, effects: {} } satisfies DbMutationEnvelope<string[]>,
         };
       }
 

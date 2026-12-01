@@ -6,7 +6,14 @@ import { getDb, runDatabaseTransaction } from "../../test/sql/client";
 import { contentServerRequest, ContentServerError, ContentServerTransportError } from "./client";
 import { publishNovelMigrationSourceHold } from "./deletion-exclusions";
 import { applyIncomingNovelMigration, repairCompletedIncomingMigrationCovers } from "./incoming-novel-migration";
-import { getIncomingMigrationCursor, incomingMigrationFromLineage, listIncomingMigrations, saveIncomingMigration, type WorkMigrationLineage } from "./migration-feed-state";
+import {
+  getIncomingMigrationCursor,
+  incomingMigrationFromLineage,
+  listIncomingMigrations,
+  saveIncomingMigration,
+  workMigrationSummaryFromLineage,
+  type WorkMigrationLineage,
+} from "./migration-feed-state";
 import { resolveIncomingNovelMigration, syncIncomingNovelMigrations } from "./migration-feed";
 import { commitIncomingMigrationInDb } from "../../test/mock-novel-merge-ipc";
 
@@ -384,6 +391,71 @@ describe("received migration synchronization", () => {
     expect(await syncIncomingNovelMigrations(server, "token")).toEqual({ applied: 0, pending: 0 });
     const payloadReads = vi.mocked(invoke).mock.calls.filter(call => call[0] === "db_content_sync_read_incoming_migrations");
     expect(payloadReads).toHaveLength(0);
+  });
+
+  it("uses summary pagination and fast-path batch completion when server advertises workMigrationFeedSummaryVersion", async () => {
+    sqlite.exec("CREATE TABLE novel(id INTEGER PRIMARY KEY, plugin_id TEXT NOT NULL, path TEXT NOT NULL, source_novel_id TEXT)");
+    remote = Array.from({ length: 12 }, (_, index) => {
+      const seq = index + 1;
+      const item = edge("a", "b", seq);
+      item.sourceWork.id = seq.toString(16).padStart(64, "0");
+      item.sourceWork.identity = { pluginId: "a", novelId: `work-${seq}`, novelPath: `/a/${seq}` };
+      item.sourceWork.metadata.identity = { ...item.sourceWork.identity };
+      item.deletedSource.revision = item.sourceWork.revision;
+      item.targetWork.id = (seq + 100).toString(16).padStart(64, "0");
+      item.targetWork.identity = { pluginId: "b", novelId: `work-${seq}`, novelPath: `/b/${seq}` };
+      item.targetWork.metadata.identity = { ...item.targetWork.identity };
+      return item;
+    });
+    // Local device owns only work #3; the other 11 sources are absent locally.
+    sqlite.prepare("INSERT INTO novel(id, plugin_id, path, source_novel_id) VALUES(1, 'a', '/a/3', 'work-3')").run();
+
+    vi.mocked(contentServerRequest).mockImplementation(async (_server, path) => {
+      if (path === "/capabilities") {
+        return { workMigrationLineageVersion: 1, workMigrationFeedSummaryVersion: 1 } as never;
+      }
+      if (path.startsWith("/work-migrations?")) {
+        const params = new URL("https://content.test" + path).searchParams;
+        const after = Number(params.get("after"));
+        const limit = Number(params.get("limit") ?? "100");
+        const view = params.get("view");
+        const ordered = remote.filter(item => item.sequence > after).sort((l, r) => l.sequence - r.sequence);
+        const slice = ordered.slice(0, limit);
+        const items = view === "summary" ? slice.map(workMigrationSummaryFromLineage) : structuredClone(slice);
+        return {
+          items,
+          cursor: slice.length ? slice.at(-1)!.sequence : after,
+          hasMore: ordered.length > slice.length,
+        } as never;
+      }
+      const parsedUrl = new URL("https://content.test" + path);
+      const operation = decodeURIComponent(parsedUrl.pathname.slice("/work-migrations/".length));
+      const view = parsedUrl.searchParams.get("view");
+      const entry = remote.find(item => item.operationId === operation);
+      if (!entry) throw new ContentServerError(404);
+      if (view === "summary") return workMigrationSummaryFromLineage(entry) as never;
+      if (view === "replay") {
+        const lean = structuredClone(entry);
+        for (const mapping of lean.mappings) delete mapping.targetInventory;
+        return lean as never;
+      }
+      return structuredClone(entry) as never;
+    });
+
+    expect(await syncIncomingNovelMigrations(server, "token")).toEqual({ applied: 12, pending: 0 });
+    const calls = vi.mocked(contentServerRequest).mock.calls.map(call => String(call[1]));
+    expect(calls).toEqual([
+      "/capabilities",
+      "/work-migrations?after=0&limit=100&view=summary",
+      `/work-migrations/${remote[2]!.operationId}?view=replay`,
+      `/work-migrations/${remote[2]!.operationId}?view=summary`,
+    ]);
+    expect(applyIncomingNovelMigration).toHaveBeenCalledOnce();
+    const commitArg = vi.mocked(applyIncomingNovelMigration).mock.calls[0]![3].incomingMigrationCommit;
+    expect("mappings" in commitArg.chain[0]!).toBe(false);
+    expect((await listIncomingMigrations(server, true)).every(item => item.status === "completed")).toBe(true);
+    const maxPayload = (sqlite.prepare("SELECT MAX(length(payload)) AS len FROM content_sync_cache").get() as { len: number }).len;
+    expect(maxPayload).toBeLessThan(1024);
   });
 });
 

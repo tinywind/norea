@@ -81,7 +81,10 @@ function serializeWorkDeletionExclusions(exclusions: ReadonlyMap<string, number 
   return Object.fromEntries(exclusions);
 }
 
-async function readMigrationWorkHolds(server: string): Promise<Set<string>> {
+async function readMigrationWorkHolds(
+  server: string,
+  includePendingTargets = true,
+): Promise<Set<string>> {
   const held = new Set<string>();
   for (const job of await listNovelMigrations(normalizeContentServerUrl(server), true)) held.add(serverWorkDeletionKey(job.source));
   const incoming = await listIncomingMigrationSummaries(server, true);
@@ -89,10 +92,13 @@ async function readMigrationWorkHolds(server: string): Promise<Set<string>> {
   for (const record of incoming) {
     if (record.status === "inactive") continue;
     held.add(serverWorkDeletionKey(record.source));
-    const successors = bySource.get(record.lineage.sourceWork.id) ?? [];
-    successors.push(record);
-    bySource.set(record.lineage.sourceWork.id, successors);
+    if (includePendingTargets) {
+      const successors = bySource.get(record.lineage.sourceWork.id) ?? [];
+      successors.push(record);
+      bySource.set(record.lineage.sourceWork.id, successors);
+    }
   }
+  if (!includePendingTargets) return held;
   // Pending recipients must not upload their old target metadata or payloads before replay succeeds.
   // Follow every reachable target even when a conflicting or incomplete chain needs review.
   const targets = incoming.filter(record => record.status !== "completed" && record.status !== "inactive").map(record => record.lineage.targetWork);
@@ -146,12 +152,23 @@ export function publishNovelMigrationSourceHold(server: string, identity: Pick<P
   }
 }
 
+export interface ServerWorkDeletionExclusionOptions {
+  /**
+   * Pending incoming migration targets are held during uploads so recipients do not overwrite
+   * server targets before replay finishes. Pull/open flows can set this to `false` to download
+   * active targets while still honoring retired source holds and explicit deletion exclusions.
+   */
+  includePendingMigrationTargets?: boolean;
+}
+
 export async function withServerWorkDeletionExclusions<T>(
   server: string,
   operation: (excluded: ReadonlySet<string>, scope: ServerWorkDeletionScope) => Promise<T>,
+  options: ServerWorkDeletionExclusionOptions = {},
 ): Promise<T> {
   const normalizedServer = normalizeContentServerUrl(server);
   const key = workCacheKey(normalizedServer);
+  const includePendingTargets = options.includePendingMigrationTargets ?? true;
   const observer: WorkDeletionObserver = {
     excluded: new Set<string>(),
     liveAdded: new Set<string>(),
@@ -164,7 +181,7 @@ export async function withServerWorkDeletionExclusions<T>(
     await workDeletionWrites.get(key);
     const saved = await readWorkDeletionExclusionsCache(normalizedServer);
     for (const directory of parseWorkDeletionExclusions(saved).keys()) observer.excluded.add(directory);
-    for (const directory of await readMigrationWorkHolds(normalizedServer)) {
+    for (const directory of await readMigrationWorkHolds(normalizedServer, includePendingTargets)) {
       observer.excluded.add(directory);
       observer.migrationHolds.add(directory);
     }

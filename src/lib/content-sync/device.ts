@@ -25,6 +25,7 @@ export interface ContentCapabilities {
   workOverrideVersion?: number;
   workOverrideCoverVersion?: number;
   changeOverrideCursorVersion?: number;
+  workMigrationFeedSummaryVersion?: number;
 }
 
 interface RegisteredDevice { id: string; deviceName: string }

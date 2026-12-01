@@ -542,3 +542,54 @@ it("does not infer a legacy revocation from shared work identities without an op
   } as IncomingMigrationSummary]);
   expect((await resolveServerNovelTarget("http://server", work)).migrated).toBe(true);
 });
+
+it("pulls an active target work even while an incoming migration targeting it is pending or blocked, while still blocking retired sources", async () => {
+  const targetIdentity = { pluginId: "target-source", novelId: "target-book", novelPath: "/target-book" };
+  const targetMeta: NovelMetadataV1 = {
+    schemaVersion: 1,
+    identity: targetIdentity,
+    novel: { name: "Target Book", author: null, artist: null, summary: null, status: null, rating: null, genres: null, isLocal: false },
+    cover: null,
+    chapters: {},
+  };
+  const targetId = await contentWorkId(targetIdentity);
+  const sourceId = await contentWorkId(metadata.identity);
+  vi.mocked(listIncomingMigrationSummaries).mockResolvedValue([{
+    version: 1,
+    serverUrl: "http://server",
+    operationId: "11111111-2222-3333-4444-555555555555",
+    sequence: 1,
+    source: metadata.identity,
+    target: targetIdentity,
+    status: "pending",
+    lineage: {
+      active: true,
+      sourceWork: { id: sourceId, identity: metadata.identity },
+      targetWork: { id: targetId, identity: targetIdentity },
+    },
+  }]);
+  vi.mocked(contentServerRequest).mockImplementation(async (_server, path) => {
+    if (path === `/works/${targetId}`) {
+      return { id: targetId, revision: "rev-target", sequence: 10, deleted: false, hasCover: false, metadata: targetMeta } as never;
+    }
+    if (path === `/works/${sourceId}`) {
+      return { id: sourceId, revision: "rev-source", sequence: 10, deleted: false, hasCover: false, metadata } as never;
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  vi.mocked(installStoredNovelMetadata).mockResolvedValue({
+    metadata: targetMeta,
+    directory: "contents/target-source/target-book",
+    coverBytes: null,
+    syncFile: { pluginId: "target-source", path: "/target-book", directory: "contents/target-source/target-book", fingerprint: "fp", revision: 1 },
+  });
+  vi.mocked(findNovelBySource).mockImplementation(async (pluginId, path) => {
+    if (pluginId === "target-source" && path === "/target-book") {
+      return { id: 901, sourceNovelId: "target-book", isLocal: false } as never;
+    }
+    return null;
+  });
+
+  await expect(refreshServerNovel({ serverUrl: "http://server", workId: targetId }, false)).resolves.toBe(901);
+  await expect(refreshServerNovel({ serverUrl: "http://server", workId: sourceId }, false)).rejects.toMatchObject({ status: 410 });
+});

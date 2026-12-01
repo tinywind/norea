@@ -96,20 +96,6 @@ where
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
-fn serialize_js_number<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
-    if !value.is_finite() {
-        return Err(serde::ser::Error::custom("number must be finite"));
-    }
-    if value.fract() == 0.0
-        && *value >= -(MAX_SAFE_INT_I64 as f64)
-        && *value <= (MAX_SAFE_INT_I64 as f64)
-    {
-        serializer.serialize_i64(if *value == 0.0 { 0 } else { *value as i64 })
-    } else {
-        serializer.serialize_f64(*value)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChapterPayloadDigestDto {
@@ -183,60 +169,12 @@ pub struct WorkMigrationSnapshotDto {
     pub chapters: Vec<WorkMigrationSnapshotChapterDto>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MigrationLineageWorkDto {
+pub struct WorkMigrationSummaryWorkDto {
     pub id: String,
     pub revision: String,
     pub identity: WorkMetadataIdentityDto,
-    pub metadata: NovelMetadataV1Dto,
-    pub cover_sha256: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MigrationLineageChapterDto {
-    pub id: String,
-    pub revision: String,
-    pub chapter_path: String,
-    pub chapter_number: Option<String>,
-    #[serde(serialize_with = "serialize_js_number")]
-    pub position: f64,
-    pub name: String,
-    pub complete: bool,
-    pub available: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MigrationLineageChapterDecisionDto {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub discard_source_content: Option<bool>,
-    pub source_chapter_path: String,
-    pub source_chapter_number: Option<String>,
-    pub target_chapter_path: Option<String>,
-    pub target_chapter_number: Option<String>,
-    pub source_metadata_verified: bool,
-    pub target_metadata_verified: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MigrationLineageMappingDecisionDto {
-    #[serde(rename = "copy-source")]
-    CopySource,
-    #[serde(rename = "keep-target")]
-    KeepTarget,
-    #[serde(rename = "delete-source")]
-    DeleteSource,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MigrationLineageMappingDto {
-    pub source: MigrationLineageChapterDto,
-    pub decision: MigrationLineageMappingDecisionDto,
-    pub target: Option<MigrationLineageChapterDto>,
-    pub target_inventory: Option<ChapterPayloadInventoryDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,18 +184,16 @@ pub struct MigrationLineageDeletedSourceDto {
     pub sequence: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WorkMigrationLineageDto {
+pub struct WorkMigrationSummaryDto {
     pub sequence: i64,
     pub operation_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_operation_id: Option<String>,
-    pub source_work: MigrationLineageWorkDto,
-    pub target_work: MigrationLineageWorkDto,
+    pub source_work: WorkMigrationSummaryWorkDto,
+    pub target_work: WorkMigrationSummaryWorkDto,
     pub deleted_source: MigrationLineageDeletedSourceDto,
-    pub mappings: Vec<MigrationLineageMappingDto>,
-    pub chapter_decisions: Vec<MigrationLineageChapterDecisionDto>,
     pub full_decision_coverage: bool,
     pub active: bool,
 }
@@ -272,7 +208,7 @@ pub enum IncomingMigrationStatusDto {
     Inactive,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IncomingMigrationRecordDto {
     pub version: i64,
@@ -282,7 +218,7 @@ pub struct IncomingMigrationRecordDto {
     pub source: WorkMetadataIdentityDto,
     pub target: WorkMetadataIdentityDto,
     pub status: IncomingMigrationStatusDto,
-    pub lineage: WorkMigrationLineageDto,
+    pub lineage: WorkMigrationSummaryDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -1021,13 +957,13 @@ pub struct ReleaseMigratedTargetWorkDto {
     pub novel_path: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IncomingMigrationCommitDto {
     pub server_url: String,
     pub expected_operation_id: String,
     pub expected_sequence: i64,
-    pub chain: Vec<WorkMigrationLineageDto>,
+    pub chain: Vec<WorkMigrationSummaryDto>,
     #[serde(default)]
     pub release_target_work: Option<ReleaseMigratedTargetWorkDto>,
 }
@@ -1579,8 +1515,8 @@ impl Serialize for CanonicalLineageProof<'_> {
     }
 }
 
-pub fn immutable_lineage_proof(lineage: &WorkMigrationLineageDto) -> Result<[u8; 32], String> {
-    let raw = serde_json::to_value(lineage)
+pub fn immutable_summary_proof(summary: &WorkMigrationSummaryDto) -> Result<[u8; 32], String> {
+    let raw = serde_json::to_value(summary)
         .map_err(|err| format!("db novel merge: encode lineage proof: {err}"))?;
     let Some(obj) = raw.as_object() else {
         return Err(
@@ -1712,7 +1648,7 @@ pub async fn commit_incoming_migration_in_tx(
                 "The received work migration chain changed before its local commit.".to_string(),
             );
         }
-        if immutable_lineage_proof(&saved_record.lineage)? != immutable_lineage_proof(edge)? {
+        if immutable_summary_proof(&saved_record.lineage)? != immutable_summary_proof(edge)? {
             return Err(
                 "Incoming work migration is invalid: immutable lineage changed. Synchronization was held."
                     .to_string(),

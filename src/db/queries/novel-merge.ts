@@ -2,7 +2,10 @@ import type { ChapterCompositionV1 } from "../../lib/chapter-composition";
 import type { ChapterCompositionPreparedCopy } from "../../lib/chapter-composition-storage";
 import type { ChapterContentType } from "../../lib/chapter-content";
 import type { ChapterPayloadInventory } from "../../lib/chapter-content/inventory";
-import type { WorkMigrationLineage } from "../../lib/content-sync/migration-feed-state";
+import type {
+  WorkMigrationFeedSummary,
+  WorkMigrationLineage,
+} from "../../lib/content-sync/migration-feed-state";
 import type {
   NovelMigrationTargetMetadata,
   WorkMigrationSnapshot,
@@ -30,7 +33,7 @@ export interface IncomingMigrationCommit {
   serverUrl: string;
   expectedOperationId: string;
   expectedSequence: number;
-  chain: readonly WorkMigrationLineage[];
+  chain: readonly (WorkMigrationFeedSummary | WorkMigrationLineage)[];
   releaseTargetWork?: ReleaseMigratedTargetWork;
 }
 

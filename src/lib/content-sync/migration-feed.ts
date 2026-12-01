@@ -5,10 +5,21 @@ import type { InstalledNovelMetadata } from "../work-metadata";
 import { contentServerRequest, ContentServerError, ContentServerTransportError, normalizeContentServerUrl } from "./client";
 import { publishNovelMigrationSourceHold } from "./deletion-exclusions";
 import {
-  getIncomingMigrationCursor, incomingMigrationFromLineage, listIncomingMigrationSummaries,
-  parseWorkMigrationLineage, readIncomingMigration, readIncomingMigrations,
-  rememberIncomingMigrationPage, saveIncomingMigration,
-  type IncomingMigration, type IncomingMigrationSummary, type WorkMigrationLineage,
+  compactIncomingMigrationReceipts,
+  completeAbsentIncomingMigrations,
+  getIncomingMigrationCursor,
+  incomingMigrationFromLineage,
+  listIncomingMigrationSummaries,
+  parseWorkMigrationFeedSummary,
+  parseWorkMigrationLineage,
+  readIncomingMigration,
+  rememberIncomingMigrationPage,
+  saveIncomingMigration,
+  workMigrationSummaryFromLineage,
+  type IncomingMigration,
+  type IncomingMigrationSummary,
+  type WorkMigrationFeedSummary,
+  type WorkMigrationLineage,
 } from "./migration-feed-state";
 import {
   applyIncomingNovelMigration,
@@ -18,6 +29,7 @@ import {
 } from "./incoming-novel-migration";
 
 const PAGE_SIZE = 5;
+const SUMMARY_PAGE_SIZE = 100;
 
 export interface IncomingMigrationSyncResult { applied: number; pending: number; error?: string; retryable?: boolean }
 
@@ -92,11 +104,18 @@ export function resolveIncomingNovelMigration(entry: WorkMigrationLineage, entri
   return { sourceWork: entry.sourceWork, targetWork, chapterDecisions, targetMappings: chain.at(-1)!.mappings, chain };
 }
 
-function pageValue(value: unknown, after: number): { items: WorkMigrationLineage[]; cursor: number; hasMore: boolean } {
-  if (!value || typeof value !== "object" || !("items" in value) || !Array.isArray(value.items) || value.items.length > PAGE_SIZE ||
+function pageValue(
+  value: unknown,
+  after: number,
+  maxItems: number,
+  summaryView: boolean,
+): { items: WorkMigrationFeedSummary[]; cursor: number; hasMore: boolean } {
+  if (!value || typeof value !== "object" || !("items" in value) || !Array.isArray(value.items) || value.items.length > maxItems ||
     !("cursor" in value) || !Number.isSafeInteger(value.cursor) || Number(value.cursor) < after ||
     !("hasMore" in value) || typeof value.hasMore !== "boolean") throw new Error("Invalid work migration page.");
-  const items = value.items.map(parseWorkMigrationLineage);
+  const items = value.items.map(item =>
+    summaryView ? parseWorkMigrationFeedSummary(item) : workMigrationSummaryFromLineage(parseWorkMigrationLineage(item)),
+  );
   let previous = after;
   for (const item of items) {
     if (item.sequence <= previous || item.sequence > Number(value.cursor)) throw new Error("Work migration events are out of order.");
@@ -106,20 +125,28 @@ function pageValue(value: unknown, after: number): { items: WorkMigrationLineage
   return { items, cursor: Number(value.cursor), hasMore: value.hasMore };
 }
 
-async function rememberPage(server: string, items: readonly WorkMigrationLineage[], cursor: number): Promise<void> {
+async function rememberPage(server: string, items: readonly WorkMigrationFeedSummary[], cursor: number): Promise<void> {
   await rememberIncomingMigrationPage(server, items, cursor);
   for (const entry of items) if (entry.active) publishNovelMigrationSourceHold(server, entry.sourceWork.identity);
 }
 
-async function refreshReceivedMigration(server: string, token: string, record: IncomingMigration, assertCurrent: () => void, signal: AbortSignal): Promise<IncomingMigration> {
+async function refreshReceivedMigration(
+  server: string,
+  token: string,
+  record: IncomingMigration,
+  summaryFeed: boolean,
+  assertCurrent: () => void,
+  signal: AbortSignal,
+): Promise<{ record: IncomingMigration; lineage: WorkMigrationLineage }> {
   signal.throwIfAborted(); assertCurrent();
-  const value = await contentServerRequest<unknown>(server, `/work-migrations/${encodeURIComponent(record.operationId)}`, { token, signal });
+  const path = `/work-migrations/${encodeURIComponent(record.operationId)}${summaryFeed ? "?view=replay" : ""}`;
+  const value = await contentServerRequest<unknown>(server, path, { token, signal });
   signal.throwIfAborted(); assertCurrent();
   const entry = parseWorkMigrationLineage(value);
   if (entry.operationId !== record.operationId || entry.sequence < record.sequence) throw new Error("The current work migration history moved backwards.");
   const next = incomingMigrationFromLineage(server, entry, record);
   await saveIncomingMigration(next);
-  return next;
+  return { record: next, lineage: entry };
 }
 
 function collectReachableActiveOperationIds(
@@ -173,20 +200,6 @@ function summaryFromIncomingMigration(record: IncomingMigration): IncomingMigrat
   };
 }
 
-async function resolveSavedIncomingChain(
-  server: string,
-  record: IncomingMigration,
-  summaries: readonly IncomingMigrationSummary[],
-): Promise<ResolvedIncomingNovelMigration> {
-  const reachableIds = collectReachableActiveOperationIds(record.lineage.targetWork.id, summaries)
-    .filter(operationId => operationId !== record.operationId);
-  const reachableRecords = await readIncomingMigrations(server, reachableIds);
-  return resolveIncomingNovelMigration(record.lineage, [
-    record.lineage,
-    ...reachableRecords.map(item => item.lineage),
-  ]);
-}
-
 /** Persist every source hold before ordinary metadata or body uploads can restore an old work. */
 export async function syncIncomingNovelMigrations(
   serverUrl: string,
@@ -197,13 +210,23 @@ export async function syncIncomingNovelMigrations(
 ): Promise<IncomingMigrationSyncResult> {
   const server = normalizeContentServerUrl(serverUrl);
   signal.throwIfAborted(); assertCurrent();
-  const capabilities = await contentServerRequest<{ workMigrationLineageVersion?: number }>(server, "/capabilities", { token, signal });
+  const capabilities = await contentServerRequest<{
+    workMigrationLineageVersion?: number;
+    workMigrationFeedSummaryVersion?: number;
+  }>(server, "/capabilities", { token, signal });
   if (capabilities.workMigrationLineageVersion !== 1) throw new Error("Update the content server before synchronizing work migrations.");
+  const summaryFeed = capabilities.workMigrationFeedSummaryVersion === 1;
+  await compactIncomingMigrationReceipts(server);
   let cursor = await getIncomingMigrationCursor(server);
+  const pageLimit = summaryFeed ? SUMMARY_PAGE_SIZE : PAGE_SIZE;
   for (;;) {
     signal.throwIfAborted(); assertCurrent();
-    const raw = await contentServerRequest<unknown>(server, `/work-migrations?after=${cursor}&limit=${PAGE_SIZE}`, { token, signal });
-    const page = pageValue(raw, cursor);
+    const raw = await contentServerRequest<unknown>(
+      server,
+      `/work-migrations?after=${cursor}&limit=${pageLimit}${summaryFeed ? "&view=summary" : ""}`,
+      { token, signal },
+    );
+    const page = pageValue(raw, cursor, pageLimit, summaryFeed);
     signal.throwIfAborted(); assertCurrent();
     await rememberPage(server, page.items, page.cursor);
     cursor = page.cursor;
@@ -216,34 +239,67 @@ export async function syncIncomingNovelMigrations(
   const pendingSummaries = allSummaries
     .filter(summary => summary.status !== "completed" && summary.status !== "inactive")
     .sort((left, right) => left.sequence - right.sequence);
-  for (const savedSummary of pendingSummaries) {
-    if (savedSummary.status === "blocked" && !retryBlocked && !isRetryableDatabaseError(savedSummary.error)) continue;
+  const eligiblePending = pendingSummaries.filter(
+    summary => !(summary.status === "blocked" && !retryBlocked && !isRetryableDatabaseError(summary.error)),
+  );
+  const completedAbsent = new Set(
+    eligiblePending.length
+      ? await completeAbsentIncomingMigrations(
+          server,
+          eligiblePending.map(summary => summary.operationId),
+        )
+      : [],
+  );
+  for (const operationId of completedAbsent) {
+    applied++;
+    const previous = summariesByOperationId.get(operationId);
+    if (previous) {
+      summariesByOperationId.set(operationId, { ...previous, status: "completed", error: undefined });
+    }
+  }
+  for (const savedSummary of eligiblePending) {
+    if (completedAbsent.has(savedSummary.operationId)) continue;
     const saved = await readIncomingMigration(server, savedSummary.operationId);
     if (!saved || (saved.status === "blocked" && !retryBlocked && !isRetryableDatabaseError(saved.error))) continue;
     let record = saved;
     try {
-      record = await refreshReceivedMigration(server, token, record, assertCurrent, signal);
+      const refreshedRoot = await refreshReceivedMigration(server, token, record, summaryFeed, assertCurrent, signal);
+      record = refreshedRoot.record;
       summariesByOperationId.set(record.operationId, summaryFromIncomingMigration(record));
       if (record.status === "inactive" || record.status === "completed") continue;
-      let resolved = await resolveSavedIncomingChain(server, record, [...summariesByOperationId.values()]);
-      if (resolved.chain.length > 1) {
-        for (const edge of resolved.chain.slice(1)) {
-          const next = await readIncomingMigration(server, edge.operationId);
-          if (!next) throw new Error("A later work migration is not saved locally.");
-          const refreshed = await refreshReceivedMigration(server, token, next, assertCurrent, signal);
-          summariesByOperationId.set(refreshed.operationId, summaryFromIncomingMigration(refreshed));
+      const loadedLineages = new Map<string, WorkMigrationLineage>([
+        [refreshedRoot.lineage.operationId, refreshedRoot.lineage],
+      ]);
+      let resolved: ResolvedIncomingNovelMigration;
+      for (;;) {
+        const reachableIds = collectReachableActiveOperationIds(
+          refreshedRoot.lineage.targetWork.id,
+          [...summariesByOperationId.values()],
+        ).filter(operationId => operationId !== record.operationId);
+        const missingIds = reachableIds.filter(operationId => !loadedLineages.has(operationId));
+        if (!missingIds.length) {
+          resolved = resolveIncomingNovelMigration(refreshedRoot.lineage, [...loadedLineages.values()]);
+          break;
         }
-        resolved = await resolveSavedIncomingChain(server, record, [...summariesByOperationId.values()]);
+        for (const edgeId of missingIds) {
+          const next = await readIncomingMigration(server, edgeId);
+          if (!next) throw new Error("A later work migration is not saved locally.");
+          const refreshedEdge = await refreshReceivedMigration(server, token, next, summaryFeed, assertCurrent, signal);
+          summariesByOperationId.set(refreshedEdge.record.operationId, summaryFromIncomingMigration(refreshedEdge.record));
+          loadedLineages.set(refreshedEdge.lineage.operationId, refreshedEdge.lineage);
+        }
       }
       record = { ...record, status: "pending", error: undefined };
       await saveIncomingMigration(record);
       summariesByOperationId.set(record.operationId, summaryFromIncomingMigration(record));
       const expected = record;
+      const commitChain = resolved.chain.map(workMigrationSummaryFromLineage);
       const assertLineageCurrent = async () => {
         signal.throwIfAborted(); assertCurrent();
         for (const edge of resolved.chain) {
-          const raw = await contentServerRequest<unknown>(server, `/work-migrations/${encodeURIComponent(edge.operationId)}`, { token, signal });
-          const current = parseWorkMigrationLineage(raw);
+          const path = `/work-migrations/${encodeURIComponent(edge.operationId)}${summaryFeed ? "?view=summary" : ""}`;
+          const raw = await contentServerRequest<unknown>(server, path, { token, signal });
+          const current = summaryFeed ? parseWorkMigrationFeedSummary(raw) : parseWorkMigrationLineage(raw);
           if (!current.active || current.sequence !== edge.sequence || current.operationId !== edge.operationId) {
             throw new Error("The server changed this work migration while local data were being prepared.");
           }
@@ -261,7 +317,7 @@ export async function syncIncomingNovelMigrations(
           serverUrl: server,
           expectedOperationId: expected.operationId,
           expectedSequence: expected.sequence,
-          chain: resolved.chain,
+          chain: commitChain,
         },
       });
       if (result) {

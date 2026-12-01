@@ -381,6 +381,8 @@ pub fn run() {
             db::content_sync::db_content_sync_get_incoming_migration_cursor,
             db::content_sync::db_content_sync_save_incoming_migration_cursor,
             db::content_sync::db_content_sync_remember_incoming_migration_page,
+            db::content_sync::db_content_sync_compact_incoming_migrations,
+            db::content_sync::db_content_sync_complete_absent_incoming_migrations,
             db::content_sync::db_content_deletion_list_stored_novel_ids,
             db::content_sync::db_content_deletion_list_downloaded_chapter_ids,
             db::content_sync::db_content_deletion_find_local_novel,

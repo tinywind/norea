@@ -313,5 +313,5 @@ export async function refreshServerNovel(
     });
     window.dispatchEvent(new Event("norea-content-state-changed"));
     return novel.id;
-  }));
+  }, { includePendingMigrationTargets: false }));
 }

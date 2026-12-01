@@ -3,8 +3,10 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDb, runDatabaseTransaction } from "../../test/sql/client";
 import {
+  compactIncomingMigrationReceipts,
   getIncomingMigrationCursor, incomingMigrationFromLineage, INCOMING_MIGRATION_CACHE_PREFIX,
-  listIncomingMigrations, listIncomingMigrationSummaries, parseWorkMigrationLineage,
+  listIncomingMigrations, listIncomingMigrationSummaries, parseWorkMigrationFeedSummary,
+  parseWorkMigrationLineage,
   readIncomingMigration, rememberIncomingMigrationPage,
   saveIncomingMigration, saveIncomingMigrationCursor,
   type IncomingMigration, type WorkMigrationLineage,
@@ -97,13 +99,35 @@ describe("incoming work migration validation", () => {
     expect(parseWorkMigrationLineage(legacy).fullDecisionCoverage).toBe(false);
   });
 
+  it("accepts lean replay mappings without targetInventory while validating targetInventory when present", () => {
+    const input = lineage();
+    const mapping = input.mappings[0]!;
+    if (!mapping.target) throw new Error("Fixture needs a target");
+    delete mapping.targetInventory;
+    const parsed = parseWorkMigrationLineage(input);
+    expect(parsed.mappings[0]!.targetInventory).toBeUndefined();
+    expect(parsed.mappings[0]!.target).toEqual(mapping.target);
+
+    const summary = parseWorkMigrationFeedSummary(input);
+    expect(summary).toEqual({
+      sequence: input.sequence,
+      operationId: input.operationId,
+      sourceWork: { id: input.sourceWork.id, revision: input.sourceWork.revision, identity: input.sourceWork.identity },
+      targetWork: { id: input.targetWork.id, revision: input.targetWork.revision, identity: input.targetWork.identity },
+      deletedSource: input.deletedSource,
+      fullDecisionCoverage: true,
+      active: true,
+    });
+    expect("mappings" in summary).toBe(false);
+  });
+
   it("matches folder aliases by unambiguous chapter number and preserves body-only target inventories", () => {
     const input = lineage();
     const mapping = input.mappings[0]!;
     if (!mapping.target) throw new Error("Fixture needs a target");
     mapping.source.chapterPath = "norea-folder:1";
     mapping.target.chapterPath = "norea-folder:1";
-    mapping.targetInventory.expectedAssetKeys = null;
+    mapping.targetInventory!.expectedAssetKeys = null;
     expect(parseWorkMigrationLineage(input)).toEqual(input);
   });
 
@@ -196,7 +220,7 @@ describe("incoming migration events", () => {
   it("rejects an immutable rewrite and an active-state change without a new event", () => {
     const previous = incomingMigrationFromLineage(server, lineage());
     const changed = lineage();
-    changed.targetWork.metadata.novel.author = "Another author";
+    changed.targetWork.revision = hash("e");
     expect(() => incomingMigrationFromLineage(server, changed, previous)).toThrow("immutable lineage");
     expect(() => incomingMigrationFromLineage(server, { ...lineage(), active: false }, previous)).toThrow("new sequence");
     expect(() => incomingMigrationFromLineage("https://another.test", lineage(), previous)).toThrow("immutable lineage");
@@ -256,7 +280,7 @@ describe("incoming migration receipts", () => {
       sequence: 19,
       targetWork: {
         ...conflictingLineage.targetWork,
-        metadata: { ...conflictingLineage.targetWork.metadata, novel: { ...conflictingLineage.targetWork.metadata.novel, author: "Changed" } },
+        revision: hash("e"),
       },
     };
     await expect(rememberIncomingMigrationPage(server, [validLineage, rewrittenLineage], 19)).rejects.toThrow("immutable lineage");
@@ -286,9 +310,34 @@ describe("incoming migration receipts", () => {
     const record = incomingMigrationFromLineage(server, lineage());
     await saveIncomingMigration(record);
     const changed = lineage();
-    changed.targetWork.metadata.novel.author = "Changed";
+    changed.targetWork.revision = hash("e");
     await expect(saveIncomingMigration(incomingMigrationFromLineage(server, changed))).rejects.toThrow("immutable lineage");
     expect(await listIncomingMigrations(server, true)).toEqual([record]);
+  });
+
+  it("compacts oversized legacy full-lineage receipts into compact summary receipts", async () => {
+    const full = lineage();
+    const record = incomingMigrationFromLineage(server, full);
+    const key = INCOMING_MIGRATION_CACHE_PREFIX + JSON.stringify([server, full.operationId]);
+    const legacy = {
+      ...record,
+      lineage: {
+        ...full,
+        targetWork: {
+          ...full.targetWork,
+          metadata: {
+            ...full.targetWork.metadata,
+            novel: { ...full.targetWork.metadata.novel, summary: "x".repeat(8192) },
+          },
+        },
+      },
+    };
+    sqlite.prepare("INSERT INTO content_sync_cache VALUES(?,?)").run(key, JSON.stringify(legacy));
+    expect(await compactIncomingMigrationReceipts(server)).toBe(1);
+    const stored = sqlite.prepare("SELECT payload FROM content_sync_cache WHERE cache_key=?").get(key) as { payload: string };
+    expect(stored.payload.length).toBeLessThan(1024);
+    expect(await readIncomingMigration(server, full.operationId)).toEqual(record);
+    expect(await compactIncomingMigrationReceipts(server)).toBe(0);
   });
 
   it("does not match another server whose URL only differs at a SQL wildcard", async () => {

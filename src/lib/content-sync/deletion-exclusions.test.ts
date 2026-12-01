@@ -112,6 +112,24 @@ it("holds the final target while an earlier incoming migration remains unresolve
   ]));
 });
 
+it("allows pull scopes to omit pending migration targets while still holding retired and intermediate sources", async () => {
+  const record = (from: string, to: string, status: string) => ({
+    source: { pluginId: from, novelId: "work" }, target: { pluginId: to, novelId: "work" }, status,
+    lineage: { sourceWork: { id: from }, targetWork: { id: to, identity: { pluginId: to, novelId: "work" } } },
+  });
+  vi.mocked(listIncomingMigrationSummaries).mockResolvedValue([
+    record("a", "b", "pending"),
+    record("b", "c", "blocked"),
+  ] as never);
+  await withServerWorkDeletionExclusions("http://server", async excluded => {
+    expect(excluded).toEqual(new Set(["contents/a/work", "contents/b/work", "contents/c/work"]));
+  });
+  await withServerWorkDeletionExclusions("http://server", async excluded => {
+    expect(excluded).toEqual(new Set(["contents/a/work", "contents/b/work"]));
+    expect(excluded.has("contents/c/work")).toBe(false);
+  }, { includePendingMigrationTargets: false });
+});
+
 it("persists an explicit deletion without copying unrelated received holds", async () => {
   const source = { pluginId: "source", novelId: "work" };
   vi.mocked(listIncomingMigrationSummaries).mockResolvedValue([{ source, target: source, status: "completed",

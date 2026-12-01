@@ -9,10 +9,24 @@ import {
   type MigrationWorkIdentity,
 } from "./novel-migration-types";
 
-export interface MigrationLineageWork {
+export interface WorkMigrationSummaryWork {
   id: string;
   revision: string;
   identity: MigrationWorkIdentity;
+}
+
+export interface WorkMigrationFeedSummary {
+  sequence: number;
+  operationId: string;
+  legacyOperationId?: string;
+  sourceWork: WorkMigrationSummaryWork;
+  targetWork: WorkMigrationSummaryWork;
+  deletedSource: { revision: string; sequence: number };
+  fullDecisionCoverage: boolean;
+  active: boolean;
+}
+
+export interface MigrationLineageWork extends WorkMigrationSummaryWork {
   metadata: NovelMetadataV1;
   coverSha256: string | null;
 }
@@ -41,24 +55,18 @@ export interface MigrationLineageChapterDecision {
 export type MigrationLineageMapping = { source: MigrationLineageChapter } & ({
   decision: "copy-source" | "keep-target";
   target: MigrationLineageChapter;
-  targetInventory: ChapterPayloadInventory;
+  targetInventory?: ChapterPayloadInventory;
 } | {
   decision: "delete-source";
   target: null;
-  targetInventory: null;
+  targetInventory?: null;
 });
 
-export interface WorkMigrationLineage {
-  sequence: number;
-  operationId: string;
-  legacyOperationId?: string;
+export interface WorkMigrationLineage extends WorkMigrationFeedSummary {
   sourceWork: MigrationLineageWork;
   targetWork: MigrationLineageWork;
-  deletedSource: { revision: string; sequence: number };
   mappings: MigrationLineageMapping[];
   chapterDecisions: MigrationLineageChapterDecision[];
-  fullDecisionCoverage: boolean;
-  active: boolean;
 }
 
 export const INCOMING_MIGRATION_STATUSES = [
@@ -87,7 +95,7 @@ export interface IncomingMigrationSummary {
 }
 
 export interface IncomingMigration extends IncomingMigrationSummary {
-  lineage: WorkMigrationLineage;
+  lineage: WorkMigrationFeedSummary;
 }
 
 export const INCOMING_MIGRATION_CACHE_PREFIX = "norea-content-incoming-migration:";
@@ -141,6 +149,26 @@ function array(value: unknown): unknown[] {
   return value;
 }
 
+function workIdentity(value: unknown): MigrationWorkIdentity {
+  const input = object(value);
+  const pluginId = text(input.pluginId, "work identity");
+  const novelId = text(input.novelId, "work identity");
+  const novelPath = text(input.novelPath, "work identity");
+  if (pluginId === LOCAL_PLUGIN_ID || /[\u0000-\u001f\u007f]/.test(novelPath)) {
+    return invalid("work identity or metadata");
+  }
+  return { pluginId, novelId, novelPath };
+}
+
+function summaryWork(value: unknown): WorkMigrationSummaryWork {
+  const input = object(value);
+  return {
+    id: hash(input.id),
+    revision: hash(input.revision),
+    identity: workIdentity(input.identity),
+  };
+}
+
 function work(value: unknown): MigrationLineageWork {
   const input = object(value);
   const metadata = parseNovelMetadata(input.metadata);
@@ -178,13 +206,25 @@ function mapping(value: unknown): MigrationLineageMapping {
   const input = object(value);
   const source = chapter(input.source);
   if (input.decision === "delete-source") {
-    if (input.target !== null || input.targetInventory !== null) return invalid("deleted chapter has a target");
-    return { source, decision: "delete-source", target: null, targetInventory: null };
+    if (input.target !== null || (input.targetInventory !== undefined && input.targetInventory !== null)) {
+      return invalid("deleted chapter has a target");
+    }
+    return {
+      source,
+      decision: "delete-source",
+      target: null,
+      ...(input.targetInventory === null ? { targetInventory: null } : {}),
+    };
   }
   if (input.decision !== "copy-source" && input.decision !== "keep-target") return invalid("chapter decision");
   const target = chapter(input.target);
   if (!source.available || !target.available || !target.complete || source.id === target.id) return invalid("unavailable preserved chapter");
-  return { source, decision: input.decision, target, targetInventory: inventory(input.targetInventory) };
+  return {
+    source,
+    decision: input.decision,
+    target,
+    ...(input.targetInventory !== undefined ? { targetInventory: inventory(input.targetInventory) } : {}),
+  };
 }
 
 function decision(value: unknown): MigrationLineageChapterDecision {
@@ -275,6 +315,41 @@ function validateDecisions(lineage: WorkMigrationLineage): void {
   }
 }
 
+/** Parse the compact migration summary returned by `?view=summary` or stored in local receipts. */
+export function parseWorkMigrationFeedSummary(raw: unknown): WorkMigrationFeedSummary {
+  const input = object(raw);
+  const operationId = text(input.operationId, "operation ID", 36);
+  if (!UUID.test(operationId)) return invalid("operation ID");
+  const legacyOperationId = input.legacyOperationId === undefined ? undefined : text(input.legacyOperationId, "legacy operation ID", 36);
+  if (legacyOperationId !== undefined && !UUID.test(legacyOperationId)) return invalid("legacy operation ID");
+  const sourceWork = summaryWork(input.sourceWork);
+  const targetWork = summaryWork(input.targetWork);
+  if (sourceWork.id === targetWork.id ||
+      (sourceWork.identity.pluginId === targetWork.identity.pluginId &&
+       sourceWork.identity.novelId === targetWork.identity.novelId)) {
+    return invalid("source and target work identities");
+  }
+  const deleted = object(input.deletedSource);
+  const deletedSource = { revision: hash(deleted.revision), sequence: sequence(deleted.sequence) };
+  if (deletedSource.revision !== sourceWork.revision) return invalid("source retirement revision");
+  return {
+    sequence: sequence(input.sequence),
+    operationId,
+    ...(legacyOperationId === undefined ? {} : { legacyOperationId }),
+    sourceWork,
+    targetWork,
+    deletedSource,
+    fullDecisionCoverage: flag(input.fullDecisionCoverage),
+    active: flag(input.active),
+  };
+}
+
+export function workMigrationSummaryFromLineage(
+  lineage: WorkMigrationFeedSummary | WorkMigrationLineage,
+): WorkMigrationFeedSummary {
+  return parseWorkMigrationFeedSummary(lineage);
+}
+
 /** Parse the durable server proof before it can suppress imports or move local work. */
 export function parseWorkMigrationLineage(raw: unknown): WorkMigrationLineage {
   const input = object(raw);
@@ -308,7 +383,7 @@ export function parseWorkMigrationLineage(raw: unknown): WorkMigrationLineage {
 
 function parseIncoming(raw: unknown): IncomingMigration {
   const input = object(raw);
-  const lineage = parseWorkMigrationLineage(input.lineage);
+  const lineage = parseWorkMigrationFeedSummary(input.lineage);
   if (input.version !== 1 || input.operationId !== lineage.operationId || input.sequence !== lineage.sequence ||
       canonical(input.source) !== canonical(lineage.sourceWork.identity) || canonical(input.target) !== canonical(lineage.targetWork.identity) ||
       typeof input.status !== "string" || !(INCOMING_MIGRATION_STATUSES as readonly string[]).includes(input.status) ||
@@ -322,17 +397,21 @@ function parseIncoming(raw: unknown): IncomingMigration {
   };
 }
 
-function immutable(lineage: WorkMigrationLineage): string {
+function immutable(lineage: WorkMigrationFeedSummary): string {
   // Event sequence/active state evolves through the migration feed. legacyOperationId
   // is compatibility metadata that older servers did not publish initially and may
-  // be backfilled later; the actual source/target/mapping proof remains immutable.
+  // be backfilled later; the actual source/target/revision proof remains immutable.
   const { sequence: _sequence, active: _active, legacyOperationId: _legacyOperationId, ...proof } = lineage;
   return canonical(proof);
 }
 
-export function incomingMigrationFromLineage(server: string, entry: WorkMigrationLineage, previous?: IncomingMigration): IncomingMigration {
+export function incomingMigrationFromLineage(
+  server: string,
+  entry: WorkMigrationFeedSummary | WorkMigrationLineage,
+  previous?: IncomingMigration,
+): IncomingMigration {
   const serverUrl = normalizeContentServerUrl(server);
-  const lineage = parseWorkMigrationLineage(entry);
+  const lineage = workMigrationSummaryFromLineage(entry);
   const current = previous && parseIncoming(previous);
   const previousLegacyOperationId = current?.lineage.legacyOperationId;
   if (current && (current.serverUrl !== serverUrl || current.operationId !== lineage.operationId ||
@@ -442,15 +521,37 @@ export async function saveIncomingMigrationCursor(server: string, cursor: number
 
 export async function rememberIncomingMigrationPage(
   server: string,
-  items: readonly WorkMigrationLineage[],
+  items: readonly (WorkMigrationFeedSummary | WorkMigrationLineage)[],
   cursor: number,
 ): Promise<void> {
   const serverUrl = normalizeContentServerUrl(server);
   sequence(cursor, true);
-  const validated = items.map(parseWorkMigrationLineage);
+  const validated = items.map(workMigrationSummaryFromLineage);
   await invokeDbMutation("db_content_sync_remember_incoming_migration_page", {
     serverUrl,
     items: validated,
     cursor,
   });
+}
+
+export async function compactIncomingMigrationReceipts(server: string): Promise<number> {
+  const serverUrl = normalizeContentServerUrl(server);
+  return invokeDbMutation<number>("db_content_sync_compact_incoming_migrations", {
+    serverUrl,
+  });
+}
+
+export async function completeAbsentIncomingMigrations(
+  server: string,
+  operationIds: readonly string[],
+): Promise<string[]> {
+  if (!operationIds.length) return [];
+  const serverUrl = normalizeContentServerUrl(server);
+  return invokeDbMutation<string[]>(
+    "db_content_sync_complete_absent_incoming_migrations",
+    {
+      serverUrl,
+      operationIds: [...operationIds],
+    },
+  );
 }

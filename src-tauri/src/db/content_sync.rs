@@ -13,11 +13,11 @@ use super::novel::{
     NovelDetailRecordDto,
 };
 use super::novel_merge::{
-    immutable_lineage_proof, is_valid_chapter_payload_inventory,
+    immutable_summary_proof, is_valid_chapter_payload_inventory,
     normalize_content_server_url_strict, record_pending_novel_merge_in_tx,
     ChapterPayloadInventoryDto, ExplicitSourceContentDiscardDto, IncomingMigrationRecordDto,
     IncomingMigrationStatusDto, NovelMigrationTargetMetadataDto, RecordPendingNovelMergeInputDto,
-    WorkMigrationLineageDto, WorkMigrationSnapshotDto, INCOMING_MIGRATION_CACHE_PREFIX,
+    WorkMigrationSnapshotDto, WorkMigrationSummaryDto, INCOMING_MIGRATION_CACHE_PREFIX,
     NOVEL_MIGRATION_CACHE_PREFIX,
 };
 use super::tx::{with_write_tx, MetadataRoot, TxContext, TxOptions};
@@ -1237,9 +1237,11 @@ pub async fn read_incoming_migrations_in_conn(
     Ok(entries)
 }
 
-fn merge_lineage_into_previous_owned(
+const LEGACY_INCOMING_RECEIPT_COMPACTION_BYTES: i64 = 4096;
+
+fn merge_summary_into_previous_owned(
     server_url: &str,
-    lineage: WorkMigrationLineageDto,
+    lineage: WorkMigrationSummaryDto,
     previous: Option<IncomingMigrationRecordDto>,
 ) -> Result<IncomingMigrationRecordDto, String> {
     if lineage.operation_id.is_empty() {
@@ -1253,7 +1255,7 @@ fn merge_lineage_into_previous_owned(
             "Incoming work migration is invalid: sequence. Synchronization was held.".to_string(),
         );
     }
-    let next_proof = immutable_lineage_proof(&lineage)?;
+    let next_proof = immutable_summary_proof(&lineage)?;
 
     let mut preserved_status = if lineage.active {
         IncomingMigrationStatusDto::Pending
@@ -1266,7 +1268,7 @@ fn merge_lineage_into_previous_owned(
         let (prev_server, prev_op, prev_seq, prev_status) = validate_incoming_record_shape(&prev)?;
         if prev_server != server_url
             || prev_op != lineage.operation_id
-            || immutable_lineage_proof(&prev.lineage)? != next_proof
+            || immutable_summary_proof(&prev.lineage)? != next_proof
             || (prev.lineage.legacy_operation_id.is_some()
                 && prev.lineage.legacy_operation_id != lineage.legacy_operation_id)
         {
@@ -1368,8 +1370,8 @@ pub async fn save_incoming_migration_owned_in_tx(
         let (prev_server, prev_op, prev_seq, prev_status) = validate_incoming_record_shape(&prev)?;
         if prev_server != server_url
             || prev_op != operation_id
-            || immutable_lineage_proof(&prev.lineage)?
-                != immutable_lineage_proof(&proposed.lineage)?
+            || immutable_summary_proof(&prev.lineage)?
+                != immutable_summary_proof(&proposed.lineage)?
             || (prev.lineage.legacy_operation_id.is_some()
                 && prev.lineage.legacy_operation_id != proposed.lineage.legacy_operation_id)
         {
@@ -1400,6 +1402,119 @@ pub async fn save_incoming_migration_owned_in_tx(
     };
 
     write_incoming_migration_record_in_tx(conn, &key, &selected).await
+}
+
+pub async fn compact_incoming_migration_receipts_in_tx(
+    conn: &mut SqliteConnection,
+    server: &str,
+) -> Result<u64, String> {
+    let server_url = normalize_content_server_url_strict(server, true)?;
+    let prefix = server_receipt_prefix(&server_url);
+    let upper =
+        prefix_upper_bound(&prefix).expect("incoming receipt prefix ends with ASCII comma");
+    let oversized_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT cache_key FROM content_sync_cache \
+         WHERE cache_key >= ?1 AND cache_key < ?2 \
+           AND length(payload) > ?3 \
+         ORDER BY cache_key",
+    )
+    .bind(&prefix)
+    .bind(&upper)
+    .bind(LEGACY_INCOMING_RECEIPT_COMPACTION_BYTES)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|err| format!("db content sync: find oversized incoming migrations: {err}"))?;
+
+    let mut compacted: u64 = 0;
+    for cache_key in oversized_keys {
+        let Some(payload) = sqlx::query_scalar::<_, String>(
+            "SELECT payload FROM content_sync_cache WHERE cache_key = ?1",
+        )
+        .bind(&cache_key)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|err| format!("db content sync: read oversized incoming migration: {err}"))?
+        else {
+            continue;
+        };
+        let mut parsed: IncomingMigrationRecordDto =
+            serde_json::from_str(&payload).map_err(|_| {
+                "Incoming work migration is invalid: stored receipt. Synchronization was held."
+                    .to_string()
+            })?;
+        drop(payload);
+        let (p_srv, p_op, _, _) = validate_incoming_record_shape(&parsed)?;
+        if p_srv != server_url || cache_key != incoming_receipt_key(&p_srv, &p_op) {
+            return Err(
+                "Incoming work migration is invalid: receipt cache identity. Synchronization was held."
+                    .to_string(),
+            );
+        }
+        parsed.server_url = p_srv;
+        write_incoming_migration_record_in_tx(conn, &cache_key, &parsed).await?;
+        compacted += 1;
+    }
+    Ok(compacted)
+}
+
+pub async fn complete_absent_incoming_migrations_in_tx(
+    conn: &mut SqliteConnection,
+    server: &str,
+    operation_ids: &[String],
+) -> Result<Vec<String>, String> {
+    if operation_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let server_url = normalize_content_server_url_strict(server, true)?;
+    let mut seen: HashSet<&str> = HashSet::with_capacity(operation_ids.len());
+    let mut completed: Vec<String> = Vec::new();
+    for op_id in operation_ids {
+        if !seen.insert(op_id.as_str()) {
+            continue;
+        }
+        if !is_uuid_str(op_id) {
+            return Err(
+                "Incoming work migration is invalid: operation ID. Synchronization was held."
+                    .to_string(),
+            );
+        }
+        let key = incoming_receipt_key(&server_url, op_id);
+        let Some(mut record) = load_existing_incoming_migration_in_conn(conn, &key).await? else {
+            continue;
+        };
+        if !record.lineage.active
+            || !record.lineage.full_decision_coverage
+            || !matches!(
+                record.status,
+                IncomingMigrationStatusDto::Pending
+                    | IncomingMigrationStatusDto::Failed
+                    | IncomingMigrationStatusDto::Blocked
+            )
+        {
+            continue;
+        }
+        let source_exists: i64 = sqlx::query_scalar(
+            "SELECT EXISTS( \
+               SELECT 1 FROM novel \
+               WHERE plugin_id = ?1 \
+                 AND (path = ?2 OR (source_novel_id IS NOT NULL AND source_novel_id = ?3)) \
+             )",
+        )
+        .bind(&record.source.plugin_id)
+        .bind(&record.source.novel_path)
+        .bind(&record.source.novel_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|err| format!("db content sync: check incoming migration source novel: {err}"))?;
+        if source_exists != 0 {
+            continue;
+        }
+        record.status = IncomingMigrationStatusDto::Completed;
+        record.error = None;
+        write_incoming_migration_record_in_tx(conn, &key, &record).await?;
+        completed.push(op_id.clone());
+    }
+    Ok(completed)
 }
 
 fn parse_incoming_cursor_payload(payload: &str, server_url: &str) -> Result<i64, String> {
@@ -1479,10 +1594,10 @@ pub async fn save_incoming_migration_cursor_in_tx(
     Ok(())
 }
 
-async fn remember_single_incoming_lineage_in_tx(
+async fn remember_single_incoming_summary_in_tx(
     conn: &mut SqliteConnection,
     server_url: &str,
-    entry: WorkMigrationLineageDto,
+    entry: WorkMigrationSummaryDto,
     changed_sources: &mut HashSet<String>,
 ) -> Result<(), String> {
     if entry.operation_id.is_empty() {
@@ -1499,7 +1614,7 @@ async fn remember_single_incoming_lineage_in_tx(
             changed_sources.insert(entry.source_work.id.clone());
         }
     }
-    let merged = merge_lineage_into_previous_owned(server_url, entry, old)?;
+    let merged = merge_summary_into_previous_owned(server_url, entry, old)?;
     let (_, _, _, _) = validate_incoming_record_shape(&merged)?;
     write_incoming_migration_record_in_tx(conn, &key, &merged).await
 }
@@ -1507,16 +1622,14 @@ async fn remember_single_incoming_lineage_in_tx(
 pub async fn remember_incoming_migration_page_items_in_tx(
     conn: &mut SqliteConnection,
     server: &str,
-    items: Vec<WorkMigrationLineageDto>,
+    items: Vec<WorkMigrationSummaryDto>,
     cursor: i64,
 ) -> Result<(), String> {
     let server_url = normalize_content_server_url_strict(server, true)?;
-    // Validate existing receipt headers without materializing multi-MB payloads in memory.
-    let _ = list_incoming_migration_summaries_in_conn(conn, &server_url, true).await?;
 
     let mut changed_sources: HashSet<String> = HashSet::new();
     for entry in items {
-        remember_single_incoming_lineage_in_tx(conn, &server_url, entry, &mut changed_sources)
+        remember_single_incoming_summary_in_tx(conn, &server_url, entry, &mut changed_sources)
             .await?;
     }
 
@@ -3404,7 +3517,7 @@ pub async fn db_content_sync_save_incoming_migration_cursor(
 pub async fn db_content_sync_remember_incoming_migration_page(
     db: State<'_, AppDatabase>,
     server_url: String,
-    items: Vec<WorkMigrationLineageDto>,
+    items: Vec<WorkMigrationSummaryDto>,
     cursor: i64,
 ) -> Result<DbMutationEnvelope<()>, String> {
     with_write_tx(
@@ -3417,6 +3530,47 @@ pub async fn db_content_sync_remember_incoming_migration_page(
         move |conn, _ctx| {
             Box::pin(async move {
                 remember_incoming_migration_page_items_in_tx(conn, &server_url, items, cursor).await
+            })
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_compact_incoming_migrations(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+) -> Result<DbMutationEnvelope<u64>, String> {
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..TxOptions::default()
+        },
+        move |conn, _ctx| {
+            Box::pin(async move { compact_incoming_migration_receipts_in_tx(conn, &server_url).await })
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_complete_absent_incoming_migrations(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    operation_ids: Vec<String>,
+) -> Result<DbMutationEnvelope<Vec<String>>, String> {
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..TxOptions::default()
+        },
+        move |conn, _ctx| {
+            Box::pin(async move {
+                complete_absent_incoming_migrations_in_tx(conn, &server_url, &operation_ids).await
             })
         },
     )
@@ -3882,7 +4036,7 @@ mod tests {
         let db = &test.db;
         let mut conn = db.writer().acquire().await.unwrap();
         let server = "https://content.test";
-        let make_lineage = |seq: i64, op: &str, src: (&str, &str), dst: (&str, &str), author: &str| -> WorkMigrationLineageDto {
+        let make_summary = |seq: i64, op: &str, src: (&str, &str), dst: (&str, &str), target_rev: &str| -> WorkMigrationSummaryDto {
             serde_json::from_value(json!({
                 "sequence": seq,
                 "operationId": op,
@@ -3892,57 +4046,21 @@ mod tests {
                 "sourceWork": {
                     "id": src.1.repeat(64),
                     "revision": "a".repeat(64),
-                    "identity": { "pluginId": src.0, "novelId": "work", "novelPath": "/work" },
-                    "metadata": {
-                        "schemaVersion": 1,
-                        "identity": { "pluginId": src.0, "novelId": "work", "novelPath": "/work" },
-                        "novel": {
-                            "name": "Work",
-                            "author": author,
-                            "artist": null,
-                            "summary": null,
-                            "status": null,
-                            "genres": null,
-                            "rating": null,
-                            "isLocal": false
-                        },
-                        "cover": null,
-                        "chapters": {}
-                    },
-                    "coverSha256": null
+                    "identity": { "pluginId": src.0, "novelId": "work", "novelPath": "/work" }
                 },
                 "targetWork": {
                     "id": dst.1.repeat(64),
-                    "revision": "b".repeat(64),
-                    "identity": { "pluginId": dst.0, "novelId": "work", "novelPath": "/work" },
-                    "metadata": {
-                        "schemaVersion": 1,
-                        "identity": { "pluginId": dst.0, "novelId": "work", "novelPath": "/work" },
-                        "novel": {
-                            "name": "Work",
-                            "author": author,
-                            "artist": null,
-                            "summary": null,
-                            "status": null,
-                            "genres": null,
-                            "rating": null,
-                            "isLocal": false
-                        },
-                        "cover": null,
-                        "chapters": {}
-                    },
-                    "coverSha256": null
-                },
-                "mappings": [],
-                "chapterDecisions": []
+                    "revision": target_rev.repeat(64),
+                    "identity": { "pluginId": dst.0, "novelId": "work", "novelPath": "/work" }
+                }
             }))
             .unwrap()
         };
 
         let op1 = "11111111-2222-3333-4444-000000000001";
         let op2 = "11111111-2222-3333-4444-000000000002";
-        let l1 = make_lineage(1, op1, ("alpha", "1"), ("beta", "2"), "Writer");
-        let l2 = make_lineage(2, op2, ("beta", "2"), ("gamma", "3"), "Writer");
+        let l1 = make_summary(1, op1, ("alpha", "1"), ("beta", "2"), "b");
+        let l2 = make_summary(2, op2, ("beta", "2"), ("gamma", "3"), "b");
 
         remember_incoming_migration_page_items_in_tx(&mut conn, server, vec![l1.clone()], 1)
             .await
@@ -3995,8 +4113,8 @@ mod tests {
         assert_eq!(remaining_payloads.len(), 1);
         assert!(remaining_payloads[0].cache_key.contains(op2));
 
-        // Immutable lineage mismatch must still be rejected.
-        let mutated_l1 = make_lineage(3, op1, ("alpha", "1"), ("beta", "2"), "Tampered");
+        // Immutable summary mismatch must still be rejected.
+        let mutated_l1 = make_summary(3, op1, ("alpha", "1"), ("beta", "2"), "f");
         let err = remember_incoming_migration_page_items_in_tx(
             &mut conn,
             server,
@@ -4025,6 +4143,150 @@ mod tests {
             .await
             .unwrap_err();
         assert!(identity_err.contains("receipt cache identity"));
+    }
+
+    #[tokio::test]
+    async fn compact_and_complete_absent_incoming_migrations_preserve_safety_invariants() {
+        let test = open_test_db().await;
+        let mut conn = test.db.writer().acquire().await.unwrap();
+        let server = "https://content.test";
+
+        let op_absent = "11111111-2222-3333-4444-000000000011";
+        let op_present_path = "11111111-2222-3333-4444-000000000012";
+        let op_present_id = "11111111-2222-3333-4444-000000000013";
+        let op_incomplete = "11111111-2222-3333-4444-000000000014";
+        let op_inactive = "11111111-2222-3333-4444-000000000015";
+
+        // Insert one oversized legacy full-lineage receipt (>4 KB) directly to test compaction.
+        let legacy_key = incoming_receipt_key(server, op_absent);
+        let padding = "x".repeat(8192);
+        let legacy_payload = json!({
+            "version": 1,
+            "serverUrl": server,
+            "operationId": op_absent,
+            "sequence": 1,
+            "status": "pending",
+            "source": { "pluginId": "src-a", "novelId": "absent-1", "novelPath": "/absent-1" },
+            "target": { "pluginId": "dst-a", "novelId": "target-1", "novelPath": "/target-1" },
+            "lineage": {
+                "sequence": 1,
+                "operationId": op_absent,
+                "active": true,
+                "fullDecisionCoverage": true,
+                "deletedSource": { "revision": "a".repeat(64), "sequence": 11 },
+                "sourceWork": {
+                    "id": "1".repeat(64),
+                    "revision": "a".repeat(64),
+                    "identity": { "pluginId": "src-a", "novelId": "absent-1", "novelPath": "/absent-1" },
+                    "metadata": { "padding": padding }
+                },
+                "targetWork": {
+                    "id": "2".repeat(64),
+                    "revision": "b".repeat(64),
+                    "identity": { "pluginId": "dst-a", "novelId": "target-1", "novelPath": "/target-1" },
+                    "metadata": { "padding": "y".repeat(4096) }
+                },
+                "mappings": [],
+                "chapterDecisions": []
+            }
+        });
+        sqlx::query("INSERT INTO content_sync_cache(cache_key, payload) VALUES (?1, ?2)")
+            .bind(&legacy_key)
+            .bind(legacy_payload.to_string())
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+
+        let compacted = compact_incoming_migration_receipts_in_tx(&mut conn, server)
+            .await
+            .unwrap();
+        assert_eq!(compacted, 1);
+        let stored_len: i64 = sqlx::query_scalar(
+            "SELECT length(payload) FROM content_sync_cache WHERE cache_key = ?1",
+        )
+        .bind(&legacy_key)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert!(stored_len < 1024, "expected compact receipt <1 KB, got {stored_len}");
+        assert_eq!(
+            compact_incoming_migration_receipts_in_tx(&mut conn, server)
+                .await
+                .unwrap(),
+            0
+        );
+
+        let make_summary = |seq: i64, op: &str, src_id: &str, src_path: &str, full: bool, active: bool| -> WorkMigrationSummaryDto {
+            serde_json::from_value(json!({
+                "sequence": seq,
+                "operationId": op,
+                "active": active,
+                "fullDecisionCoverage": full,
+                "deletedSource": { "revision": "a".repeat(64), "sequence": seq + 10 },
+                "sourceWork": {
+                    "id": format!("{seq:064x}"),
+                    "revision": "a".repeat(64),
+                    "identity": { "pluginId": "src-a", "novelId": src_id, "novelPath": src_path }
+                },
+                "targetWork": {
+                    "id": format!("{:064x}", seq + 100),
+                    "revision": "b".repeat(64),
+                    "identity": { "pluginId": "dst-a", "novelId": format!("dst-{seq}"), "novelPath": format!("/dst-{seq}") }
+                }
+            }))
+            .unwrap()
+        };
+
+        remember_incoming_migration_page_items_in_tx(
+            &mut conn,
+            server,
+            vec![
+                make_summary(2, op_present_path, "present-p", "/present-path", true, true),
+                make_summary(3, op_present_id, "present-id", "/other-path", true, true),
+                make_summary(4, op_incomplete, "incomplete-1", "/incomplete-1", false, true),
+                make_summary(5, op_inactive, "inactive-1", "/inactive-1", true, false),
+            ],
+            5,
+        )
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO novel(id, plugin_id, path, source_novel_id, name, in_library) VALUES \
+             (10, 'src-a', '/present-path', 'other-id', 'Path Match', 1), \
+             (11, 'src-a', '/moved-path', 'present-id', 'ID Match', 1)",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        let completed = complete_absent_incoming_migrations_in_tx(
+            &mut conn,
+            server,
+            &[
+                op_absent.to_string(),
+                op_present_path.to_string(),
+                op_present_id.to_string(),
+                op_incomplete.to_string(),
+                op_inactive.to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(completed, vec![op_absent.to_string()]);
+
+        let summaries = list_incoming_migration_summaries_in_conn(&mut conn, server, true)
+            .await
+            .unwrap();
+        let by_op: HashMap<&str, &str> = summaries
+            .iter()
+            .map(|s| (s.operation_id.as_str(), s.status.as_str()))
+            .collect();
+        assert_eq!(by_op.get(op_absent), Some(&"completed"));
+        assert_eq!(by_op.get(op_present_path), Some(&"pending"));
+        assert_eq!(by_op.get(op_present_id), Some(&"pending"));
+        assert_eq!(by_op.get(op_incomplete), Some(&"pending"));
+        assert_eq!(by_op.get(op_inactive), Some(&"inactive"));
     }
 
     #[tokio::test]

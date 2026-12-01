@@ -167,6 +167,13 @@ Pending work migrations, migration receipts, chapter-number mappings, and chapte
 composition documents are durable state. Restart and retry reuse the recorded
 operation identity rather than creating a new semantic operation.
 
+Incoming migration receipts persist compact summary proofs rather than full
+chapter mappings or target inventories. When the server advertises
+`workMigrationFeedSummaryVersion: 1`, clients paginate with `?view=summary`,
+complete absent-source migrations locally in batches, and fetch `?view=replay`
+only for migrations whose retired source work exists locally. Oversized legacy
+receipts are compacted in place to the summary shape.
+
 Composition and migration state use portable source identities; local row IDs are
 never cross-device identities. Source and target must be different remote works:
 they may use different plugins or distinct provider-owned work IDs under the
