@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { ensureAndroidAllFilesAccess } from "../android-all-files-access";
 import { invalidateAllNovelCoverSources } from "../novel-cover-storage";
 import { isAndroidRuntime, isTauriRuntime } from "../tauri-runtime";
 
@@ -49,6 +50,7 @@ export async function useDefaultChapterMediaStorageRoot(): Promise<string> {
 
 export async function selectChapterMediaStorageRoot(): Promise<string | null> {
   if (isAndroidRuntime()) {
+    await ensureAndroidAllFilesAccess();
     const { cancelWorkMetadataRecovery, startWorkMetadataRecovery } = await import("../../db/client");
     cancelWorkMetadataRecovery();
     try {
