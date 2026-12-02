@@ -74,6 +74,9 @@ internal object AndroidSiteBrowserOwner {
   private val bridges = linkedMapOf<AndroidScraperBridge, String>()
   private val views = linkedMapOf<WebView, String>()
   private var context: Context? = null
+  private var isolatedWorkerSlot: Int? = null
+  private var preferencesName: String = SITE_BROWSER_SESSION_PREFERENCES
+  @Volatile private var workerProxyDrainer: ((Int) -> Boolean)? = null
   private var foreground: Route? = null
   private var foregroundReady = false
   private var foregroundDeferred = false
@@ -90,11 +93,39 @@ internal object AndroidSiteBrowserOwner {
   @JvmStatic
   external fun closeConnections(proxyPort: Int): Boolean
 
+  fun setWorkerProxyDrainer(drainer: ((Int) -> Boolean)?) {
+    workerProxyDrainer = drainer
+  }
+
   fun initialize(context: Context) {
     check(Looper.myLooper() == Looper.getMainLooper()) { "Site browser initialization requires the main thread." }
+    isolatedWorkerSlot?.let { slot ->
+      initializeWorkerProcess(context, slot)
+      return
+    }
     if (Build.VERSION.SDK_INT >= 28) {
       check(Application.getProcessName() == context.packageName) { "Site browsers must use the main application process." }
     }
+    finishInitialize(context)
+  }
+
+  fun initializeWorkerProcess(context: Context, slot: Int) {
+    check(Looper.myLooper() == Looper.getMainLooper()) { "Site browser initialization requires the main thread." }
+    require(slot in 0 until MAX_VPN_DOWNLOAD_WORKERS) { "VPN worker slot is invalid." }
+    if (Build.VERSION.SDK_INT >= 28) {
+      val expectedProcess = "${context.packageName}${androidVpnWorkerProcessSuffix(slot)}"
+      check(Application.getProcessName() == expectedProcess) { "VPN worker browser owner must use its dedicated worker process." }
+    }
+    isolatedWorkerSlot?.let { existing ->
+      check(existing == slot) { "VPN worker browser owner slot mismatch." }
+    }
+    isolatedWorkerSlot = slot
+    preferencesName = androidVpnWorkerSessionPreferencesName(slot)
+    AndroidBrowserEnvironment.initializeWorkerScope(slot)
+    finishInitialize(context)
+  }
+
+  private fun finishInitialize(context: Context) {
     if (this.context != null) return
     this.context = context.applicationContext
     val preferences = preferences()
@@ -167,6 +198,7 @@ internal object AndroidSiteBrowserOwner {
     var failure: Throwable? = null
     handler.post {
       runCatching {
+        check(isolatedWorkerSlot == null) { "Foreground site browser route is only available in the main process." }
         initialize(context)
         val rotate = if (payload.has("rotateFingerprintOnVpnChange")) {
           require(payload.opt("rotateFingerprintOnVpnChange") is Boolean) { "Browser environment policy is invalid." }
@@ -413,7 +445,8 @@ internal object AndroidSiteBrowserOwner {
         val afterCookies: () -> Unit = {
           if (!completed && epoch == transitionEpoch) {
             runCatching {
-              AndroidBrowserEnvironment.configure(checkNotNull(context), next.rotate, changed, identity)
+              val rotateEnvironment = changed || (isolatedWorkerSlot != null && !routeKnown && next.rotate)
+              AndroidBrowserEnvironment.configure(checkNotNull(context), next.rotate, rotateEnvironment, identity)
             }.fold(
               onSuccess = {
                 io.execute {
@@ -483,10 +516,16 @@ internal object AndroidSiteBrowserOwner {
     })
   }
 
-  private fun preferences() = checkNotNull(context).getSharedPreferences(SITE_BROWSER_SESSION_PREFERENCES, Context.MODE_PRIVATE)
+  private fun preferences() = checkNotNull(context).getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
 
   private fun drain(port: Int?) {
-    if (port != null) check(closeConnections(port)) { "Previous site browser connections could not be closed." }
+    if (port == null) return
+    if (isolatedWorkerSlot != null) {
+      val drainer = checkNotNull(workerProxyDrainer) { "Previous site browser connections could not be closed." }
+      check(drainer(port)) { "Previous site browser connections could not be closed." }
+    } else {
+      check(closeConnections(port)) { "Previous site browser connections could not be closed." }
+    }
   }
 
   private fun checkedPort(value: Any?): Int {

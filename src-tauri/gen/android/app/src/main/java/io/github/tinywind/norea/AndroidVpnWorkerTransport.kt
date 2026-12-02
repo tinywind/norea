@@ -18,6 +18,8 @@ internal const val VPN_WORKER_RESPONSE = 2
 internal const val VPN_WORKER_EXECUTION = 3
 internal const val VPN_WORKER_MANUAL_CLOSED = 4
 internal const val VPN_WORKER_TRANSFER_FAILED = 5
+internal const val VPN_WORKER_DRAIN_PROXY = 6
+internal const val VPN_WORKER_DRAIN_PROXY_RESULT = 7
 internal const val VPN_WORKER_REQUEST_LIMIT = 16L * 1024L * 1024L
 internal const val VPN_WORKER_RESPONSE_LIMIT = 256L * 1024L * 1024L
 internal const val VPN_WORKER_MAX_PENDING = 32
@@ -47,7 +49,7 @@ internal class AndroidVpnWorkerTransport(context: Context) {
           require(payload.length.toLong() <= limit) { "VPN worker payload exceeds its byte limit." }
           val bytes = payload.toByteArray(Charsets.UTF_8)
           require(bytes.size.toLong() <= limit) { "VPN worker payload exceeds its byte limit." }
-          check(directory.isDirectory || directory.mkdirs()) { "VPN worker transfer directory is unavailable." }
+          check(directory.isDirectory || directory.mkdirs() || directory.isDirectory) { "VPN worker transfer directory is unavailable." }
           val file = File.createTempFile("payload-", ".json", directory)
           try {
             file.outputStream().use { it.write(bytes) }

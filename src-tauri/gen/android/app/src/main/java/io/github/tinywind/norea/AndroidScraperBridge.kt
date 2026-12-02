@@ -147,15 +147,17 @@ class AndroidScraperBridge(
 
   init {
     AndroidSiteBrowserOwner.register(this, browserOwnerId, mainWebView.context)
-    runCatching {
-      cacheCleanupExecutor.execute {
-        runCatching { deleteLegacyChapterPageCache(legacyChapterPageCache) }
-          .onFailure { error ->
-            Log.w(TAG, "Could not remove legacy chapter page cache", error)
-          }
+    if (profileNamespace == null) {
+      runCatching {
+        cacheCleanupExecutor.execute {
+          runCatching { deleteLegacyChapterPageCache(legacyChapterPageCache) }
+            .onFailure { error ->
+              Log.w(TAG, "Could not remove legacy chapter page cache", error)
+            }
+        }
+      }.onFailure { error ->
+        Log.w(TAG, "Could not schedule legacy chapter page cache cleanup", error)
       }
-    }.onFailure { error ->
-      Log.w(TAG, "Could not schedule legacy chapter page cache cleanup", error)
     }
   }
 

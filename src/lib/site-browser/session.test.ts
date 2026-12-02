@@ -57,6 +57,14 @@ describe("shared site browser session", () => {
     expect(androidScraperResetSiteData).not.toHaveBeenCalled();
   });
 
+  it("routes site data resets to the owning VPN worker when provided", async () => {
+    vi.mocked(androidScraperResetSiteData).mockResolvedValueOnce(undefined);
+    const worker = { rangeId: "range-1", slot: 2, generation: 9 } as const;
+    await resetSourceSiteData("source-a", "https://example.test/chapter/1", worker);
+    expect(androidScraperResetSiteData).toHaveBeenCalledWith("https://example.test", "source-a", worker);
+    expect(clearPersistentSourceCoverCache).toHaveBeenCalledExactlyOnceWith("source-a");
+  });
+
   it("propagates native failure before a recovery can release its hold", async () => {
     vi.mocked(androidScraperResetSiteData).mockRejectedValueOnce(new Error("Browser owner is busy"));
     await expect(resetSourceSiteData("source", "https://example.test")).rejects.toThrow("owner is busy");

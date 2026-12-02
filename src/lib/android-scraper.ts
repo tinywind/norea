@@ -46,11 +46,12 @@ declare global {
 }
 
 let nextRequestId = 1;
-const vpnWorkers = new Map<string, { sourceId: string; worker: VpnDownloadWorkerRef }>();
+const vpnWorkers = new Map<string, { sourceId: string; worker: VpnDownloadWorkerRef; sharedProfile: boolean }>();
 type AndroidScraperMethod = "clearCache" | "clearCookies" | "resetVpnSession" | "resetSiteData" | "currentOrigin" | "currentUrl" | "extract" | "fetch" | "navigate";
 type AndroidWorkerMethod = AndroidScraperMethod | "configureWorker" | "ensureWorker" | "closeWorker" | "showWorker" | "cancel" | "cancelBackground";
 
 const SITE_BROWSER_HIDDEN_DOM_EVENT = "norea-site-browser-hidden";
+const SHARED_DISPATCH_LANE = "shared";
 
 interface SiteDispatch {
   browserAction: boolean;
@@ -59,16 +60,43 @@ interface SiteDispatch {
   start: () => void;
   cancel: () => void;
 }
-let siteDispatchActive = false;
-let siteDispatchBlocked: Error | null = null;
+interface SiteDispatchLane {
+  active: boolean;
+  blocked: Error | null;
+  entries: SiteDispatch[];
+}
 let siteBrowserVisible = false;
 let siteBrowserBridge: AndroidScraperBridge | undefined;
 let siteBrowserHiddenListenerWindow: Window | undefined;
-const siteDispatches: SiteDispatch[] = [];
+const siteDispatchLanes = new Map<string, SiteDispatchLane>();
+
+function siteDispatchLaneKey(queue?: string): string {
+  if (typeof queue === "string" && queue.startsWith("vpn:")) {
+    return vpnWorkers.get(queue)?.sharedProfile === true ? SHARED_DISPATCH_LANE : queue;
+  }
+  return SHARED_DISPATCH_LANE;
+}
+
+function getSiteDispatchLane(laneKey: string): SiteDispatchLane {
+  let lane = siteDispatchLanes.get(laneKey);
+  if (!lane) {
+    lane = { active: false, blocked: null, entries: [] };
+    siteDispatchLanes.set(laneKey, lane);
+  }
+  return lane;
+}
+
+function pruneSiteDispatchLane(laneKey: string): void {
+  if (laneKey === SHARED_DISPATCH_LANE) return;
+  const lane = siteDispatchLanes.get(laneKey);
+  if (lane && !lane.active && !lane.blocked && lane.entries.length === 0) {
+    siteDispatchLanes.delete(laneKey);
+  }
+}
 
 function handleSiteBrowserHidden(): void {
   siteBrowserVisible = false;
-  drainSiteDispatches();
+  drainSiteDispatches(SHARED_DISPATCH_LANE);
 }
 
 function syncAndroidSiteBrowserTracking(): void {
@@ -89,19 +117,24 @@ function syncAndroidSiteBrowserTracking(): void {
   }
 }
 
-function isSiteDispatchDeferred(entry: SiteDispatch): boolean {
+function isSiteDispatchDeferred(laneKey: string, entry: SiteDispatch): boolean {
   return (
+    laneKey === SHARED_DISPATCH_LANE &&
     siteBrowserVisible &&
     !entry.browserAction &&
     entry.queue === "immediate"
   );
 }
 
-function drainSiteDispatches(): void {
-  if (siteDispatchActive) return;
-  const index = siteDispatches.findIndex((entry) => !isSiteDispatchDeferred(entry));
-  if (index < 0) return;
-  const [next] = siteDispatches.splice(index, 1);
+function drainSiteDispatches(laneKey: string): void {
+  const lane = siteDispatchLanes.get(laneKey);
+  if (!lane || lane.active) return;
+  const index = lane.entries.findIndex((entry) => !isSiteDispatchDeferred(laneKey, entry));
+  if (index < 0) {
+    pruneSiteDispatchLane(laneKey);
+    return;
+  }
+  const [next] = lane.entries.splice(index, 1);
   next?.start();
 }
 
@@ -132,13 +165,13 @@ function siteDispatchPriority(
   return 3;
 }
 
-function enqueueSiteDispatch(entry: SiteDispatch): void {
-  const index = siteDispatches.findIndex((queued) => queued.priority > entry.priority);
-  if (index >= 0) siteDispatches.splice(index, 0, entry);
-  else siteDispatches.push(entry);
+function enqueueSiteDispatch(lane: SiteDispatchLane, entry: SiteDispatch): void {
+  const index = lane.entries.findIndex((queued) => queued.priority > entry.priority);
+  if (index >= 0) lane.entries.splice(index, 0, entry);
+  else lane.entries.push(entry);
 }
 
-/** One native site operation at a time, including its transport diagnostic window. */
+/** One native site operation at a time per browser process lane, including its transport diagnostic window. */
 function withSiteDispatch<T>(
   run: () => Promise<T>,
   signal?: AbortSignal,
@@ -148,6 +181,8 @@ function withSiteDispatch<T>(
 ): Promise<T> {
   syncAndroidSiteBrowserTracking();
   if (signal?.aborted) return Promise.reject(requestAbortedError());
+  const laneKey = siteDispatchLaneKey(queue);
+  const lane = getSiteDispatchLane(laneKey);
   return new Promise<T>((resolve, reject) => {
     let started = false;
     const entry: SiteDispatch = {
@@ -156,33 +191,34 @@ function withSiteDispatch<T>(
       priority,
       cancel: () => {
         if (started) return;
-        const index = siteDispatches.indexOf(entry);
-        if (index >= 0) siteDispatches.splice(index, 1);
+        const index = lane.entries.indexOf(entry);
+        if (index >= 0) lane.entries.splice(index, 1);
         signal?.removeEventListener("abort", entry.cancel);
+        pruneSiteDispatchLane(laneKey);
         reject(requestAbortedError());
       },
       start: () => {
         started = true;
         signal?.removeEventListener("abort", entry.cancel);
-        siteDispatchActive = true;
+        lane.active = true;
         let result: Promise<T>;
         try {
-          if (siteDispatchBlocked) throw siteDispatchBlocked;
+          if (lane.blocked) throw lane.blocked;
           if (signal?.aborted) throw requestAbortedError();
           result = run();
         } catch (error) {
           result = Promise.reject(error);
         }
         const finish = () => {
-          siteDispatchActive = false;
-          drainSiteDispatches();
+          lane.active = false;
+          drainSiteDispatches(laneKey);
         };
         void result.then(value => { finish(); resolve(value); }, error => { finish(); reject(error); });
       },
     };
     signal?.addEventListener("abort", entry.cancel, { once: true });
-    enqueueSiteDispatch(entry);
-    drainSiteDispatches();
+    enqueueSiteDispatch(lane, entry);
+    drainSiteDispatches(laneKey);
   });
 }
 
@@ -284,13 +320,14 @@ function callNative<T>(
       if (cancellation) return;
       cancellation = error;
       window.clearTimeout(timeoutId);
+      const laneKey = siteDispatchLaneKey(typeof payload.queue === "string" ? payload.queue : undefined);
       // Keep the dispatch lease until native cancellation acknowledges cleanup.
-      // A missing acknowledgement blocks later site requests until a route reset.
+      // A missing acknowledgement blocks later site requests on that browser lane until reset/close.
       cleanupTimeoutId = window.setTimeout(() => {
         pending.delete(id);
         cleanup();
         if (method === "navigate") siteBrowserVisible = false;
-        siteDispatchBlocked = new Error("The previous site browser request did not finish cancelling. Reset the VPN browser session before continuing.");
+        getSiteDispatchLane(laneKey).blocked = new Error("The previous site browser request did not finish cancelling. Reset the VPN browser session before continuing.");
         reject(error);
       }, 35_000);
       try {
@@ -299,7 +336,7 @@ function callNative<T>(
         pending.delete(id);
         cleanup();
         if (method === "navigate") siteBrowserVisible = false;
-        siteDispatchBlocked = new Error("The previous site browser request could not be cancelled. Reset the VPN browser session before continuing.");
+        getSiteDispatchLane(laneKey).blocked = new Error("The previous site browser request could not be cancelled. Reset the VPN browser session before continuing.");
         reject(error);
       }
     };
@@ -369,7 +406,9 @@ export function cancelAndroidScraperExecutor(
   executor: ScraperExecutorId,
 ): boolean {
   if (!isAndroidRuntime() || typeof window === "undefined") return false;
-  for (const entry of [...siteDispatches]) if (entry.queue === executor) entry.cancel();
+  for (const lane of siteDispatchLanes.values()) {
+    for (const entry of [...lane.entries]) if (entry.queue === executor) entry.cancel();
+  }
   if (executor.startsWith("vpn:")) {
     const sourceId = vpnWorkers.get(executor)?.sourceId;
     if (!sourceId) return false;
@@ -388,7 +427,7 @@ export function cancelAndroidScraperExecutor(
 
 export async function androidConfigureVpnDownloadWorker(
   worker: VpnDownloadWorkerRef,
-  configuration: { sourceId: string; profileId: string; profileHash: string; proxyPort: number },
+  configuration: { sourceId: string; profileId: string; profileHash: string; proxyPort: number; sharedProfile?: boolean },
 ): Promise<void> {
   const queue = vpnWorkerQueue(worker);
   if (!Number.isInteger(configuration.proxyPort) || configuration.proxyPort < 1 || configuration.proxyPort > 65_535) {
@@ -396,42 +435,86 @@ export async function androidConfigureVpnDownloadWorker(
   }
   if (!configuration.profileId.trim()) throw new Error("Android VPN worker profile identity is invalid.");
   if (!/^[a-f0-9]{64}$/.test(configuration.profileHash)) throw new Error("Android VPN worker profile hash is invalid.");
-  await callNative("configureWorker", { ...configuration, slot: worker.slot, generation: worker.generation, queue,
+  const sharedProfile = configuration.sharedProfile === true;
+  if (sharedProfile && worker.slot !== 0) throw new Error("Shared-profile Android VPN worker must use slot 0.");
+  await callNative("configureWorker", { ...configuration, sharedProfile, slot: worker.slot, generation: worker.generation, queue,
     rotateFingerprintOnVpnChange: getDownloadRecoveryPolicy().rotateFingerprintOnVpnChange }, 70_000);
-  vpnWorkers.set(queue, { sourceId: configuration.sourceId, worker: { ...worker } });
+  vpnWorkers.set(queue, { sourceId: configuration.sourceId, worker: { ...worker }, sharedProfile });
 }
 
 export async function androidCloseVpnDownloadWorker(worker: VpnDownloadWorkerRef, sourceId: string): Promise<void> {
   const queue = vpnWorkerQueue(worker);
+  const existing = vpnWorkers.get(queue);
   try {
     await callNative("closeWorker", { queue, sourceId }, 70_000);
   } finally {
     vpnWorkers.delete(queue);
+    if (existing && !existing.sharedProfile) {
+      const lane = siteDispatchLanes.get(queue);
+      if (lane) {
+        for (const entry of [...lane.entries]) entry.cancel();
+        lane.blocked = null;
+        pruneSiteDispatchLane(queue);
+      }
+    } else {
+      const shared = siteDispatchLanes.get(SHARED_DISPATCH_LANE);
+      if (shared) {
+        for (const entry of [...shared.entries]) {
+          if (entry.queue === queue) entry.cancel();
+        }
+      }
+    }
   }
 }
 
 export async function androidEnsureVpnDownloadWorker(
   worker: VpnDownloadWorkerRef,
-  configuration: { sourceId: string; profileId: string; profileHash: string; proxyPort: number },
+  configuration: { sourceId: string; profileId: string; profileHash: string; proxyPort: number; sharedProfile?: boolean },
 ): Promise<void> {
   const queue = vpnWorkerQueue(worker);
-  await callNative("ensureWorker", { ...configuration, slot: worker.slot, generation: worker.generation, queue,
+  const sharedProfile = configuration.sharedProfile ?? vpnWorkers.get(queue)?.sharedProfile ?? false;
+  if (sharedProfile && worker.slot !== 0) throw new Error("Shared-profile Android VPN worker must use slot 0.");
+  await callNative("ensureWorker", { ...configuration, sharedProfile, slot: worker.slot, generation: worker.generation, queue,
     rotateFingerprintOnVpnChange: getDownloadRecoveryPolicy().rotateFingerprintOnVpnChange }, 70_000);
-  vpnWorkers.set(queue, { sourceId: configuration.sourceId, worker: { ...worker } });
+  vpnWorkers.set(queue, { sourceId: configuration.sourceId, worker: { ...worker }, sharedProfile });
 }
 
 export async function androidScraperResetVpnSession(): Promise<void> {
   syncAndroidSiteBrowserTracking();
-  for (const entry of [...siteDispatches]) entry.cancel();
+  const shared = siteDispatchLanes.get(SHARED_DISPATCH_LANE);
+  if (shared) {
+    for (const entry of [...shared.entries]) entry.cancel();
+  }
   await callNative("resetVpnSession", {}, 35_000);
-  siteDispatchBlocked = null;
+  if (shared) shared.blocked = null;
   siteBrowserVisible = false;
-  drainSiteDispatches();
+  drainSiteDispatches(SHARED_DISPATCH_LANE);
 }
 
-export async function androidScraperResetSiteData(url: string, sourceId?: string): Promise<void> {
+export async function androidScraperResetSiteData(
+  url: string,
+  sourceId?: string,
+  worker?: VpnDownloadWorkerRef,
+): Promise<void> {
   if (bridge().canResetSiteData?.() !== true) throw new Error("Resetting site data requires an updated Android System WebView.");
-  await withSiteDispatch(() => callNative("resetSiteData", { url, ...(sourceId ? { sourceId } : {}) }, 70_000));
+  if (worker) {
+    const queue = vpnWorkerQueue(worker);
+    const resolvedSourceId = vpnWorkers.get(queue)?.sourceId ?? sourceId;
+    if (!resolvedSourceId?.trim()) throw new Error("A source is required to reset VPN worker site data.");
+    await withSiteDispatch(
+      () => callNative("resetSiteData", { url, sourceId: resolvedSourceId, queue }, 70_000),
+      undefined,
+      queue,
+      siteDispatchPriority("resetSiteData", queue),
+    );
+    return;
+  }
+  await withSiteDispatch(
+    () => callNative("resetSiteData", { url, ...(sourceId ? { sourceId } : {}) }, 70_000),
+    undefined,
+    undefined,
+    siteDispatchPriority("resetSiteData"),
+  );
 }
 
 export async function androidShowVpnDownloadWorker(worker: VpnDownloadWorkerRef, sourceId: string): Promise<void> {
@@ -567,7 +650,7 @@ export function androidScraperHide(): void {
   syncAndroidSiteBrowserTracking();
   bridge().hide();
   siteBrowserVisible = false;
-  drainSiteDispatches();
+  drainSiteDispatches(SHARED_DISPATCH_LANE);
 }
 
 export function androidScraperNavigate(

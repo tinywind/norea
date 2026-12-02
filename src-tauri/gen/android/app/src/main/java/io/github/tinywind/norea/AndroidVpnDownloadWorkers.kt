@@ -17,6 +17,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.webkit.WebViewFeature
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONObject
 
@@ -29,6 +30,9 @@ internal class AndroidVpnDownloadWorkers(
   private data class Pending(val id: String, val method: String, val worker: Worker, val timeout: Runnable)
   private val handler = Handler(Looper.getMainLooper())
   private val transport = AndroidVpnWorkerTransport(activity)
+  private val drainExecutor = Executors.newCachedThreadPool { task ->
+    Thread(task, "NoreaVpnWorkerDrain").apply { isDaemon = true }
+  }
   private val nextTicket = AtomicLong()
   private val submitted = ConcurrentHashMap<Long, String>()
   private val pending = mutableMapOf<Long, Pending>()
@@ -37,10 +41,13 @@ internal class AndroidVpnDownloadWorkers(
   private val workers = arrayOfNulls<Worker>(MAX_VPN_DOWNLOAD_WORKERS)
   private val lastGenerations = LongArray(MAX_VPN_DOWNLOAD_WORKERS)
   private val lastConfigurations = arrayOfNulls<AndroidVpnWorkerConfiguration>(MAX_VPN_DOWNLOAD_WORKERS)
+  private val lastProxyPorts = IntArray(MAX_VPN_DOWNLOAD_WORKERS)
   private var executionActive = false
   @Volatile private var closed = false
 
   private inner class Worker(var configuration: AndroidVpnWorkerConfiguration) : ServiceConnection {
+    val sharedProcess: Boolean = configuration.sharedProfile
+    var previousProxyPort: Int? = null
     var remote: Messenger? = null
     var bound = false
     var ready = false
@@ -150,7 +157,7 @@ internal class AndroidVpnDownloadWorkers(
         return
       }
     }
-    if (method in setOf("extract", "fetch")) {
+    if (method in setOf("extract", "fetch", "resetSiteData")) {
       val bootstrap = bootstrapDecision(worker)
       check(bootstrap != AndroidVpnWorkerBootstrapDecision.REJECT) { "VPN worker task execution anchor is unavailable." }
       addPending(ticket, id, method, worker, json)
@@ -178,9 +185,14 @@ internal class AndroidVpnDownloadWorkers(
       json.opt("slot"), json.opt("generation"),
       json.opt("sourceId") as? String ?: "", json.opt("profileId") as? String ?: "", json.opt("proxyPort"),
       json.optString("profileHash"), json.optBoolean("rotateFingerprintOnVpnChange", false),
+      json.optBoolean("sharedProfile", false),
     )
     json.put("_appOrigin", androidVpnWorkerAppOrigin(webView.url))
-    check(workers.indices.none { it != configuration.slot && workers[it] != null }) { "Only one shared-profile browser worker may run at a time." }
+    if (configuration.sharedProfile) {
+      check(workers.indices.none { it != configuration.slot && workers[it]?.sharedProcess == true }) {
+        "Only one shared-profile browser worker may run at a time."
+      }
+    }
     var previous = workers[configuration.slot]
     if (restoring) {
       require(lastConfigurations[configuration.slot]?.copy(rotateFingerprintOnVpnChange = configuration.rotateFingerprintOnVpnChange) == configuration) { "VPN worker recovery route is stale." }
@@ -199,10 +211,19 @@ internal class AndroidVpnDownloadWorkers(
     }
     check(previous?.manualOpen != true) { "VPN worker manual browser must close before replacing its IP." }
     require(pending.values.none { it.id == id && it.worker !== previous }) { "VPN worker request id is duplicated." }
+    if (previous != null && previous.sharedProcess != configuration.sharedProfile) {
+      val oldOwner = if (previous.sharedProcess) "vpn:${previous.configuration.slot}:${previous.configuration.generation}" else null
+      failWorker(previous, "VPN worker process mode changed.")
+      if (oldOwner != null) AndroidSiteBrowserOwner.release(oldOwner)
+      previous = null
+    }
+    val previousPort = previous?.configuration?.proxyPort ?: lastProxyPorts[configuration.slot].takeIf { it > 0 }
     val worker = previous ?: Worker(configuration).also { workers[configuration.slot] = it }
     cancelPending(worker, "VPN worker reconfigured.")
     lastGenerations[configuration.slot] = configuration.generation
     lastConfigurations[configuration.slot] = configuration
+    lastProxyPorts[configuration.slot] = configuration.proxyPort
+    worker.previousProxyPort = previousPort
     worker.configuration = configuration
     worker.executionBootstrap = AndroidVpnWorkerExecutionBootstrap()
     worker.manualState.beginGeneration(configuration.generation)
@@ -214,7 +235,7 @@ internal class AndroidVpnDownloadWorkers(
     }
     worker.deferredConfiguration = ticket to json.toString()
     if (worker.bound) return
-    val service = androidVpnDownloadWorkerServiceClass(configuration.slot)
+    val service = androidVpnDownloadWorkerServiceClass(configuration.slot, configuration.sharedProfile)
     try {
       val manualActivityFlag = if (Build.VERSION.SDK_INT >= 34) Context.BIND_ALLOW_ACTIVITY_STARTS else 0
       worker.bound = activity.bindService(
@@ -248,6 +269,29 @@ internal class AndroidVpnDownloadWorkers(
       discardPayload(message)
       return
     }
+    if (message.what == VPN_WORKER_DRAIN_PROXY) {
+      val port = message.arg1
+      val drainTicket = message.data.getLong("drainTicket")
+      val replyTo = message.replyTo
+      val allowed = !worker.sharedProcess && (port == worker.configuration.proxyPort || port == worker.previousProxyPort)
+      runCatching {
+        drainExecutor.execute {
+          val drained = allowed && runCatching { AndroidSiteBrowserOwner.closeConnections(port) }.getOrDefault(false)
+          runCatching {
+            replyTo?.send(Message.obtain(null, VPN_WORKER_DRAIN_PROXY_RESULT, if (drained) 1 else 0, 0).apply {
+              data = android.os.Bundle().apply { putLong("drainTicket", drainTicket) }
+            })
+          }
+        }
+      }.onFailure {
+        runCatching {
+          replyTo?.send(Message.obtain(null, VPN_WORKER_DRAIN_PROXY_RESULT, 0, 0).apply {
+            data = android.os.Bundle().apply { putLong("drainTicket", drainTicket) }
+          })
+        }
+      }
+      return
+    }
     if (message.what == VPN_WORKER_MANUAL_CLOSED) {
       if (worker.manualState.apply(message.data.getLong("generation"), message.data.getLong("revision"), false)) {
         val detail = JSONObject(androidVpnWorkerBrowserHiddenDetail(worker.configuration))
@@ -274,8 +318,14 @@ internal class AndroidVpnDownloadWorkers(
           if (request.method == "configureWorker") {
             worker.ready = json.optBoolean("ok") && json.optJSONObject("result")?.optBoolean("configured") == true
             finish(ticket, envelope)
-            if (worker.ready) sendExecutionState(worker) else failWorker(worker, "VPN worker configuration failed.")
+            if (worker.ready) {
+              worker.previousProxyPort = null
+              sendExecutionState(worker)
+            } else {
+              failWorker(worker, "VPN worker configuration failed.")
+            }
           } else if (request.method == "closeWorker") {
+            if (json.optBoolean("ok")) lastProxyPorts[worker.configuration.slot] = 0
             finish(ticket, envelope)
             failWorker(worker, "VPN worker closed.")
           } else {
@@ -391,6 +441,7 @@ internal class AndroidVpnDownloadWorkers(
       if (submitted.remove(ticket) != null) resolve(id, workerError("VPN worker bridge destroyed."))
     }
     workers.filterNotNull().forEach { failWorker(it, "VPN worker bridge destroyed.") }
+    drainExecutor.shutdownNow()
     transport.close()
   }
 

@@ -532,7 +532,7 @@ describe("automatic VPN run admission", () => {
   async function startTwoRanges(runtime: typeof import("./vpn-download-runtime")) {
     await runtime.startVpnDownloadRun(options);
     await interceptChapterDownloadBatch({ jobs, title: "Restarted work" })!.materialized;
-    await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(2));
     const plan = runtime.getVpnDownloadRuntimeSnapshot().plans[0]!;
     return { plan, automatic: plan.ranges[0]!, manual: plan.ranges[1]! };
   }
@@ -544,8 +544,8 @@ describe("automatic VPN run admission", () => {
     const restored = await restartProcess();
     await restored.initializeVpnDownloadRuntime();
     try {
-      await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(2));
-      expect(boundary.enqueue.mock.calls[1]![0].id).toBe(8);
+      await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(3));
+      expect(boundary.enqueue.mock.calls[2]![0].id).toBe(8);
       expect(restored.getVpnDownloadRuntimeSnapshot().run?.status).toBe("running");
       const ranges = restored.getVpnDownloadRuntimeSnapshot().plans[0]!.ranges;
       expect(ranges.find(range => range.id === automatic.id)).toMatchObject({ phase: "running", userPaused: false });
@@ -648,7 +648,7 @@ describe("automatic VPN run admission", () => {
     const restored = await restartProcess();
     await restored.initializeVpnDownloadRuntime(); await tick();
     try {
-      expect(boundary.enqueue).toHaveBeenCalledTimes(1);
+      expect(boundary.enqueue).toHaveBeenCalledTimes(2);
       expect(restored.getVpnDownloadRuntimeSnapshot().run?.status).toBe("interrupted");
       expect(restored.getVpnDownloadRuntimeSnapshot().plans[0]!.ranges.every(range => range.pauseReason === "automatic-off")).toBe(true);
     } finally { await restored.cancelVpnDownloadRun(); }
@@ -661,11 +661,11 @@ describe("automatic VPN run admission", () => {
     const restored = await restartProcess();
     await restored.initializeVpnDownloadRuntime(); await tick();
     try {
-      expect(boundary.enqueue).toHaveBeenCalledTimes(1);
+      expect(boundary.enqueue).toHaveBeenCalledTimes(2);
       expect(restored.getVpnDownloadRuntimeSnapshot().run?.status).toBe("interrupted");
       expect(restored.getVpnDownloadRuntimeSnapshot().plans[0]!.ranges.find(range => range.id === automatic.id)).toMatchObject({ phase: "paused", pauseReason: "interrupted" });
       await restored.resumeVpnDownloadRun();
-      await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(4));
     } finally { await restored.cancelVpnDownloadRun(); }
   });
 
@@ -684,7 +684,7 @@ describe("automatic VPN run admission", () => {
     } finally { await restored.cancelVpnDownloadRun(); }
   });
 
-  it("restores one shared-browser worker after restart while a failing foreground reconnect holds one assigned profile", async () => {
+  it("fills every worker slot after restart while a failing foreground reconnect holds one assigned profile", async () => {
     const pool = Array.from({ length: 19 }, (_, index) => ({
       id: `p${index}`, hash: `hash-p${index}`, ip: `192.0.2.${index + 1}`, protocol: "tcp", approvedAt: index + 1, approvalSequence: index + 1,
     }));
@@ -719,13 +719,14 @@ describe("automatic VPN run admission", () => {
     (await import("../../store/plugin-vpn")).usePluginVpnStore.setState({ enabled: true });
     await restored.initializeVpnDownloadRuntime();
     try {
-      await vi.waitFor(() => expect(boundary.configure).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+      await vi.waitFor(() => expect(boundary.configure).toHaveBeenCalledTimes(10), { timeout: 3_000 });
       await tick();
       const ranges = restored.getVpnDownloadRuntimeSnapshot().plans.flatMap(plan => plan.ranges);
       expect(boundary.connect.mock.calls.map(([, profile]) => profile.id)).not.toContain(foreground.id);
       expect(ranges.filter(range => range.pauseReason === "runtime-error")).toEqual([]);
-      expect(new Set(boundary.configure.mock.calls.map(([, config]) => config.profileId)).size).toBe(1);
-      expect(boundary.enqueue).toHaveBeenCalledTimes(1);
+      expect(new Set(boundary.configure.mock.calls.map(([, config]) => config.profileId)).size).toBe(10);
+      expect(boundary.configure.mock.calls.every(([, config]) => config.sharedProfile === false)).toBe(true);
+      expect(boundary.enqueue).toHaveBeenCalledTimes(10);
     } finally { await restored.cancelVpnDownloadRun(); }
   });
 
@@ -831,11 +832,11 @@ describe("automatic VPN run admission", () => {
     await interceptChapterDownloadBatch({ jobs: [{ ...jobs[0]!, id: 20, novelId: 20 }], title: "Other work" })!.materialized;
     await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledOnce());
     await interceptChapterDownloadBatch({ jobs, title: "Work with a waiter" })!.materialized;
-    await vi.waitFor(() => expect(runtime.getVpnDownloadRuntimeSnapshot().plans).toHaveLength(2));
+    await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(2));
     try {
       await runtime.pauseVpnDownloadWork("source-test", 10);
       window.dispatchEvent(new Event("norea-vpn-profiles-changed")); await tick();
-      expect(boundary.enqueue).toHaveBeenCalledTimes(1);
+      expect(boundary.enqueue).toHaveBeenCalledTimes(2);
       const work = runtime.getVpnDownloadRuntimeSnapshot().plans.find(plan => plan.novelId === 10)!;
       expect(work.ranges).toHaveLength(2);
       expect(work.ranges.every(range => range.userPaused && range.pauseReason === "work-paused")).toBe(true);
@@ -909,13 +910,13 @@ describe("automatic VPN run admission", () => {
     const runtime = await import("./vpn-download-runtime");
     await runtime.startVpnDownloadRun(options);
     await interceptChapterDownloadBatch({ jobs, title: "Independently held sibling" })!.materialized;
-    await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(2));
     const plan = runtime.getVpnDownloadRuntimeSnapshot().plans[0]!;
     await runtime.pauseVpnDownloadRange(plan.id, plan.ranges[1]!.id);
     await runtime.pauseVpnDownloadWork("source-test", 10);
     try {
       await runtime.resumeVpnDownloadWork("source-test", 10);
-      await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(3));
       expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]!.ranges[1]).toMatchObject({ userPaused: true, pauseReason: "user-paused" });
     } finally { await runtime.cancelVpnDownloadRun(); }
   });
@@ -1092,18 +1093,18 @@ describe("automatic VPN run admission", () => {
     await runtime.startVpnDownloadRun(options);
     const batch = interceptChapterDownloadBatch({ jobs, title: "Resume active work" })!;
     await batch.materialized;
-    await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(2));
     const plan = runtime.getVpnDownloadRuntimeSnapshot().plans[0]!;
     const [automatic, manual] = plan.ranges;
     try {
       await runtime.pauseVpnDownloadRange(plan.id, manual!.id);
       await runtime.pauseVpnDownloadRun();
       await runtime.resumeVpnDownloadRun();
-      await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(3));
       const ranges = runtime.getVpnDownloadRuntimeSnapshot().plans[0]!.ranges;
       expect(ranges.find(range => range.id === automatic!.id)).toMatchObject({ phase: "running", userPaused: false });
       expect(ranges.find(range => range.id === manual!.id)).toMatchObject({ phase: "paused", userPaused: true });
-      expect(boundary.enqueue.mock.calls[1]![0].id).toBe(8);
+      expect(boundary.enqueue.mock.calls[2]![0].id).toBe(8);
     } finally { await runtime.cancelVpnDownloadRun(); }
   });
 
@@ -1112,7 +1113,7 @@ describe("automatic VPN run admission", () => {
     await runtime.startVpnDownloadRun(options);
     const batch = interceptChapterDownloadBatch({ jobs, title: "Restart paused work" })!;
     await batch.materialized;
-    await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(2));
     const plan = runtime.getVpnDownloadRuntimeSnapshot().plans[0]!;
     const [automatic, manual] = plan.ranges;
     await runtime.pauseVpnDownloadRange(plan.id, manual!.id);
@@ -1125,11 +1126,11 @@ describe("automatic VPN run admission", () => {
     expect(restored.getVpnDownloadRuntimeSnapshot().run?.status).toBe("interrupted");
     try {
       await restored.resumeVpnDownloadRun();
-      await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(3));
       const ranges = restored.getVpnDownloadRuntimeSnapshot().plans[0]!.ranges;
       expect(ranges.find(range => range.id === automatic!.id)).toMatchObject({ phase: "running", userPaused: false });
       expect(ranges.find(range => range.id === manual!.id)).toMatchObject({ phase: "paused", userPaused: true });
-      expect(boundary.enqueue.mock.calls[1]![0].id).toBe(8);
+      expect(boundary.enqueue.mock.calls[2]![0].id).toBe(8);
     } finally { await restored.cancelVpnDownloadRun(); }
   });
 
@@ -1137,7 +1138,7 @@ describe("automatic VPN run admission", () => {
     const runtime = await import("./vpn-download-runtime");
     await runtime.startVpnDownloadRun(options);
     await interceptChapterDownloadBatch({ jobs, title: "Existing plans" })!.materialized;
-    await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(boundary.enqueue).toHaveBeenCalledTimes(2));
     await runtime.pauseVpnDownloadRun();
     vi.resetModules(); boundary.listeners.clear();
     vi.stubGlobal("window", new EventTarget());
@@ -1164,7 +1165,7 @@ describe("automatic VPN run admission", () => {
       const release = await stopping;
       await starting; await tick();
       if (release) release();
-      expect(boundary.connect).toHaveBeenCalledTimes(1);
+      expect(boundary.connect).toHaveBeenCalledTimes(2);
       expect(restored.getVpnDownloadRuntimeSnapshot().run?.status).toBe("paused");
       expect(restored.getVpnDownloadRuntimeSnapshot().plans[0]!.ranges.every(range => range.phase === "paused")).toBe(true);
     } finally { finish(); await starting; await restored.cancelVpnDownloadRun(); }
@@ -1354,11 +1355,54 @@ describe("automatic VPN run admission", () => {
   });
 });
 
-it("limits legacy multi-worker native capability to one shared-browser route", async () => {
+it("recognizes the native ten-worker parallel capability and still supports single-worker-only devices", async () => {
   Object.assign(window, { __NoreaAndroidVpnWorkers: { capabilities: () => JSON.stringify({ supported: true, parallelSupported: true, maxWorkers: 10 }) } });
   const runtime = await import("./vpn-download-runtime");
   await runtime.initializeVpnDownloadRuntime();
-  expect(runtime.getVpnDownloadRuntimeSnapshot().capabilities).toEqual({ supported: true, parallelSupported: false, maxWorkers: 1 });
+  expect(runtime.getVpnDownloadRuntimeSnapshot().capabilities).toEqual({ supported: true, parallelSupported: true, maxWorkers: 10 });
+
+  vi.resetModules();
+  vi.stubGlobal("window", new EventTarget());
+  Object.assign(window, { localStorage, __NoreaAndroidVpnWorkers: { capabilities: () => JSON.stringify({ supported: true, parallelSupported: false, maxWorkers: 1 }) } });
+  const singleOnly = await import("./vpn-download-runtime");
+  await singleOnly.initializeVpnDownloadRuntime();
+  expect(singleOnly.getVpnDownloadRuntimeSnapshot().capabilities).toEqual({ supported: true, parallelSupported: false, maxWorkers: 1 });
+  await expect(singleOnly.startVpnDownloadRun({ workerCount: 2, captchaPolicy: "pause", cloudflarePolicy: "pause" })).rejects.toThrow(/parallel/i);
+});
+
+it("uses sharedProfile and gates on foreground browsing for single-worker runs, while parallel runs use isolated workers concurrently", async () => {
+  const { useSiteBrowserStore } = await import("../../store/site-browser");
+  const runtime = await import("./vpn-download-runtime");
+  useSiteBrowserStore.setState({ visible: true });
+  try {
+    await runtime.startVpnDownloadRun({ workerCount: 1, captchaPolicy: "pause", cloudflarePolicy: "pause" });
+    const singleBatch = interceptChapterDownloadBatch({ jobs: [jobs[0]!], title: "Shared single run" })!;
+    await singleBatch.materialized;
+    await tick();
+    // Single-worker shared-profile mode waits while the foreground site browser is visible.
+    expect(boundary.connect).not.toHaveBeenCalled();
+    useSiteBrowserStore.setState({ visible: false });
+    await vi.waitFor(() => expect(boundary.configure).toHaveBeenCalledTimes(1));
+    expect(boundary.configure.mock.calls[0]![1]).toMatchObject({ sharedProfile: true });
+    boundary.complete.get(8)!();
+    await expect(singleBatch.promise).resolves.toMatchObject({ succeeded: 1 });
+    await runtime.cancelVpnDownloadRun();
+
+    // Parallel mode runs isolated worker processes concurrently even while the foreground site browser is visible.
+    boundary.connect.mockClear();
+    boundary.configure.mockClear();
+    boundary.enqueue.mockClear();
+    useSiteBrowserStore.setState({ visible: true });
+    await runtime.startVpnDownloadRun({ workerCount: 2, captchaPolicy: "pause", cloudflarePolicy: "pause" });
+    const parallelBatch = interceptChapterDownloadBatch({ jobs, title: "Parallel isolated run" })!;
+    await parallelBatch.materialized;
+    await vi.waitFor(() => expect(boundary.configure).toHaveBeenCalledTimes(2));
+    expect(boundary.configure.mock.calls.map(([, config]) => config.sharedProfile)).toEqual([false, false]);
+    expect(boundary.enqueue).toHaveBeenCalledTimes(2);
+    await runtime.cancelVpnDownloadRun();
+  } finally {
+    useSiteBrowserStore.setState({ visible: false });
+  }
 });
 
 describe("VPN download production integration", () => {
@@ -1476,19 +1520,18 @@ describe("VPN download production integration", () => {
       { startChapterId: 8, endChapterId: 2 },
       { startChapterId: 9, endChapterId: 3 },
     ]);
-    await tick();
+    await vi.waitFor(() => expect(boundary.complete.has(8) && boundary.complete.has(9)).toBe(true));
     const plan = runtime.getVpnDownloadRuntimeSnapshot().plans[0]!;
     expect(plan.ranges.map(range => range.chapterIds)).toEqual([[8, 2], [9, 3]]);
     expect(boundary.effects.indexOf("publish")).toBeLessThan(boundary.effects.indexOf("connect:0"));
     expect(boundary.effects.indexOf("configure:0")).toBeLessThan(boundary.effects.indexOf("chapter:8:0"));
     expect(boundary.effects).not.toContain("chapter:2:0");
     expect(boundary.jobs.every(job => job.vpnPlanId === plan.id && job.vpnRangeId)).toBe(true);
-    for (const id of [8, 2, 9, 3]) {
-      await vi.waitFor(() => expect(boundary.complete.has(id)).toBe(true));
-      boundary.complete.get(id)!();
-    }
+    boundary.complete.get(8)!(); boundary.complete.get(9)!();
+    await vi.waitFor(() => expect(boundary.complete.has(2) && boundary.complete.has(3)).toBe(true));
     expect(boundary.effects).toContain("chapter:2:0");
-    expect(boundary.effects).toContain("chapter:3:0");
+    expect(boundary.effects).toContain("chapter:3:1");
+    boundary.complete.get(2)!(); boundary.complete.get(3)!(); await tick();
     await expect(handle.promise).resolves.toEqual({ total: 4, succeeded: 4, failed: 0, cancelled: 0 });
   });
 
@@ -1547,7 +1590,7 @@ describe("VPN download production integration", () => {
   );
 
   it.each(["mode", "worker-count"] as const)(
-    "revalidates a reduced %s during preparation while preserving sequential partitions",
+    "revalidates a reduced %s limit after catalog preparation before publishing two ranges",
     async changedSetting => {
       const runtime = await import("./vpn-download-runtime");
       await initializePausedRun(runtime);
@@ -1561,21 +1604,13 @@ describe("VPN download production integration", () => {
         { startChapterId: 8, endChapterId: 2 },
         { startChapterId: 9, endChapterId: 3 },
       ]);
-      const outcome = changedSetting === "mode" ? expect(starting).rejects.toThrow(/partition limit/i) : expect(starting).resolves.toBeUndefined();
+      const rejected = expect(starting).rejects.toThrow(/worker limit/i);
       await vi.waitFor(() => expect(boundary.catalog).toHaveBeenCalled());
       if (changedSetting === "mode") useVpnDownloadStore.getState().setMode("single");
       else useVpnDownloadStore.getState().setWorkerCount(1);
       release();
-      await outcome;
+      await rejected;
       await tick();
-      if (changedSetting === "worker-count") {
-        expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]?.ranges).toHaveLength(2);
-        expect(boundary.connect).toHaveBeenCalledOnce();
-        const { cancelInterceptedChapterDownloadBatch } = await import("./chapter-download-batch-interceptor");
-        cancelInterceptedChapterDownloadBatch(batch.id);
-        await expect(batch.promise).resolves.toEqual({ total: 4, succeeded: 0, failed: 0, cancelled: 4 });
-        return;
-      }
       expect(boundary.effects).toEqual(["persist-pending"]);
       expect(boundary.plans.size).toBe(0);
       expect(boundary.jobs).toEqual([]);
@@ -1796,8 +1831,8 @@ describe("VPN download production integration", () => {
   });
 
   it.each([
-    { completed: [8, 2], waiting: [9, 3], succeeded: 2, cancelled: 2, heldSlot: 0 },
-    { completed: [8, 2, 9], waiting: [3], succeeded: 3, cancelled: 1, heldSlot: 0 },
+    { completed: [8, 9], waiting: [2, 3], succeeded: 2, cancelled: 2, heldSlot: 0 },
+    { completed: [8, 2, 9], waiting: [3], succeeded: 3, cancelled: 1, heldSlot: 1 },
   ])("preserves $succeeded completed chapters on batch cancellation and waits for worker cleanup", async value => {
     const runtime = await import("./vpn-download-runtime");
     await initializePausedRun(runtime);
@@ -1811,8 +1846,8 @@ describe("VPN download production integration", () => {
       await vi.waitFor(() => expect(boundary.complete.has(id)).toBe(true));
       boundary.complete.get(id)!(); await tick();
     }
-    await vi.waitFor(() => expect(boundary.complete.has(value.waiting[0]!)).toBe(true));
-    const worker: VpnDownloadWorkerRef = boundary.enqueue.mock.calls.at(-1)![1];
+    await vi.waitFor(() => expect(value.waiting.every(id => boundary.complete.has(id))).toBe(true));
+    const worker: VpnDownloadWorkerRef = boundary.enqueue.mock.calls.map(([, worker]) => worker).find(worker => worker.slot === value.heldSlot)!;
     const contexts = await import("./vpn-worker-context");
     let release!: () => void;
     const cleanup = new Promise<void>(resolve => { release = resolve; });
@@ -1829,7 +1864,7 @@ describe("VPN download production integration", () => {
       expect(contexts.getVpnDownloadWorkerContext(`vpn:${worker.slot}:${worker.generation}`)).toEqual(worker);
     } finally { release(); }
     await expect(batch.promise).resolves.toEqual({ total: 4, succeeded: value.succeeded, failed: 0, cancelled: value.cancelled });
-    expect(boundary.enqueue.mock.calls.map(([job]) => job.id).sort()).toEqual([...value.completed, value.waiting[0]!].sort());
+    expect(boundary.enqueue.mock.calls.map(([job]) => job.id).sort()).toEqual([2, 3, 8, 9]);
     expect(boundary.disconnect).toHaveBeenCalledTimes(2);
     expect(contexts.getVpnDownloadWorkerContext(`vpn:${worker.slot}:${worker.generation}`)).toBeUndefined();
     expect(boundary.plans.size).toBe(0);
@@ -1944,7 +1979,7 @@ describe("VPN download production integration", () => {
     }
   });
 
-  it("keeps the shared route occupied during connection despite a larger legacy worker setting", async () => {
+  it("counts a connecting worker against the global limit and wakes a waiting plan when the limit increases", async () => {
     useVpnDownloadStore.setState({ workerCount: 1 });
     const runtime = await import("./vpn-download-runtime");
     await initializePausedRun(runtime);
@@ -1967,15 +2002,12 @@ describe("VPN download production integration", () => {
       expect(boundary.connect).toHaveBeenCalledOnce();
       expect(boundary.enqueue).not.toHaveBeenCalled();
       useVpnDownloadStore.getState().setWorkerCount(2);
-      await tick();
-      expect(boundary.complete.has(9)).toBe(false);
-      expect(boundary.connect).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(boundary.complete.has(9)).toBe(true));
+      expect(boundary.complete.has(8)).toBe(false);
+      expect(boundary.connect.mock.calls.map(([worker]) => worker.slot)).toEqual([0, 1]);
       release();
       await vi.waitFor(() => expect(boundary.complete.has(8)).toBe(true));
-      boundary.complete.get(8)!();
-      await vi.waitFor(() => expect(boundary.complete.has(9)).toBe(true));
-      expect(boundary.connect.mock.calls.map(([worker]) => worker.slot)).toEqual([0, 0]);
-      boundary.complete.get(9)!();
+      boundary.complete.get(8)!(); boundary.complete.get(9)!();
       await expect(Promise.all([first.promise, second.promise])).resolves.toEqual([
         { total: 1, succeeded: 1, failed: 0, cancelled: 0 },
         { total: 1, succeeded: 1, failed: 0, cancelled: 0 },
@@ -2036,24 +2068,28 @@ describe("VPN download production integration", () => {
       [{ startChapterId: 8, endChapterId: 2 }]);
     await runtime.startVpnDownloadDraft(drafts.find(draft => draft.novelId === 20)!.id,
       [{ startChapterId: 9, endChapterId: 3 }]);
-    await vi.waitFor(() => expect(boundary.complete.has(8)).toBe(true));
+    await vi.waitFor(() => expect(boundary.complete.has(8) && boundary.complete.has(9)).toBe(true));
     const { cancelInterceptedChapterDownloadBatch } = await import("./chapter-download-batch-interceptor");
     try {
       if (setting === "mode") useVpnDownloadStore.getState().setMode("single");
       else useVpnDownloadStore.getState().setWorkerCount(1);
       expect(boundary.cancelTask).not.toHaveBeenCalled();
       expect(boundary.close).not.toHaveBeenCalled();
-      expect(boundary.complete.has(9)).toBe(false);
+      boundary.complete.get(9)!();
+      await tick();
+      expect(boundary.complete.has(3)).toBe(false);
+      await vi.waitFor(() => expect(boundary.close).toHaveBeenCalledOnce());
+      expect(boundary.close.mock.calls[0]![0]).toMatchObject({ slot: 1 });
+      expect(boundary.connect).toHaveBeenCalledTimes(2);
       boundary.complete.get(8)!();
       await vi.waitFor(() => expect(boundary.complete.has(2)).toBe(true));
       expect(boundary.complete.has(3)).toBe(false);
       boundary.complete.get(2)!();
-      await vi.waitFor(() => expect(boundary.complete.has(9)).toBe(true));
-      expect(boundary.close.mock.calls[0]![0]).toMatchObject({ slot: 0 });
-      boundary.complete.get(9)!();
       await vi.waitFor(() => expect(boundary.complete.has(3)).toBe(true));
-      expect(boundary.connect.mock.calls.map(([worker]) => worker.slot)).toEqual([0, 0]);
-      expect(boundary.enqueue.mock.calls.map(([job]) => job.id)).toEqual([8, 2, 9, 3]);
+      expect(boundary.connect.mock.calls.map(([worker, profile]) => [worker.slot, profile.id])).toEqual([
+        [0, "profile-a"], [1, "profile-b"], [0, "profile-b"],
+      ]);
+      expect(boundary.enqueue.mock.calls.map(([job]) => job.id)).toEqual([8, 9, 2, 3]);
       boundary.complete.get(3)!();
       await expect(batch.promise).resolves.toEqual({ total: 4, succeeded: 4, failed: 0, cancelled: 0 });
       expect(boundary.cancelTask).not.toHaveBeenCalled();
@@ -2061,7 +2097,7 @@ describe("VPN download production integration", () => {
     } finally { cancelInterceptedChapterDownloadBatch(batch.id); await tick(); }
   });
 
-  it("settles the active task, shared browser and native tunnel before restore locks or settings changes", async () => {
+  it("settles running tasks, both worker browsers and native tunnels before restore locks or settings changes", async () => {
     const runtime = await import("./vpn-download-runtime");
     await initializePausedRun(runtime);
     const batch = interceptChapterDownloadBatch({ jobs, title: "Batch" })!;
@@ -2070,14 +2106,14 @@ describe("VPN download production integration", () => {
       { startChapterId: 8, endChapterId: 2 },
       { startChapterId: 9, endChapterId: 3 },
     ]);
-    await vi.waitFor(() => expect(boundary.complete.has(8)).toBe(true));
+    await vi.waitFor(() => expect(boundary.complete.has(8) && boundary.complete.has(9)).toBe(true));
     let settleTask!: () => void, closeBrowser!: () => void, disconnectTunnel!: () => void, stopNative!: () => void;
     const taskGate = new Promise<void>(resolve => { settleTask = resolve; });
     const browserGate = new Promise<void>(resolve => { closeBrowser = resolve; });
     const tunnelGate = new Promise<void>(resolve => { disconnectTunnel = resolve; });
     const nativeGate = new Promise<void>(resolve => { stopNative = resolve; });
     boundary.settleTask.mockImplementation(async id => { if (id === "task:8") await taskGate; });
-    boundary.close.mockImplementation(async worker => { if (worker.slot === 0) await browserGate; });
+    boundary.close.mockImplementation(async worker => { if (worker.slot === 1) await browserGate; });
     boundary.disconnect.mockImplementation(async worker => { if (worker.slot === 0) await tunnelGate; return { phase: "disabled" }; });
     boundary.stop.mockImplementationOnce(async () => { await nativeGate; });
     installBackupFixture();
@@ -2091,13 +2127,13 @@ describe("VPN download production integration", () => {
       await tick();
       expect(boundary.restoreEffects).toEqual([]);
       expect(backup.readDeviceSettings()).toEqual(previous);
-      expect(boundary.cancelTask).toHaveBeenCalledTimes(1);
-      expect(boundary.close).not.toHaveBeenCalled();
+      expect(boundary.cancelTask).toHaveBeenCalledTimes(2);
+      expect(boundary.close.mock.calls.map(([worker]) => worker.slot)).toEqual([1]);
       expect(() => interceptChapterDownloadBatch({ jobs: [jobs[1]!], title: "Late" })).toThrow(/restore/i);
       const plan = runtime.getVpnDownloadRuntimeSnapshot().plans[0]!;
       await expect(runtime.resumeVpnDownloadRange(plan.id, plan.ranges[0]!.id)).rejects.toThrow(/restore/i);
       settleTask();
-      await vi.waitFor(() => expect(boundary.close).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(boundary.close).toHaveBeenCalledTimes(2));
       expect(boundary.restoreEffects).toEqual([]);
       closeBrowser();
       await tick();
@@ -2110,7 +2146,7 @@ describe("VPN download production integration", () => {
       await finished;
       expect(boundary.restoreEffects).toEqual(["sync-lock", "storage-lock", "database-init", "metadata-stop", "native-restore"]);
       expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]!.ranges.every(range => range.phase === "paused" && !range.userPaused)).toBe(true);
-      expect(boundary.enqueue.mock.calls.map(([job]) => job.id)).toEqual([8]);
+      expect(boundary.enqueue.mock.calls.map(([job]) => job.id)).toEqual([8, 9]);
     } finally {
       settleTask(); closeBrowser(); disconnectTunnel(); stopNative();
       await finished;

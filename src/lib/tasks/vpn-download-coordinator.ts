@@ -241,7 +241,7 @@ export class VpnDownloadCoordinator {
   private scheduled = false;
   private restoring = false;
   private automaticStopEpoch = 0;
-  private workerLimit = 1;
+  private workerLimit = 2;
   private readonly probes = new Set<number>();
   private activeDiscovery?: ActiveDiscovery;
   private readonly connectedProfiles = new Map<string, number>();
@@ -258,9 +258,8 @@ export class VpnDownloadCoordinator {
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_VPN_DOWNLOAD_WORKERS) {
       throw new Error("VPN worker count must be an integer from 1 through 10.");
     }
-    // One shared browser profile has one active proxy route, across every plan.
-    if (this.workerLimit === 1) return;
-    this.workerLimit = 1;
+    if (this.workerLimit === limit) return;
+    this.workerLimit = limit;
     this.schedule();
   }
 

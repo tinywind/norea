@@ -1,9 +1,11 @@
 package io.github.tinywind.norea
 
+import android.app.ActivityManager
 import android.app.Application
 import android.app.ActivityOptions
 import android.content.Intent
 import android.content.Context
+import android.os.Process
 import android.os.SystemClock
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
@@ -12,11 +14,14 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import androidx.webkit.WebViewCompat
 import org.junit.Assert.assertTrue
@@ -110,6 +115,7 @@ class AndroidVpnWorkerRecoveryDeviceTest {
           .put("profileId", "worker-recovery-proxy")
           .put("proxyPort", proxyPort).put("profileHash", "a".repeat(64))
           .put("rotateFingerprintOnVpnChange", true)
+          .put("sharedProfile", true)
         val configured = request("configureWorker", configuration)
         assertTrue("Initial worker configuration failed: $configured", configured.getBoolean("ok"))
         assertTrue(configured.getJSONObject("result").getBoolean("configured"))
@@ -202,6 +208,157 @@ class AndroidVpnWorkerRecoveryDeviceTest {
         }
         assertTrue("An actual foreground route change must rotate the enabled environment",
           originalEnvironment != environmentPreferences.getString("environment_v1", null))
+      }
+    } finally {
+      instrumentation.runOnMainSync {
+        if (this::workers.isInitialized) workers.destroy()
+        if (this::host.isInitialized) {
+          (host.parent as? ViewGroup)?.removeView(host)
+          host.destroy()
+        }
+        activity?.finish()
+      }
+    }
+  }
+
+  @Test
+  fun runsConcurrentIsolatedWorkersInDedicatedProcessesWithOwnProxyAndEnvironment() {
+    check(context.packageName == "io.github.tinywind.norea.debug") {
+      "Parallel worker process checks require the isolated debug application."
+    }
+    var activity: MainActivity? = null
+    try {
+      val owner = instrumentation.startActivitySync(
+        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ActivityOptions.makeBasic().apply { launchDisplayId = 0 }.toBundle(),
+      ) as MainActivity
+      activity = owner
+      val loaded = CountDownLatch(1)
+      instrumentation.runOnMainSync {
+        session = BridgeSession()
+        val hostUrl = "https://tauri.localhost/worker-parallel-fixture"
+        val hostHtml = """<!doctype html><script>
+          window.__workerRecoveryResults = Object.create(null);
+          window.__noreaAndroidScraperResolve = function(id, envelope) {
+            window.__workerRecoveryResults[id] = JSON.parse(envelope);
+          };
+        </script>""".trimIndent()
+        host = WebView(owner).apply {
+          settings.javaScriptEnabled = true
+          webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+              if (request.url.toString() == hostUrl) {
+                WebResourceResponse("text/html", "UTF-8", hostHtml.byteInputStream())
+              } else super.shouldInterceptRequest(view, request)
+
+            override fun onPageFinished(view: WebView, url: String) {
+              if (url == hostUrl) loaded.countDown()
+            }
+          }
+          loadUrl(hostUrl)
+        }
+        owner.addContentView(host, ViewGroup.LayoutParams(1, 1))
+        workers = AndroidVpnDownloadWorkers(owner, host, session) { true }
+      }
+      assertTrue("The parallel worker host did not load", loaded.await(15, TimeUnit.SECONDS))
+
+      val capabilities = JSONObject(workers.capabilities())
+      assertTrue(capabilities.getBoolean("supported"))
+      assertTrue(capabilities.getBoolean("parallelSupported"))
+      assertEquals(MAX_VPN_DOWNLOAD_WORKERS, capabilities.getInt("maxWorkers"))
+
+      val proxyPort = AndroidSiteBrowserDeviceFixture.foregroundPort()
+      AndroidSiteBrowserDeviceFixture.configure(context, proxyPort)
+      val foregroundCookieOrigin = "https://foreground-shared-parallel-fixture.invalid/"
+      val cookieSet = CountDownLatch(1)
+      instrumentation.runOnMainSync {
+        AndroidSiteBrowserOwner.cookieManager().setCookie(foregroundCookieOrigin, "fg_session=kept; Path=/; Secure") {
+          cookieSet.countDown()
+        }
+      }
+      assertTrue(cookieSet.await(10, TimeUnit.SECONDS))
+
+      val slot0Config = JSONObject()
+        .put("slot", 0).put("generation", 1L)
+        .put("sourceId", "parallel-source-a")
+        .put("profileId", "parallel-profile-a")
+        .put("proxyPort", proxyPort).put("profileHash", "a".repeat(64))
+        .put("rotateFingerprintOnVpnChange", true)
+        .put("sharedProfile", false)
+      val slot1Config = JSONObject()
+        .put("slot", 1).put("generation", 1L)
+        .put("sourceId", "parallel-source-b")
+        .put("profileId", "parallel-profile-b")
+        .put("proxyPort", proxyPort).put("profileHash", "b".repeat(64))
+        .put("rotateFingerprintOnVpnChange", true)
+        .put("sharedProfile", false)
+
+      val configured0 = request("configureWorker", slot0Config)
+      assertTrue("Isolated slot 0 configuration failed: $configured0", configured0.getBoolean("ok"))
+      assertTrue(configured0.getJSONObject("result").getBoolean("configured"))
+
+      val configured1 = request("configureWorker", slot1Config)
+      assertTrue("Isolated slot 1 configuration failed: $configured1", configured1.getBoolean("ok"))
+      assertTrue(configured1.getJSONObject("result").getBoolean("configured"))
+
+      // Neither isolated worker runs in the main process, and the foreground shared profile stays active and untouched.
+      assertNull("Isolated workers must not bind in the main process", AndroidVpnWorkerProcess.service)
+      instrumentation.runOnMainSync {
+        assertTrue("Foreground shared profile must remain loadable while isolated workers run",
+          AndroidSiteBrowserOwner.canLoad(SITE_BROWSER_FOREGROUND_OWNER))
+        assertTrue("Isolated workers must not disturb main-process shared cookies",
+          AndroidSiteBrowserOwner.cookieManager().getCookie(foregroundCookieOrigin).orEmpty().contains("fg_session=kept"))
+      }
+
+      // Verify both dedicated worker processes are running with distinct PIDs and dedicated data directories.
+      val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+      val processes = manager.runningAppProcesses.orEmpty().associate { it.processName to it.pid }
+      val pid0 = processes["${context.packageName}:vpn_download_0"]
+      val pid1 = processes["${context.packageName}:vpn_download_1"]
+      assertTrue("Expected :vpn_download_0 process to be running: ${processes.keys}", pid0 != null && pid0 != Process.myPid())
+      assertTrue("Expected :vpn_download_1 process to be running: ${processes.keys}", pid1 != null && pid1 != Process.myPid())
+      assertNotEquals("Each parallel worker must run in its own OS process", pid0, pid1)
+
+      val dataDir = context.dataDir
+      assertTrue(File(dataDir, "app_webview_${androidVpnWorkerDataDirectorySuffix(0)}").isDirectory)
+      assertTrue(File(dataDir, "app_webview_${androidVpnWorkerDataDirectorySuffix(1)}").isDirectory)
+      val sharedPrefsDir = File(dataDir, "shared_prefs")
+      val slot0EnvFile = File(sharedPrefsDir, "${androidVpnWorkerEnvironmentPreferencesName(0)}.xml")
+      val slot1EnvFile = File(sharedPrefsDir, "${androidVpnWorkerEnvironmentPreferencesName(1)}.xml")
+      assertTrue("Slot 0 environment preferences missing", slot0EnvFile.isFile)
+      assertTrue("Slot 1 environment preferences missing", slot1EnvFile.isFile)
+      assertTrue(File(sharedPrefsDir, "${androidVpnWorkerSessionPreferencesName(0)}.xml").isFile)
+      assertTrue(File(sharedPrefsDir, "${androidVpnWorkerSessionPreferencesName(1)}.xml").isFile)
+      val originalSlot0Env = slot0EnvFile.readText()
+      val originalSlot1Env = slot1EnvFile.readText()
+      assertTrue(originalSlot0Env.contains("environment_v1"))
+      assertTrue(originalSlot1Env.contains("environment_v1"))
+
+      // ensureWorker reuses both active workers and rejects mismatched route identities.
+      assertTrue(request("ensureWorker", slot0Config).getBoolean("result"))
+      assertTrue(request("ensureWorker", slot1Config).getBoolean("result"))
+      assertFalse(request("ensureWorker", JSONObject(slot0Config.toString()).put("profileHash", "f".repeat(64))).getBoolean("ok"))
+
+      // Reconfiguring slot 0 to a new profile hash drains its old proxy through the main process and rotates only slot 0.
+      val slot0Rotated = JSONObject(slot0Config.toString())
+        .put("generation", 2L)
+        .put("profileId", "parallel-profile-c")
+        .put("profileHash", "c".repeat(64))
+      val reconfigured0 = request("configureWorker", slot0Rotated)
+      assertTrue("Slot 0 route transition failed: $reconfigured0", reconfigured0.getBoolean("ok"))
+      assertNotEquals("Slot 0 environment must rotate on VPN profile hash change", originalSlot0Env, slot0EnvFile.readText())
+      assertEquals("Slot 1 environment must stay untouched when slot 0 rotates", originalSlot1Env, slot1EnvFile.readText())
+
+      // Closing both workers drains their proxies via main-process IPC without disturbing the foreground profile.
+      val closed0 = request("closeWorker", JSONObject().put("queue", "vpn:0:2").put("sourceId", "parallel-source-a"))
+      val closed1 = request("closeWorker", JSONObject().put("queue", "vpn:1:1").put("sourceId", "parallel-source-b"))
+      assertTrue("Isolated slot 0 failed to close: $closed0", closed0.getBoolean("ok"))
+      assertTrue("Isolated slot 1 failed to close: $closed1", closed1.getBoolean("ok"))
+
+      instrumentation.runOnMainSync {
+        assertTrue("Closing isolated workers must leave foreground shared profile active",
+          AndroidSiteBrowserOwner.canLoad(SITE_BROWSER_FOREGROUND_OWNER))
+        assertTrue(AndroidSiteBrowserOwner.cookieManager().getCookie(foregroundCookieOrigin).orEmpty().contains("fg_session=kept"))
       }
     } finally {
       instrumentation.runOnMainSync {

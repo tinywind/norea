@@ -16,7 +16,7 @@ class AndroidVpnWorkerPolicyTest {
     AndroidVpnWorkerConfiguration(0, generation, source, profile, 18080, "a".repeat(64))
 
   @Test
-  fun everyWorkerSlotUsesTheSharedMainProcessForItsPrivateServiceAndManualActivity() {
+  fun everyParallelWorkerSlotUsesItsOwnIsolatedProcessWhileSharedWorkerUsesMainProcess() {
     val root = generateSequence(File(".").canonicalFile) { it.parentFile }
       .first { File(it, "src-tauri/gen/android/app/src/main/AndroidManifest.xml").isFile }
     val document = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder()
@@ -30,13 +30,48 @@ class AndroidVpnWorkerPolicyTest {
         val element = (0 until nodes.length).map { nodes.item(it) as org.w3c.dom.Element }
           .single { it.getAttributeNS(android, "name") == name }
         assertEquals("false", element.getAttributeNS(android, "exported"))
-        assertEquals("", element.getAttributeNS(android, "process"))
-        val component = if (kind == "service") androidVpnDownloadWorkerServiceClass(slot) else androidVpnDownloadWorkerActivityClass(slot)
+        assertEquals(androidVpnWorkerProcessSuffix(slot), element.getAttributeNS(android, "process"))
+        val component = if (kind == "service") {
+          androidVpnDownloadWorkerServiceClass(slot, sharedProcess = false)
+        } else {
+          androidVpnDownloadWorkerActivityClass(slot, sharedProcess = false)
+        }
         assertEquals("io.github.tinywind.norea$name", component.name)
         processes.add(element.getAttributeNS(android, "process"))
       }
     }
-    assertEquals(setOf(""), processes)
+    assertEquals((0..9).map { ":vpn_download_$it" }.toSet(), processes)
+    for (kind in listOf("service", "activity")) {
+      val name = ".AndroidVpnDownloadSharedWorker" + if (kind == "service") "Service" else "Activity"
+      val nodes = document.getElementsByTagName(kind)
+      val element = (0 until nodes.length).map { nodes.item(it) as org.w3c.dom.Element }
+        .single { it.getAttributeNS(android, "name") == name }
+      assertEquals("false", element.getAttributeNS(android, "exported"))
+      assertEquals("", element.getAttributeNS(android, "process"))
+      val component = if (kind == "service") {
+        androidVpnDownloadWorkerServiceClass(0, sharedProcess = true)
+      } else {
+        androidVpnDownloadWorkerActivityClass(0, sharedProcess = true)
+      }
+      assertEquals("io.github.tinywind.norea$name", component.name)
+    }
+    assertThrows(IllegalArgumentException::class.java) { androidVpnDownloadWorkerServiceClass(1, sharedProcess = true) }
+    assertThrows(IllegalArgumentException::class.java) { androidVpnDownloadWorkerActivityClass(1, sharedProcess = true) }
+  }
+
+  @Test
+  fun derivesDistinctPerSlotSuffixesAndPreferenceNamesForParallelWorkers() {
+    assertEquals(":vpn_download_0", androidVpnWorkerProcessSuffix(0))
+    assertEquals(":vpn_download_9", androidVpnWorkerProcessSuffix(9))
+    assertEquals("norea_vpn_download_0", androidVpnWorkerDataDirectorySuffix(0))
+    assertEquals("norea_vpn_download_9", androidVpnWorkerDataDirectorySuffix(9))
+    assertEquals("site-browser-session-vpn-0", androidVpnWorkerSessionPreferencesName(0))
+    assertEquals("norea_shared_browser_environment_vpn_9", androidVpnWorkerEnvironmentPreferencesName(9))
+    assertEquals(10, (0..9).map(::androidVpnWorkerDataDirectorySuffix).toSet().size)
+    assertEquals(10, (0..9).map(::androidVpnWorkerSessionPreferencesName).toSet().size)
+    assertEquals(10, (0..9).map(::androidVpnWorkerEnvironmentPreferencesName).toSet().size)
+    assertThrows(IllegalArgumentException::class.java) { androidVpnWorkerProcessSuffix(-1) }
+    assertThrows(IllegalArgumentException::class.java) { androidVpnWorkerDataDirectorySuffix(10) }
   }
 
   @Test
@@ -67,6 +102,10 @@ class AndroidVpnWorkerPolicyTest {
     }
     for (port in listOf<Any?>(0, 65536, "80", 80.0, null)) {
       assertThrows(IllegalArgumentException::class.java) { androidVpnWorkerConfiguration(0, 1, "source", "profile", port, "a".repeat(64)) }
+    }
+    assertTrue(androidVpnWorkerConfiguration(0, 1L, "source", "profile", 18080, "a".repeat(64), sharedProfile = true).sharedProfile)
+    assertThrows(IllegalArgumentException::class.java) {
+      androidVpnWorkerConfiguration(1, 1L, "source", "profile", 18081, "a".repeat(64), sharedProfile = true)
     }
   }
 
@@ -158,6 +197,7 @@ class AndroidVpnWorkerPolicyTest {
   fun commandWhitelistDoesNotExposeCacheBoundsOrArbitraryJavaMethods() {
     assertEquals("scraper.fetch", androidVpnWorkerCapability("fetch"))
     assertEquals("scraper.cancel", androidVpnWorkerCapability("cancelBackground"))
+    assertEquals("scraper.clearCookies", androidVpnWorkerCapability("resetSiteData"))
     for (method in listOf("destroy", "getClass", "clearCache", "setBounds", "hide", "request")) {
       assertThrows(IllegalArgumentException::class.java) { androidVpnWorkerCapability(method) }
     }
@@ -180,6 +220,9 @@ class AndroidVpnWorkerPolicyTest {
     assertFalse(androidVpnWorkerMayExecute("extract", executionActive = false, manualOpen = false))
     assertFalse(androidVpnWorkerMayExecute("fetch", executionActive = false, manualOpen = true))
     assertTrue(androidVpnWorkerMayExecute("extract", executionActive = true, manualOpen = false))
+    assertFalse(androidVpnWorkerMayExecute("resetSiteData", executionActive = false, manualOpen = false))
+    assertFalse(androidVpnWorkerMayExecute("resetSiteData", executionActive = true, manualOpen = true))
+    assertTrue(androidVpnWorkerMayExecute("resetSiteData", executionActive = true, manualOpen = false))
     assertTrue(androidVpnWorkerMayExecute("navigate", executionActive = false, manualOpen = true))
     assertFalse(androidVpnWorkerMayExecute("navigate", executionActive = false, manualOpen = false))
     assertTrue(androidVpnWorkerMayExecute("cancelBackground", executionActive = false, manualOpen = false))
@@ -255,7 +298,7 @@ class AndroidVpnWorkerPolicyTest {
   @Test
   fun capabilityResultRequiresApi28AndProxyOverride() {
     val unsupported = mapOf("supported" to false, "parallelSupported" to false, "maxWorkers" to 0)
-    val supported = mapOf("supported" to true, "parallelSupported" to false, "maxWorkers" to 1)
+    val supported = mapOf("supported" to true, "parallelSupported" to true, "maxWorkers" to MAX_VPN_DOWNLOAD_WORKERS)
     assertEquals(unsupported, androidVpnWorkerCapabilities(27, true))
     assertEquals(unsupported, androidVpnWorkerCapabilities(28, false))
     assertEquals(unsupported, androidVpnWorkerCapabilities(36, false))

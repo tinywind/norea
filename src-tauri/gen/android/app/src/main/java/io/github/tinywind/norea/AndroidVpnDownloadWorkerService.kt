@@ -1,10 +1,12 @@
 package io.github.tinywind.norea
 
 import android.app.Activity
+import android.app.Application
 import android.app.Service
 import android.content.Intent
 import android.content.Context
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -15,44 +17,80 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONObject
 
 internal object AndroidVpnWorkerProcess {
+  private var initializedSlot: Int? = null
+  private var initializedShared: Boolean? = null
   var service: AndroidVpnDownloadWorkerService? = null
 
-  fun initialize(context: Context, slot: Int) {
+  @Synchronized
+  fun initialize(context: Context, slot: Int, sharedProcess: Boolean = false) {
     check(Build.VERSION.SDK_INT >= 28) { "VPN browser workers require Android 9 or newer." }
     require(slot in 0 until MAX_VPN_DOWNLOAD_WORKERS)
-    AndroidSiteBrowserOwner.initialize(context)
+    if (sharedProcess) {
+      require(slot == 0) { "Shared-profile VPN workers must use slot 0." }
+      check(Application.getProcessName() == context.packageName) { "Shared VPN worker must use the main application process." }
+      AndroidSiteBrowserOwner.initialize(context)
+      return
+    }
+    check(Application.getProcessName() == "${context.packageName}${androidVpnWorkerProcessSuffix(slot)}") {
+      "VPN worker process is invalid."
+    }
+    initializedSlot?.let { existing ->
+      check(existing == slot && initializedShared == false) { "VPN worker process identity mismatch." }
+      return
+    }
+    WebView.setDataDirectorySuffix(androidVpnWorkerDataDirectorySuffix(slot))
+    initializedSlot = slot
+    initializedShared = false
+    AndroidSiteBrowserOwner.initializeWorkerProcess(context, slot)
   }
 }
 
-class AndroidVpnDownloadWorker0Service : AndroidVpnDownloadWorkerService(0)
-class AndroidVpnDownloadWorker1Service : AndroidVpnDownloadWorkerService(1)
-class AndroidVpnDownloadWorker2Service : AndroidVpnDownloadWorkerService(2)
-class AndroidVpnDownloadWorker3Service : AndroidVpnDownloadWorkerService(3)
-class AndroidVpnDownloadWorker4Service : AndroidVpnDownloadWorkerService(4)
-class AndroidVpnDownloadWorker5Service : AndroidVpnDownloadWorkerService(5)
-class AndroidVpnDownloadWorker6Service : AndroidVpnDownloadWorkerService(6)
-class AndroidVpnDownloadWorker7Service : AndroidVpnDownloadWorkerService(7)
-class AndroidVpnDownloadWorker8Service : AndroidVpnDownloadWorkerService(8)
-class AndroidVpnDownloadWorker9Service : AndroidVpnDownloadWorkerService(9)
+class AndroidVpnDownloadSharedWorkerService : AndroidVpnDownloadWorkerService(0, sharedProcess = true)
+class AndroidVpnDownloadWorker0Service : AndroidVpnDownloadWorkerService(0, sharedProcess = false)
+class AndroidVpnDownloadWorker1Service : AndroidVpnDownloadWorkerService(1, sharedProcess = false)
+class AndroidVpnDownloadWorker2Service : AndroidVpnDownloadWorkerService(2, sharedProcess = false)
+class AndroidVpnDownloadWorker3Service : AndroidVpnDownloadWorkerService(3, sharedProcess = false)
+class AndroidVpnDownloadWorker4Service : AndroidVpnDownloadWorkerService(4, sharedProcess = false)
+class AndroidVpnDownloadWorker5Service : AndroidVpnDownloadWorkerService(5, sharedProcess = false)
+class AndroidVpnDownloadWorker6Service : AndroidVpnDownloadWorkerService(6, sharedProcess = false)
+class AndroidVpnDownloadWorker7Service : AndroidVpnDownloadWorkerService(7, sharedProcess = false)
+class AndroidVpnDownloadWorker8Service : AndroidVpnDownloadWorkerService(8, sharedProcess = false)
+class AndroidVpnDownloadWorker9Service : AndroidVpnDownloadWorkerService(9, sharedProcess = false)
 
-internal fun androidVpnDownloadWorkerServiceClass(slot: Int): Class<out AndroidVpnDownloadWorkerService> = when (slot) {
-  0 -> AndroidVpnDownloadWorker0Service::class.java
-  1 -> AndroidVpnDownloadWorker1Service::class.java
-  2 -> AndroidVpnDownloadWorker2Service::class.java
-  3 -> AndroidVpnDownloadWorker3Service::class.java
-  4 -> AndroidVpnDownloadWorker4Service::class.java
-  5 -> AndroidVpnDownloadWorker5Service::class.java
-  6 -> AndroidVpnDownloadWorker6Service::class.java
-  7 -> AndroidVpnDownloadWorker7Service::class.java
-  8 -> AndroidVpnDownloadWorker8Service::class.java
-  9 -> AndroidVpnDownloadWorker9Service::class.java
-  else -> throw IllegalArgumentException("VPN worker slot is invalid.")
+internal fun androidVpnDownloadWorkerServiceClass(
+  slot: Int,
+  sharedProcess: Boolean = false,
+): Class<out AndroidVpnDownloadWorkerService> {
+  if (sharedProcess) {
+    require(slot == 0) { "Shared-profile VPN workers must use slot 0." }
+    return AndroidVpnDownloadSharedWorkerService::class.java
+  }
+  return when (slot) {
+    0 -> AndroidVpnDownloadWorker0Service::class.java
+    1 -> AndroidVpnDownloadWorker1Service::class.java
+    2 -> AndroidVpnDownloadWorker2Service::class.java
+    3 -> AndroidVpnDownloadWorker3Service::class.java
+    4 -> AndroidVpnDownloadWorker4Service::class.java
+    5 -> AndroidVpnDownloadWorker5Service::class.java
+    6 -> AndroidVpnDownloadWorker6Service::class.java
+    7 -> AndroidVpnDownloadWorker7Service::class.java
+    8 -> AndroidVpnDownloadWorker8Service::class.java
+    9 -> AndroidVpnDownloadWorker9Service::class.java
+    else -> throw IllegalArgumentException("VPN worker slot is invalid.")
+  }
 }
 
-abstract class AndroidVpnDownloadWorkerService(private val slot: Int) : Service() {
+abstract class AndroidVpnDownloadWorkerService(
+  private val slot: Int,
+  private val sharedProcess: Boolean = false,
+) : Service() {
   private data class Call(val id: String, val method: String)
   private val handler = Handler(Looper.getMainLooper())
   private val lease = AndroidVpnWorkerLease(slot)
@@ -60,13 +98,16 @@ abstract class AndroidVpnDownloadWorkerService(private val slot: Int) : Service(
   private val calls = mutableMapOf<Long, Call>()
   private val requestTickets = mutableMapOf<String, Long>()
   private val deferredNavigations = mutableMapOf<Long, () -> Unit>()
+  private val nextDrainTicket = AtomicLong()
+  private val pendingDrains = ConcurrentHashMap<Long, CompletableFuture<Boolean>>()
   private val transport by lazy { AndroidVpnWorkerTransport(this) }
   private val messenger = Messenger(Handler(Looper.getMainLooper()) { message -> receive(message); true })
   private var client: Messenger? = null
+  @Volatile private var currentClient: Messenger? = null
   private var clientDeath: IBinder.DeathRecipient? = null
   private var receiving = 0
   private var executionActive = false
-  private var destroyed = false
+  @Volatile private var destroyed = false
   private var scraper: AndroidScraperBridge? = null
   private var dummy: WebView? = null
   private var container: FrameLayout? = null
@@ -76,9 +117,10 @@ abstract class AndroidVpnDownloadWorkerService(private val slot: Int) : Service(
   private var browserOwner: String? = null
 
   override fun onCreate() {
-    AndroidVpnWorkerProcess.initialize(this, slot)
+    AndroidVpnWorkerProcess.initialize(this, slot, sharedProcess)
     super.onCreate()
     AndroidVpnWorkerProcess.service = this
+    if (!sharedProcess) AndroidSiteBrowserOwner.setWorkerProxyDrainer(::drainProxyViaMainProcess)
   }
 
   override fun onBind(intent: Intent?): IBinder = messenger.binder
@@ -91,15 +133,46 @@ abstract class AndroidVpnDownloadWorkerService(private val slot: Int) : Service(
   override fun onDestroy() {
     destroyed = true
     releaseClient()
+    if (!sharedProcess) AndroidSiteBrowserOwner.setWorkerProxyDrainer(null)
     transport.close()
     handler.removeCallbacksAndMessages(null)
     if (AndroidVpnWorkerProcess.service === this) AndroidVpnWorkerProcess.service = null
     super.onDestroy()
   }
 
+  private fun drainProxyViaMainProcess(port: Int): Boolean {
+    val destination = currentClient ?: return false
+    if (destroyed) return false
+    val ticket = nextDrainTicket.incrementAndGet()
+    val result = CompletableFuture<Boolean>()
+    pendingDrains[ticket] = result
+    try {
+      val sent = runCatching {
+        destination.send(Message.obtain(null, VPN_WORKER_DRAIN_PROXY, port, 0).apply {
+          replyTo = messenger
+          data = Bundle().apply { putLong("drainTicket", ticket) }
+        })
+      }.isSuccess
+      if (!sent) return false
+      return runCatching { result.get(10, TimeUnit.SECONDS) }.getOrDefault(false)
+    } finally {
+      pendingDrains.remove(ticket)
+    }
+  }
+
+  private fun failPendingDrains() {
+    pendingDrains.keys.toList().forEach { ticket ->
+      pendingDrains.remove(ticket)?.complete(false)
+    }
+  }
+
   private fun receive(message: Message) {
     if (message.sendingUid != Process.myUid() || destroyed) {
       discardPayload(message)
+      return
+    }
+    if (message.what == VPN_WORKER_DRAIN_PROXY_RESULT) {
+      pendingDrains.remove(message.data.getLong("drainTicket"))?.complete(message.arg1 == 1)
       return
     }
     if (message.what == VPN_WORKER_EXECUTION) {
@@ -120,6 +193,7 @@ abstract class AndroidVpnDownloadWorkerService(private val slot: Int) : Service(
     }
     if (client == null) {
       client = reply
+      currentClient = reply
       val death = IBinder.DeathRecipient { handler.post { if (client?.binder == reply.binder) releaseClient() } }
       clientDeath = death
       runCatching { reply.binder.linkToDeath(death, 0) }.onFailure { releaseClient(); discardPayload(message); return }
@@ -210,6 +284,7 @@ abstract class AndroidVpnDownloadWorkerService(private val slot: Int) : Service(
             else deferredNavigations[ticket] = { if (calls.containsKey(ticket)) bridge.navigate(payload) }
           }
           "clearCookies" -> bridge.clearCookies(payload)
+          "resetSiteData" -> bridge.resetSiteData(payload)
           "currentUrl" -> bridge.currentUrl(payload)
           "currentOrigin" -> bridge.currentOrigin(payload)
         }
@@ -222,7 +297,9 @@ abstract class AndroidVpnDownloadWorkerService(private val slot: Int) : Service(
       json.opt("slot"), json.opt("generation"), json.getString("sourceId"),
       json.getString("profileId"), json.opt("proxyPort"), json.getString("profileHash"),
       json.optBoolean("rotateFingerprintOnVpnChange", false),
+      json.optBoolean("sharedProfile", false),
     )
+    require(configuration.sharedProfile == sharedProcess) { "VPN worker process mode does not match its configuration." }
     val appOrigin = androidVpnWorkerAppOrigin(json.opt("_appOrigin"))
     lease.beginConfigure(configuration)
     cancelCalls("VPN worker reconfigured.", except = ticket)
@@ -304,7 +381,7 @@ abstract class AndroidVpnDownloadWorkerService(private val slot: Int) : Service(
     val token = session.newNonce()
     lease.reserveManual(AndroidVpnWorkerQueue(slot, configuration.generation), configuration.sourceId, token)
     manualRevision += 1
-    val activity = androidVpnDownloadWorkerActivityClass(slot)
+    val activity = androidVpnDownloadWorkerActivityClass(slot, sharedProcess)
     try {
       startActivity(Intent(this, activity).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -409,6 +486,8 @@ abstract class AndroidVpnDownloadWorkerService(private val slot: Int) : Service(
     cancelCalls("VPN worker client disconnected.")
     lease.died()
     destroyBrowser()
+    currentClient = null
+    failPendingDrains()
     releaseBrowserOwner()
     clientDeath?.let { death -> runCatching { client?.binder?.unlinkToDeath(death, 0) } }
     clientDeath = null
