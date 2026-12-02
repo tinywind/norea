@@ -90,7 +90,7 @@ class AndroidVpnWorkerPolicyTest {
     assertEquals(configuration(), androidVpnWorkerConfiguration(0, 1L, "source", "profile", 18080, "a".repeat(64)))
     assertEquals(" profile ", androidVpnWorkerConfiguration(0, 1L, " source ", " profile ", 1, "a".repeat(64)).profileId)
     assertEquals(9, androidVpnWorkerConfiguration(9, 1L, "source", "profile", 1, "a".repeat(64)).slot)
-    for (slot in listOf<Any?>(10, -1, "0", 0.0, null)) {
+    for (slot in listOf<Any?>(Int.MIN_VALUE, -1, MAX_VPN_DOWNLOAD_WORKERS, Int.MAX_VALUE, Long.MIN_VALUE, Long.MAX_VALUE, "0", 0.0, null)) {
       assertThrows(IllegalArgumentException::class.java) { androidVpnWorkerConfiguration(slot, 1L, "source", "profile", 1, "a".repeat(64)) }
     }
     for (generation in listOf<Any?>(0, -1, "1", 1.0, 9_007_199_254_740_992L)) {

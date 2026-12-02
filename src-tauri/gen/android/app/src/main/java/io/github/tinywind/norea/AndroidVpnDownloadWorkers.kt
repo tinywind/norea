@@ -38,10 +38,10 @@ internal class AndroidVpnDownloadWorkers(
   private val pending = mutableMapOf<Long, Pending>()
   private val deferredSources = mutableMapOf<Long, JSONObject>()
   private val bootstrapTick = Runnable { drainDeferredSources() }
-  private val workers = arrayOfNulls<Worker>(MAX_VPN_DOWNLOAD_WORKERS)
-  private val lastGenerations = LongArray(MAX_VPN_DOWNLOAD_WORKERS)
-  private val lastConfigurations = arrayOfNulls<AndroidVpnWorkerConfiguration>(MAX_VPN_DOWNLOAD_WORKERS)
-  private val lastProxyPorts = IntArray(MAX_VPN_DOWNLOAD_WORKERS)
+  private val workers = mutableMapOf<Int, Worker>()
+  private val lastGenerations = mutableMapOf<Int, Long>()
+  private val lastConfigurations = mutableMapOf<Int, AndroidVpnWorkerConfiguration>()
+  private val lastProxyPorts = mutableMapOf<Int, Int>()
   private var executionActive = false
   @Volatile private var closed = false
 
@@ -117,15 +117,19 @@ internal class AndroidVpnDownloadWorkers(
     }
     if (method !in setOf("closeWorker", "showWorker")) androidVpnWorkerCapability(method)
     val queue = parseAndroidVpnWorkerQueue(json.getString("queue"))
-    if (method == "closeWorker" && lastConfigurations[queue.slot]?.generation == queue.generation) {
-      require(json.opt("sourceId") == lastConfigurations[queue.slot]?.sourceId) { "VPN worker source does not match its configuration." }
-      lastConfigurations[queue.slot] = null
+    val slot = queue.slot
+    if (slot < 0 || slot >= MAX_VPN_DOWNLOAD_WORKERS) {
+      throw IllegalArgumentException("VPN worker slot is invalid.")
     }
-    if (method == "closeWorker" && androidVpnWorkerCloseAlreadySettled(queue.generation, workers[queue.slot]?.configuration?.generation)) {
+    if (method == "closeWorker" && lastConfigurations[slot]?.generation == queue.generation) {
+      require(json.opt("sourceId") == lastConfigurations[slot]?.sourceId) { "VPN worker source does not match its configuration." }
+      lastConfigurations.remove(slot)
+    }
+    if (method == "closeWorker" && androidVpnWorkerCloseAlreadySettled(queue.generation, workers[slot]?.configuration?.generation)) {
       settleClosedRoute(queue, id)
       return
     }
-    val worker = workers[queue.slot] ?: throw IllegalStateException("VPN worker is not configured or has disconnected.")
+    val worker = workers[slot] ?: throw IllegalStateException("VPN worker is not configured or has disconnected.")
     check(worker.ready || !androidVpnWorkerRequiresReady(method)) { "VPN worker is not ready." }
     require(worker.configuration.generation == queue.generation) { "VPN worker generation is stale." }
     require(json.opt("sourceId") == worker.configuration.sourceId) { "VPN worker source does not match its configuration." }
@@ -187,15 +191,19 @@ internal class AndroidVpnDownloadWorkers(
       json.optString("profileHash"), json.optBoolean("rotateFingerprintOnVpnChange", false),
       json.optBoolean("sharedProfile", false),
     )
+    val slot = configuration.slot
+    if (slot < 0 || slot >= MAX_VPN_DOWNLOAD_WORKERS) {
+      throw IllegalArgumentException("VPN worker slot is invalid.")
+    }
     json.put("_appOrigin", androidVpnWorkerAppOrigin(webView.url))
     if (configuration.sharedProfile) {
-      check(workers.indices.none { it != configuration.slot && workers[it]?.sharedProcess == true }) {
+      check(workers.none { (existingSlot, existing) -> existingSlot != slot && existing.sharedProcess }) {
         "Only one shared-profile browser worker may run at a time."
       }
     }
-    var previous = workers[configuration.slot]
+    var previous = workers[slot]
     if (restoring) {
-      require(lastConfigurations[configuration.slot]?.copy(rotateFingerprintOnVpnChange = configuration.rotateFingerprintOnVpnChange) == configuration) { "VPN worker recovery route is stale." }
+      require(lastConfigurations[slot]?.copy(rotateFingerprintOnVpnChange = configuration.rotateFingerprintOnVpnChange) == configuration) { "VPN worker recovery route is stale." }
       if (previous?.remote?.binder?.isBinderAlive == false) {
         failWorker(previous, "VPN worker process disconnected.")
         previous = null
@@ -207,7 +215,7 @@ internal class AndroidVpnDownloadWorkers(
       check(previous == null) { "VPN worker configuration is still pending." }
       json.put("method", "configureWorker")
     } else {
-      require(configuration.generation > lastGenerations[configuration.slot]) { "VPN worker generation is stale." }
+      require(configuration.generation > (lastGenerations[slot] ?: 0L)) { "VPN worker generation is stale." }
     }
     check(previous?.manualOpen != true) { "VPN worker manual browser must close before replacing its IP." }
     require(pending.values.none { it.id == id && it.worker !== previous }) { "VPN worker request id is duplicated." }
@@ -217,12 +225,12 @@ internal class AndroidVpnDownloadWorkers(
       if (oldOwner != null) AndroidSiteBrowserOwner.release(oldOwner)
       previous = null
     }
-    val previousPort = previous?.configuration?.proxyPort ?: lastProxyPorts[configuration.slot].takeIf { it > 0 }
-    val worker = previous ?: Worker(configuration).also { workers[configuration.slot] = it }
+    val previousPort = previous?.configuration?.proxyPort ?: lastProxyPorts[slot]?.takeIf { it > 0 }
+    val worker = previous ?: Worker(configuration).also { workers[slot] = it }
     cancelPending(worker, "VPN worker reconfigured.")
-    lastGenerations[configuration.slot] = configuration.generation
-    lastConfigurations[configuration.slot] = configuration
-    lastProxyPorts[configuration.slot] = configuration.proxyPort
+    lastGenerations[slot] = configuration.generation
+    lastConfigurations[slot] = configuration
+    lastProxyPorts[slot] = configuration.proxyPort
     worker.previousProxyPort = previousPort
     worker.configuration = configuration
     worker.executionBootstrap = AndroidVpnWorkerExecutionBootstrap()
@@ -325,7 +333,7 @@ internal class AndroidVpnDownloadWorkers(
               failWorker(worker, "VPN worker configuration failed.")
             }
           } else if (request.method == "closeWorker") {
-            if (json.optBoolean("ok")) lastProxyPorts[worker.configuration.slot] = 0
+            if (json.optBoolean("ok")) lastProxyPorts.remove(worker.configuration.slot)
             finish(ticket, envelope)
             failWorker(worker, "VPN worker closed.")
           } else {
@@ -343,7 +351,7 @@ internal class AndroidVpnDownloadWorkers(
   fun setBackgroundExecutionActive(active: Boolean) {
     if (closed) return
     executionActive = active
-    workers.filterNotNull().forEach { worker ->
+    workers.values.toList().forEach { worker ->
       if (!active) {
         worker.executionBootstrap.revoke()
         rejectDeferredSources(worker, "VPN worker background execution stopped.")
@@ -404,7 +412,7 @@ internal class AndroidVpnDownloadWorkers(
     worker.remote = null
     worker.deferredConfiguration = null
     cancelPending(worker, message)
-    if (workers[worker.configuration.slot] === worker) workers[worker.configuration.slot] = null
+    if (workers[worker.configuration.slot] === worker) workers.remove(worker.configuration.slot)
     unbind(worker)
   }
 
@@ -440,7 +448,7 @@ internal class AndroidVpnDownloadWorkers(
     submitted.entries.toList().forEach { (ticket, id) ->
       if (submitted.remove(ticket) != null) resolve(id, workerError("VPN worker bridge destroyed."))
     }
-    workers.filterNotNull().forEach { failWorker(it, "VPN worker bridge destroyed.") }
+    workers.values.toList().forEach { failWorker(it, "VPN worker bridge destroyed.") }
     drainExecutor.shutdownNow()
     transport.close()
   }

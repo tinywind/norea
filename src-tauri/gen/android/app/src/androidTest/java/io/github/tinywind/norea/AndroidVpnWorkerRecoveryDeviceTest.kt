@@ -293,6 +293,11 @@ class AndroidVpnWorkerRecoveryDeviceTest {
         .put("rotateFingerprintOnVpnChange", true)
         .put("sharedProfile", false)
 
+      for (invalidSlot in listOf(-1, MAX_VPN_DOWNLOAD_WORKERS, Int.MAX_VALUE)) {
+        val rejected = request("configureWorker", JSONObject(slot0Config.toString()).put("slot", invalidSlot))
+        assertFalse("Out-of-range slot $invalidSlot must be rejected", rejected.getBoolean("ok"))
+      }
+
       val configured0 = request("configureWorker", slot0Config)
       assertTrue("Isolated slot 0 configuration failed: $configured0", configured0.getBoolean("ok"))
       assertTrue(configured0.getJSONObject("result").getBoolean("configured"))
