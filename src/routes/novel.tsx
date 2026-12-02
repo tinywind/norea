@@ -932,13 +932,9 @@ export function NovelDetailPage({ id }: NovelDetailPageProps) {
                     ? t("novel.chapterSummaryFiltered", {
                         shown: visibleChapters.length,
                         total: chapters.length,
-                        downloaded: chapterStats.downloaded,
-                        unread: chapterStats.unread,
                       })
                     : t("novel.chapterSummary", {
                         total: chapters.length,
-                        downloaded: chapterStats.downloaded,
-                        unread: chapterStats.unread,
                       })}
                 </h2>
                 {managedServerWork ? <ChipButton
@@ -1122,7 +1118,6 @@ export function NovelDetailPage({ id }: NovelDetailPageProps) {
                 <StateView
                   action={{ label: t("novel.filter.clear"), onClick: () => changeChapterFilters(NO_CHAPTER_LIST_FILTERS) }}
                   title={t("novel.filter.noMatch")}
-                  message={t("novel.filter.noMatchMessage")}
                 />
               ) : (
                 <VirtualChapterList

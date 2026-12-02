@@ -88,7 +88,9 @@ it("renders the work's tags as buttons beneath its summary", () => {
   expect(summary.closest(".norea-novel-identity-text").children().map((_, el) => $(el).attr("class")).get()).toEqual([
     "norea-novel-title", "norea-novel-info-row", "norea-novel-summary",
   ]);
-  expect(summary.next().find("li > button").map((_, button) => $(button).text()).get())
+  const tags = summary.next("ul");
+  expect(tags.attr("aria-label")).toBe("library.tags.title");
+  expect(tags.find("li > button").map((_, button) => $(button).text()).get())
     .toEqual(["Fantasy", "Romance"]);
 });
 

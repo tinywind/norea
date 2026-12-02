@@ -328,22 +328,12 @@
   white-space: pre-wrap;
 }
 
-.norea-novel-tag-group {
-  margin-block-start: var(--norea-space-2);
-}
-
-.norea-novel-tag-heading {
-  color: var(--norea-color-ink-muted);
-  font-size: var(--norea-text-xs);
-  margin: 0 0 var(--norea-space-1);
-}
-
 .norea-novel-genres {
   display: flex;
   flex-wrap: wrap;
   gap: var(--norea-space-2);
   list-style: none;
-  margin: 0;
+  margin: var(--norea-space-2) 0 0;
   min-width: 0;
   padding: 0;
 }
@@ -458,12 +448,13 @@
 @container novel-chapters (max-width: 36rem) {
   .norea-novel-chapters-header {
     flex-wrap: wrap;
+    gap: var(--norea-space-1);
     justify-content: flex-end;
     padding-block: var(--norea-space-1);
   }
 
   .norea-novel-chapters-title {
-    flex: 0 0 100%;
+    flex: 1 1 5.5rem;
     word-break: keep-all;
   }
 }
@@ -478,6 +469,73 @@
   }
 }
 
+@media (min-width: 768px) and (max-width: 991px) {
+  .norea-novel-info-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: var(--norea-space-1);
+  }
+
+  .norea-novel-metadata {
+    grid-column: 1 / -1;
+  }
+
+  .norea-novel-reading-status {
+    grid-column: auto;
+  }
+
+  .norea-novel-category-slot {
+    block-size: auto;
+    contain: none;
+    min-block-size: max(1lh, 1.25rem);
+  }
+
+  .norea-novel-category-slot:empty,
+  .norea-novel-reading-status:empty {
+    display: none;
+  }
+
+  .norea-novel-categories,
+  .norea-novel-categories:has(> .norea-novel-category-names) {
+    align-items: center;
+    gap: 0;
+    justify-content: flex-start;
+    text-align: start;
+  }
+
+  .norea-novel-categories > .norea-icon-button {
+    margin-block: -0.25rem;
+    margin-inline-start: -0.375rem;
+  }
+
+  .norea-novel-category-names {
+    display: block;
+    flex: 1 1 auto;
+    justify-content: flex-start;
+    max-block-size: none;
+    overflow: hidden;
+    text-align: start;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .norea-novel-category-names li {
+    display: inline;
+  }
+
+  .norea-novel-category-names li + li::before {
+    color: var(--norea-color-ink-muted);
+    content: ", ";
+  }
+}
+
+@media (min-width: 768px) and (max-width: 991px) and (any-pointer: coarse) {
+  .norea-novel-categories > .norea-icon-button {
+    margin-block: calc((1.75rem - var(--norea-control-md)) / 2);
+    margin-inline-end: calc((1.5rem - var(--norea-control-md)) / 2);
+    margin-inline-start: calc((1rem - var(--norea-control-md)) / 2);
+  }
+}
+
 @media (min-width: 992px) {
   .norea-novel-layout {
     align-items: start;
@@ -488,6 +546,8 @@
 
   /* Keep the work information in view beside its chapter list. */
   .norea-novel-info-pane {
+    display: flex;
+    flex-direction: column;
     max-height: calc(var(--norea-app-content-height) - var(--norea-app-bar-height) - var(--norea-space-4));
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -495,8 +555,103 @@
     top: calc(var(--norea-app-bar-height) + var(--norea-space-3));
   }
 
+  .norea-novel-hero {
+    flex: 0 1 auto;
+    max-height: 100%;
+    min-height: 0;
+  }
+
+  .norea-novel-continue,
+  .norea-novel-actions {
+    flex: 0 0 auto;
+  }
+
+  /* Sidebar sits beside chapters on desktop, so stack cover, title, metadata and synopsis spaciously. */
   .norea-novel-identity {
-    grid-template-columns: min(36%, 8rem) minmax(0, 1fr);
+    flex: 0 1 auto;
+    gap: var(--norea-space-3);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    min-height: 0;
+  }
+
+  .norea-novel-cover {
+    inline-size: min(100%, 10.5rem);
+    justify-self: center;
+  }
+
+  .norea-novel-identity-text {
+    contain: none;
+    gap: var(--norea-space-2);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    min-height: 0;
+  }
+
+  .norea-novel-title {
+    -webkit-line-clamp: 3;
+  }
+
+  .norea-novel-info-row {
+    gap: var(--norea-space-2);
+    grid-template-columns: minmax(0, 1fr);
+    line-height: var(--norea-leading-normal);
+  }
+
+  .norea-novel-category-slot {
+    block-size: auto;
+    contain: none;
+    min-block-size: max(1lh, 1.25rem);
+  }
+
+  .norea-novel-category-slot:empty,
+  .norea-novel-reading-status:empty {
+    display: none;
+  }
+
+  .norea-novel-categories,
+  .norea-novel-categories:has(> .norea-novel-category-names) {
+    align-items: flex-start;
+    gap: 0;
+    justify-content: flex-start;
+    text-align: start;
+  }
+
+  .norea-novel-categories > .norea-icon-button {
+    margin-block: -0.25rem;
+    margin-inline-start: -0.375rem;
+  }
+
+  .norea-novel-category-names {
+    display: block;
+    flex: 1 1 auto;
+    max-block-size: none;
+    overflow: visible;
+    text-align: start;
+  }
+
+  .norea-novel-category-names li {
+    display: inline;
+  }
+
+  .norea-novel-category-names .norea-user-category-name {
+    white-space: nowrap;
+  }
+
+  .norea-novel-category-names li:not(:last-child)::after {
+    color: var(--norea-color-ink-muted);
+    content: ", ";
+  }
+
+  .norea-novel-summary {
+    max-block-size: 10rem;
+    min-block-size: 3lh;
+    overflow-y: auto;
+  }
+}
+
+@media (min-width: 1200px) {
+  .norea-novel-layout {
+    grid-template-columns: 22rem minmax(0, 1fr);
   }
 }
 
@@ -887,6 +1042,73 @@
 }
 
 @media (max-width: 767px) {
+  .norea-novel-identity-text:has(> .norea-novel-summary) {
+    contain: none;
+  }
+
+  .norea-novel-info-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .norea-novel-metadata {
+    grid-column: 1 / -1;
+  }
+
+  .norea-novel-reading-status {
+    grid-column: auto;
+  }
+
+  .norea-novel-category-slot {
+    block-size: auto;
+    contain: none;
+    min-block-size: max(1lh, 1.25rem);
+  }
+
+  .norea-novel-category-slot:empty,
+  .norea-novel-reading-status:empty {
+    display: none;
+  }
+
+  .norea-novel-categories,
+  .norea-novel-category-names {
+    justify-content: flex-start;
+    text-align: start;
+  }
+
+  .norea-novel-categories,
+  .norea-novel-categories:has(> .norea-novel-category-names) {
+    align-items: center;
+    gap: 0;
+  }
+
+  .norea-novel-category-names {
+    display: block;
+    flex: 1 1 auto;
+    max-block-size: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .norea-novel-category-names li {
+    display: inline;
+  }
+
+  .norea-novel-category-names li + li::before {
+    color: var(--norea-color-ink-muted);
+    content: ", ";
+  }
+
+  .norea-novel-categories > .norea-icon-button {
+    margin-block: -0.25rem;
+    margin-inline-start: -0.375rem;
+  }
+
+  .norea-novel-summary {
+    contain: size;
+    min-block-size: 2lh;
+  }
+
   .norea-novel-info-row,
   .norea-novel-category-names {
     font-size: var(--norea-text-xs);
@@ -924,5 +1146,13 @@
 
   .norea-difference-action {
     grid-column: 2;
+  }
+}
+
+@media (max-width: 767px) and (any-pointer: coarse) {
+  .norea-novel-categories > .norea-icon-button {
+    margin-block: calc((1.75rem - var(--norea-control-md)) / 2);
+    margin-inline-end: calc((1.5rem - var(--norea-control-md)) / 2);
+    margin-inline-start: calc((1rem - var(--norea-control-md)) / 2);
   }
 }

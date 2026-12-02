@@ -49,7 +49,7 @@ vi.mock("@tanstack/react-query", () => ({
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => mocks.navigate, useRouterState: () => "/novel?id=3" }));
 vi.mock("../i18n", () => ({ useTranslation: () => ({
   t: (key: string, values?: Record<string, unknown>) => key === "novel.chapterSummary"
-    ? `${values?.downloaded}/${values?.total} stored`
+    ? `${values?.total} chapters`
     : key,
 }) }));
 vi.mock("../store/library", () => ({ useLibraryStore: (selector: (state: unknown) => unknown) => selector({ defaultChapterSort: mocks.defaultChapterSort, setDefaultChapterSort: vi.fn() }) }));
@@ -422,7 +422,8 @@ it("shows and counts a stored partial body even when its server package is unava
   mocks.chapters = [{ ...chapter, contentBytes: 100, mediaRepairNeeded: true }];
   const $ = renderPage();
   expect($("button[aria-label='novel.openChapter']").text()).toContain("Saved chapter");
-  expect($.text()).toContain("1/1 stored");
+  expect($(".norea-novel-reading-status [data-kind=downloaded] span[aria-hidden=true]").text()).toBe("1");
+  expect($(".norea-novel-chapters-title").text()).toBe("1 chapters");
   expect(mocks.chapters[0]).toMatchObject({ isDownloaded: false, mediaRepairNeeded: true });
 });
 
@@ -824,7 +825,7 @@ it("filters the chapter list and keeps select all, range selection and jump on t
   await withPageTree(async (find, run) => {
     const shownIds = () => chapterListProps(find).chapters.items.map((row) => row.id);
     const title = () => find((props) => props.className === "norea-novel-chapters-title")!.props.children;
-    expect(title()).toBe("0/6 stored");
+    expect(title()).toBe("6 chapters");
     await run(() => (find((props) => props.label === "novel.filter.open")!.props.onClick as () => void)());
     const chip = (label: string) => find((props) => props.children === label && "selected" in props)!;
     await run(() => (chip("novel.filter.unread").props.onClick as () => void)());

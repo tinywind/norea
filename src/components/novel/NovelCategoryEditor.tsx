@@ -123,8 +123,14 @@ export function NovelCategoryEditor({
     <>
       {sheet.mode === "sheet-only" ? null : (
         <div className="norea-novel-categories">
+          <IconButton aria-haspopup="dialog" label={t("categories.editWork")} onClick={sheet.onOpen}>
+            <EditIcon />
+          </IconButton>
           {assignedCategories.length > 0 ? (
-            <ul className="norea-novel-category-names">
+            <ul
+              className="norea-novel-category-names"
+              title={assignedCategories.map(category => category.name).join(", ")}
+            >
               {assignedCategories.map(category => (
                 <li key={category.id}>
                   <span className="norea-user-category-name" title={category.name}>{formatUserCategoryName(category.name)}</span>
@@ -132,9 +138,6 @@ export function NovelCategoryEditor({
               ))}
             </ul>
           ) : null}
-          <IconButton aria-haspopup="dialog" label={t("categories.editWork")} onClick={sheet.onOpen}>
-            <EditIcon />
-          </IconButton>
         </div>
       )}
       <ResponsiveSheet

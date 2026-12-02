@@ -241,18 +241,15 @@ function NovelSummary({
     <div aria-label={t("library.localNovel.summary")} className="norea-novel-summary" role="region" tabIndex={0}>
       <p className="norea-novel-summary-text">{summary || t("novel.noSummary")}</p>
       {genres.length > 0 ? (
-        <div className="norea-novel-tag-group">
-          <p className="norea-novel-tag-heading">{t("novel.libraryTags")}</p>
-          <ul aria-label={t("library.tags.title")} className="norea-novel-genres">
-            {genres.map(genre => (
-              <li key={genre}>
-                <button className="norea-novel-genre" onClick={() => onSelectGenre(genre)} type="button">
-                  {genre}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
+        <ul aria-label={t("library.tags.title")} className="norea-novel-genres">
+          {genres.map(genre => (
+            <li key={genre}>
+              <button className="norea-novel-genre" onClick={() => onSelectGenre(genre)} type="button">
+                {genre}
+              </button>
+            </li>
+          ))}
+        </ul>
       ) : null}
     </div>
   );
