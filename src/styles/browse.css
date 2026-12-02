@@ -923,6 +923,32 @@
 }
 
 @media (max-width: 767px) {
+  .norea-source-catalog-card-text {
+    padding: 0;
+  }
+
+  .norea-source-catalog-card-title,
+  .norea-source-card-title {
+    font-size: var(--norea-text-xs);
+    line-height: var(--norea-leading-tight);
+  }
+
+  .norea-source-catalog-card-overlay {
+    padding: var(--norea-space-4) var(--norea-space-1) var(--norea-space-1);
+  }
+
+  .norea-source-list-row .norea-list-item-title {
+    font-size: var(--norea-text-sm);
+  }
+
+  .norea-search-preview-title {
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    display: -webkit-box;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
   .norea-plugin-settings-editor .norea-settings-form-row {
     gap: var(--norea-space-2);
     grid-template-columns: minmax(5.375rem, 0.45fr) minmax(0, 1fr);

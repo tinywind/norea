@@ -539,6 +539,16 @@ describe("row geometry", () => {
     expect(rendered).toBeLessThan(40);
     expect($(`[style*='height:${500 * CHAPTER_ROW_HEIGHT}px']`)).toHaveLength(1);
   });
+
+  it("tightens phone novel metadata, chapter ordinal inset, and date spacing under 768px", () => {
+    const css = readFileSync(new URL("../../styles/novel.css", import.meta.url), "utf8");
+    const phoneBlock = css.slice(css.indexOf("@media (max-width: 767px)"));
+    expect(phoneBlock).toMatch(/\.norea-novel-info-row,\s*\.norea-novel-category-names \{[^}]*font-size: var\(--norea-text-xs\);/);
+    expect(phoneBlock).toMatch(/\.norea-novel-summary-text \{[^}]*font-size: var\(--norea-text-sm\);/);
+    expect(phoneBlock).toMatch(/\.norea-novel-chapter \.norea-novel-chapter-open \{[^}]*padding-inline-start: var\(--norea-space-2\);/);
+    expect(phoneBlock).toMatch(/\.norea-novel-chapter \.norea-list-item-text \{[^}]*row-gap: 0\.0625rem;/);
+    expect(phoneBlock).toMatch(/\.norea-novel-chapter \.norea-list-item-subtitle \{[^}]*font-size: calc\(var\(--norea-text-sm\) \* 0\.8\);/);
+  });
 });
 
 

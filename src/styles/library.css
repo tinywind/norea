@@ -1004,6 +1004,29 @@
     min-height: 0;
     overflow: auto;
   }
+
+  .norea-library-card-text {
+    padding: 0;
+  }
+
+  .norea-library-card-title {
+    font-size: var(--norea-text-xs);
+    line-height: var(--norea-leading-tight);
+  }
+
+  .norea-library-card-overlay {
+    padding: var(--norea-space-4) var(--norea-space-1) var(--norea-space-1);
+  }
+
+  .norea-library-card-overlay .norea-library-card-title,
+  .norea-continue-card-title {
+    font-size: var(--norea-text-xs);
+    line-height: var(--norea-leading-tight);
+  }
+
+  .norea-library-row .norea-list-item-title {
+    font-size: var(--norea-text-sm);
+  }
 }
 
 @media (any-pointer: coarse) {

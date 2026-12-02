@@ -340,6 +340,10 @@ it("keeps selecting when every shown work is already in the library", () => {
   expect(css).toMatch(
     /@media \(min-width: 768px\) \{\s*\.norea-source-catalog-grid \{[^}]*--norea-source-grid-reference: min\(100%, 48rem\);[^}]*grid-template-columns: repeat\(\s*auto-fill,/s,
   );
+  const phoneBlock = css.slice(css.indexOf("@media (max-width: 767px)"));
+  expect(phoneBlock).toMatch(/\.norea-source-catalog-card-title,\s*\.norea-source-card-title \{[^}]*font-size: var\(--norea-text-xs\);/);
+  expect(phoneBlock).toMatch(/\.norea-source-catalog-card-overlay \{[^}]*padding: var\(--norea-space-4\) var\(--norea-space-1\) var\(--norea-space-1\);/);
+  expect(phoneBlock).toMatch(/\.norea-search-preview-title \{[^}]*-webkit-line-clamp: 2;/);
   const title = /\.norea-source-catalog-card-title \{([^}]*)\}/.exec(css)?.[1] ?? "";
   expect(title).toContain("-webkit-line-clamp: 2");
   expect(title).toContain("font-weight: var(--norea-weight-medium)");

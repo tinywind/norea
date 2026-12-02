@@ -887,6 +887,37 @@
 }
 
 @media (max-width: 767px) {
+  .norea-novel-info-row,
+  .norea-novel-category-names {
+    font-size: var(--norea-text-xs);
+  }
+
+  .norea-novel-summary-text {
+    font-size: var(--norea-text-sm);
+  }
+
+  .norea-novel-chapter .norea-novel-chapter-open {
+    gap: var(--norea-space-2);
+    padding-inline-start: var(--norea-space-2);
+  }
+
+  .norea-novel-chapter-ordinal {
+    white-space: nowrap;
+  }
+
+  .norea-novel-chapter .norea-list-item-text {
+    row-gap: 0.0625rem;
+  }
+
+  .norea-novel-chapter .norea-list-item-title {
+    line-height: var(--norea-leading-tight);
+  }
+
+  .norea-novel-chapter .norea-list-item-subtitle {
+    font-size: calc(var(--norea-text-sm) * 0.8);
+    line-height: var(--norea-leading-tight);
+  }
+
   .norea-difference-row {
     grid-template-columns: 1.25rem minmax(0, 1fr);
   }

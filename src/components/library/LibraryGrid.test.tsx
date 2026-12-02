@@ -245,4 +245,8 @@ it("renders the exact novels-per-row count on phones without a minimum-width cla
   expect(css).toMatch(
     /@media \(min-width: 768px\) \{\s*\.norea-library-grid \{[^}]*--norea-library-grid-reference: min\(100%, 48rem\);[^}]*grid-template-columns: repeat\(\s*auto-fill,/s,
   );
+  const phoneBlock = css.slice(css.indexOf("@media (max-width: 767px)"));
+  expect(phoneBlock).toMatch(/\.norea-library-card-title \{[^}]*font-size: var\(--norea-text-xs\);/);
+  expect(phoneBlock).toMatch(/\.norea-library-card-overlay \{[^}]*padding: var\(--norea-space-4\) var\(--norea-space-1\) var\(--norea-space-1\);/);
+  expect(phoneBlock).toMatch(/\.norea-library-row \.norea-list-item-title \{[^}]*font-size: var\(--norea-text-sm\);/);
 });
