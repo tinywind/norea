@@ -526,7 +526,7 @@ describe("VPN download coordinator", () => {
   it.each(["Write failed", "HTTP 404 while writing a local checkpoint"])("holds all VPN ranges after a storage error while keeping their unfinished jobs: %s", async message => {
     const runtime = new Runtime(); const coordinator = new VpnDownloadCoordinator(runtime);
     const value = plan([range("a", "a", [1, 2]), range("b", "b", [3, 4])]);
-    await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(1));
+    await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(2));
     const error = Object.assign(new Error(message), { code: "chapter-storage-failed" });
     const [, first] = runtime.task("a"); first.result.reject(error); first.cleanup.resolve(undefined);
     await until(() => expect(coordinator.getPlans()[0]!.ranges.every(item => item.pauseReason === "runtime-error")).toBe(true));
@@ -665,51 +665,45 @@ describe("VPN download coordinator", () => {
     expect(stopped).toBe(true);
   });
 
-  it("waits for the active probe cleanup before discovering profiles for a queued range", async () => {
-    const runtime = new Runtime(); runtime.profiles = [];
-    runtime.candidates = [{ candidateId: "first", ip: "192.0.2.20", score: 1 }];
-    const cleanup = deferred<boolean>();
-    let signal: AbortSignal | undefined;
-    runtime.test = async (candidate, cancellation) => {
-      if (candidate.candidateId !== "first") return false;
-      signal = cancellation; return cleanup.promise;
-    };
-    const coordinator = new VpnDownloadCoordinator(runtime);
-    const value = plan([range("a", "a", [1]), range("b", "b", [2])]);
-    await coordinator.start(value, jobsFor(value));
-    await until(() => expect(runtime.tested).toEqual(["first"]));
-    let paused = false;
-    const pausing = coordinator.pauseRange(value.id, "a").then(() => { paused = true; });
-    await until(() => expect(signal?.aborted).toBe(true));
-    expect(paused).toBe(false);
-    expect(runtime.tested).toEqual(["first"]);
-    runtime.candidates = [{ candidateId: "second", ip: "192.0.2.21", score: 1 }];
-    cleanup.resolve(false); await pausing;
-    await until(() => expect(runtime.tested).toEqual(["first", "second"]));
-    expect(current(coordinator, "a")).toMatchObject({ phase: "paused", userPaused: true });
-    expect(current(coordinator, "b").userPaused).toBe(false);
-    await coordinator.stopAutomatic();
-  });
-
-  it("preserves a probe cleanup failure and never starts the queued probe during Stop", async () => {
-    const runtime = new Runtime(); runtime.profiles = [];
-    runtime.candidates = ["first", "second"].map((candidateId, index) => ({ candidateId, ip: `192.0.2.${20 + index}`, score: 1 }));
+  it("keeps shared discovery running while another unpaused range still needs profiles", async () => {
+    const runtime = new Runtime();
+    runtime.profiles = [];
+    runtime.candidates = [{ candidateId: "probe", ip: "192.0.2.20", score: 1 }];
     const cleanup = deferred<boolean>();
     let signal: AbortSignal | undefined;
     runtime.test = async (_candidate, cancellation) => { signal = cancellation; return cleanup.promise; };
     const coordinator = new VpnDownloadCoordinator(runtime);
+    const value = plan([range("a", "a", [1]), range("b", "b", [2])]);
+    await coordinator.start(value, jobsFor(value));
+    await until(() => expect(runtime.tested).toEqual(["probe"]));
+
+    await coordinator.pauseRange(value.id, "a");
+    expect(signal?.aborted).toBe(false);
+
+    const stop = coordinator.stopAutomatic();
+    cleanup.resolve(false);
+    await stop;
+  });
+
+  it("preserves probe cleanup failures and waits for sibling probes before rejecting Stop", async () => {
+    const runtime = new Runtime();
+    runtime.profiles = [];
+    runtime.candidates = ["first", "second"].map((candidateId, index) => ({ candidateId, ip: `192.0.2.${20 + index}`, score: 1 }));
+    const first = deferred<boolean>();
+    const second = deferred<boolean>();
+    runtime.test = async candidate => candidate.candidateId === "first" ? first.promise : second.promise;
+    const coordinator = new VpnDownloadCoordinator(runtime);
     await coordinator.start(plan(), jobsFor(plan()));
-    await until(() => expect(runtime.tested).toEqual(["first"]));
+    await until(() => expect(runtime.tested).toEqual(["first", "second"]));
     let settled = false;
     const stop = coordinator.stopAutomatic();
     void stop.then(() => { settled = true; }, () => { settled = true; });
     const rejection = expect(stop).rejects.toThrow("probe cleanup could not be confirmed");
-    await until(() => expect(signal?.aborted).toBe(true));
+    first.reject(new Error("probe cleanup could not be confirmed"));
+    await new Promise(resolve => setTimeout(resolve, 5));
     expect(settled).toBe(false);
-    expect(runtime.tested).toEqual(["first"]);
-    cleanup.reject(new Error("probe cleanup could not be confirmed"));
+    second.resolve(false);
     await rejection;
-    expect(runtime.tested).toEqual(["first"]);
   });
 
   it("treats a settled AbortError as successful cleanup when pausing the last range", async () => {
@@ -738,7 +732,7 @@ describe("VPN download coordinator", () => {
     let pauseTimedOut: Promise<void> | undefined;
     try {
       await coordinator.start(value, jobsFor(value));
-      await until(() => expect(runtime.tasks.size).toBe(1));
+      await until(() => expect(runtime.tasks.size).toBe(2));
       runtime.writeBarrier = deferred();
       pauseSibling = coordinator.pauseRange("plan", "b");
       await until(() => expect(runtime.writesActive).toBe(1));
@@ -752,9 +746,9 @@ describe("VPN download coordinator", () => {
       expect(runtime.stored.get("plan")!.ranges[0]).toMatchObject({
         phase: "paused", userPaused: true, pauseReason: "chapter-failed", checkpoint: 0, attemptedProfileIds: ["a"],
       });
-      expect(runtime.tasks.size).toBe(1);
+      expect(runtime.tasks.size).toBe(2);
       await coordinator.resumeRange("plan", "a");
-      await until(() => expect(runtime.tasks.size).toBe(2));
+      await until(() => expect(runtime.tasks.size).toBe(3));
       expect(current(coordinator, "a").profileId).toBe("b");
     } finally {
       runtime.writeBarrier?.resolve(undefined); runtime.writeBarrier = null;
@@ -792,24 +786,23 @@ describe("VPN download coordinator", () => {
     } finally { await coordinator.stopAutomatic(); await restored.stopAutomatic(); }
   });
 
-  it("holds sequential timeouts without starting a deliberately paused range", async () => {
+  it("holds simultaneous timeouts without leasing a paused range profile", async () => {
     const runtime = new Runtime(); runtime.profiles = [profile("a"), profile("b"), profile("c")];
     const coordinator = new VpnDownloadCoordinator(runtime);
     const held = range("c", "c", [3]); held.userPaused = true;
     const value = plan([range("a", "a", [1]), range("b", "b", [2]), held]);
     try {
       await coordinator.start(value, jobsFor(value));
-      for (const [index, id] of ["a", "b"].entries()) {
-        await until(() => expect(runtime.tasks.size).toBe(index + 1));
-        expect(runtime.native.size).toBe(1);
+      await until(() => expect(runtime.tasks.size).toBe(2));
+      for (const id of ["a", "b"]) {
         const task = runtime.task(id)[1];
         task.result.reject(new Error("webview_extract: timeout after 35000ms"));
         task.cleanup.resolve(undefined);
-        await until(() => expect(current(coordinator, id).pauseReason).toBe("chapter-failed"));
       }
+      await until(() => expect([current(coordinator, "a").pauseReason, current(coordinator, "b").pauseReason]).toEqual(["chapter-failed", "chapter-failed"]));
       expect(runtime.tasks.size).toBe(2);
       expect(current(coordinator, "c")).toMatchObject({ profileId: "c", userPaused: true, phase: "paused", generation: 0 });
-      expect(runtime.issues.map(issue => [issue.profileId, issue.cause, issue.excluded])).toEqual([
+      expect(runtime.issues.map(issue => [issue.profileId, issue.cause, issue.excluded]).sort()).toEqual([
         ["a", "page-unresponsive", true], ["b", "page-unresponsive", true],
       ]);
     } finally { await coordinator.stopAutomatic(); }
@@ -992,26 +985,17 @@ describe("VPN download coordinator", () => {
     } finally { await coordinator.stopAutomatic(); }
   });
 
-  it.each([3, 10])("serializes all ranges on one shared slot despite a stored worker limit of %s", async limit => {
+  it.each([3, 10])("dispatches %s globally bounded isolated workers for one automatically partitioned work", async limit => {
     const runtime = new Runtime();
     runtime.profiles = Array.from({ length: 10 }, (_, index) => profile(String.fromCharCode(97 + index)));
-    const coordinator = new VpnDownloadCoordinator(runtime); coordinator.setWorkerLimit(limit);
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(limit);
     const value = plan(runtime.profiles.map((item, index) => range(item.id, item.id, [index + 1])));
     try {
       await coordinator.start(value, jobsFor(value));
-      let generation = 0;
-      for (const [index, item] of value.ranges.entries()) {
-        await until(() => expect(runtime.tasks.size).toBe(index + 1));
-        const task = runtime.task(item.id)[1];
-        expect([...runtime.native.keys()]).toEqual([0]);
-        expect(task.worker.slot).toBe(0);
-        expect(task.worker.generation).toBeGreaterThan(generation);
-        generation = task.worker.generation;
-        expect([...runtime.tasks.values()].map(task => task.job.id)).toEqual(value.ranges.slice(0, index + 1).map(range => range.selectedChapterIds[0]));
-        runtime.succeed(item.id);
-      }
-      await until(() => expect(value.ranges.every(range => current(coordinator, range.id).phase === "completed")).toBe(true));
-      await until(() => expect(runtime.native.size).toBe(0));
+      await until(() => expect(runtime.tasks.size).toBe(limit));
+      expect([...runtime.native.keys()]).toEqual(Array.from({ length: limit }, (_, index) => index));
+      expect(new Set([...runtime.tasks.values()].map(task => task.worker.slot)).size).toBe(limit);
     } finally { await coordinator.stopAutomatic(); }
   });
 
@@ -1020,11 +1004,14 @@ describe("VPN download coordinator", () => {
     expect(() => coordinator.setWorkerLimit(limit)).toThrow(/worker|limit|count/i);
   });
 
-  it.each([3, 10])("keeps a closing worker on the sole slot despite legacy limit %s until native release", async limit => {
+  it.each([3, 10])("counts a closing worker at global limit %s until cleanup actually releases its slot", async limit => {
     const runtime = new Runtime();
-    const coordinator = new VpnDownloadCoordinator(runtime); coordinator.setWorkerLimit(limit);
-    const value = plan([range("a", "a", [1]), range("b", "b", [2])]);
-    const closing = deferred(); const release = deferred();
+    runtime.profiles = Array.from({ length: limit + 1 }, (_, index) => profile(String.fromCharCode(97 + index)));
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(limit);
+    const value = plan(runtime.profiles.map((item, index) => range(item.id, item.id, [index + 1])));
+    const closing = deferred();
+    const release = deferred();
     const disconnect = runtime.disconnectWorker.bind(runtime);
     runtime.disconnectWorker = async owner => {
       if (owner.rangeId === "a") { closing.resolve(undefined); await release.promise; }
@@ -1032,41 +1019,36 @@ describe("VPN download coordinator", () => {
     };
     try {
       await coordinator.start(value, jobsFor(value));
-      await until(() => expect(runtime.tasks.size).toBe(1));
+      await until(() => expect(runtime.tasks.size).toBe(limit));
       runtime.succeed("a"); await closing.promise;
-      expect(runtime.tasks.size).toBe(1);
-      expect(runtime.native.size).toBe(1);
+      expect(runtime.tasks.size).toBe(limit);
       coordinator.setWorkerLimit(limit - 1);
-      expect(runtime.task("b")).toBeUndefined();
       release.resolve(undefined);
-      await until(() => expect(runtime.tasks.size).toBe(2));
-      expect(runtime.task("b")[1].worker.slot).toBe(0);
-      expect(runtime.task("b")[1].worker.generation).toBeGreaterThan(runtime.task("a")[1].worker.generation);
-      expect(runtime.native.size).toBe(1);
+      await until(() => expect(runtime.native.size).toBe(limit - 1));
+      expect(runtime.tasks.size).toBe(limit);
+      coordinator.setWorkerLimit(limit);
+      await until(() => expect(runtime.tasks.size).toBe(limit + 1));
+      expect(runtime.task(runtime.profiles.at(-1)!.id)[1].worker.slot).toBe(0);
     } finally { release.resolve(undefined); await coordinator.stopAutomatic(); }
   });
 
-  it("exhausts queued ranges after sequential failures exclude the last healthy profile", async () => {
+  it("stops waiting for a busy profile when its owning sibling excludes the last healthy candidate after explicit range resume", async () => {
     const runtime = new Runtime(); runtime.profiles = [profile("a"), profile("b")];
     const coordinator = new VpnDownloadCoordinator(runtime);
     const value = plan([range("a", "a", [1]), range("b", "b", [2])]);
     try {
       await coordinator.start(value, jobsFor(value));
-      await until(() => expect(runtime.tasks.size).toBe(1));
+      await until(() => expect(runtime.tasks.size).toBe(2));
       await coordinator.handleTaskChallenge(runtime.task("a")[0], runtime.block("a"));
-      await coordinator.pauseRange(value.id, "a");
-      await until(() => expect(runtime.task("b")).toBeDefined());
-      await coordinator.resumeRange(value.id, "a");
-      expect(runtime.task("a", 1)).toBeUndefined();
+      await resumeOnAnotherProfile(coordinator, "a");
+      await until(() => expect(current(coordinator, "a")).toMatchObject({ phase: "paused", pauseReason: null }));
       await coordinator.handleTaskChallenge(runtime.task("b")[0], runtime.block("b"));
-      await coordinator.pauseRange(value.id, "b");
-      await coordinator.resumeRange(value.id, "b");
+      await resumeOnAnotherProfile(coordinator, "b");
       await until(() => expect(coordinator.getPlans()[0]!.ranges.map(item => item.pauseReason))
         .toEqual(["profiles-exhausted", "profiles-exhausted"]));
       expect(runtime.tasks.size).toBe(2);
       expect(runtime.native.size).toBe(0);
       expect(coordinator.getPlans()[0]!.ranges.map(item => item.checkpoint)).toEqual([0, 0]);
-      expect(runtime.issues.map(issue => issue.profileId)).toEqual(["a", "b"]);
     } finally { await coordinator.cancelPlan(value.id); }
   });
 
@@ -1177,11 +1159,9 @@ describe("VPN download coordinator", () => {
     const runtime = new Runtime(); runtime.profiles = [profile("a"), profile("b")];
     const coordinator = new VpnDownloadCoordinator(runtime);
     const value = plan([range("a", "a", [1]), range("b", "b", [2])]);
-    await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(1));
+    await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(2));
     await coordinator.handleTaskChallenge(runtime.task("a")[0], runtime.block("a"));
-    await coordinator.pauseRange(value.id, "a");
-    await until(() => expect(runtime.task("b")).toBeDefined());
-    await coordinator.resumeRange(value.id, "a");
+    await resumeOnAnotherProfile(coordinator, "a");
     await until(() => expect(current(coordinator, "a")).toMatchObject({ phase: "paused", pauseReason: null }));
     expect(runtime.tasks.size).toBe(2);
     const disconnect = runtime.disconnectWorker.bind(runtime); const release = deferred();
@@ -1217,59 +1197,40 @@ describe("VPN download coordinator", () => {
     await restored.cancelPlan(first.id); await restored.cancelPlan(second.id);
   });
 
-  it("keeps a failed lease reserved until its exclusion is durable before any queued recovery", async () => {
+  it("keeps a failed lease reserved until its issue is durable during simultaneous recovery after explicit range resume", async () => {
     const runtime = new Runtime(); const coordinator = new VpnDownloadCoordinator(runtime);
     const value = plan([range("a", "a", [1]), range("b", "b", [2])]);
     const record = runtime.recordProfileIssue.bind(runtime); const write = deferred(); const entered = deferred();
     runtime.recordProfileIssue = async issue => { if (issue.profileId === "a") { entered.resolve(undefined); await write.promise; } return record(issue); };
     try {
-      await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(1));
+      await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(2));
       const failing = coordinator.handleTaskChallenge(runtime.task("a")[0], runtime.block("a"));
       await entered.promise;
-      expect(runtime.native.get(0)?.profile.id).toBe("a");
-      expect(runtime.issues).toEqual([]);
-      expect(runtime.task("b")).toBeUndefined();
-      let resumed = false;
-      const resumeQueued = coordinator.resumeRange(value.id, "b").then(() => { resumed = true; });
-      await Promise.resolve(undefined);
-      expect(runtime.tasks.size).toBe(1);
-      expect(resumed).toBe(false);
-      write.resolve(undefined); await Promise.all([failing, resumeQueued]);
-      expect(runtime.issues).toMatchObject([{ profileId: "a", excluded: true }]);
-      await coordinator.pauseRange(value.id, "a");
-      await until(() => expect(runtime.task("b")).toBeDefined());
-      expect(current(coordinator, "b").profileId).toBe("b");
-      await coordinator.handleTaskChallenge(runtime.task("b")[0], runtime.block("b"));
-      await coordinator.pauseRange(value.id, "b");
-      await coordinator.resumeRange(value.id, "a");
-      await until(() => expect(runtime.task("a", 1)).toBeDefined());
-      expect(current(coordinator, "a").profileId).toBe("c");
-      expect(runtime.native.size).toBe(1);
-      expect(runtime.issues.map(issue => issue.profileId)).toEqual(["a", "b"]);
+      expect(runtime.native.get(runtime.task("a")[1].worker.slot)?.profile.id).toBe("a");
+      const failB = coordinator.handleTaskChallenge(runtime.task("b")[0], runtime.block("b"));
+      write.resolve(undefined); await Promise.all([failing, failB]);
+      await resumeOnAnotherProfile(coordinator, "a"); await resumeOnAnotherProfile(coordinator, "b");
+      await until(() => expect(runtime.tasks.size).toBe(4));
+      expect([current(coordinator, "a").profileId, current(coordinator, "b").profileId].sort()).toEqual(["c", "d"]);
     } finally { write.resolve(undefined); await coordinator.cancelPlan(value.id); }
   });
 
-  it("filters a delayed profile snapshot through batch exclusions before allocating the next queued range", async () => {
+  it("rechecks batch exclusions after an awaited profile lookup instead of allocating a stale candidate after explicit range resume", async () => {
     const runtime = new Runtime(); const coordinator = new VpnDownloadCoordinator(runtime);
     const value = plan([range("a", "a", [1]), range("b", "b", [2])]);
     const lookup = deferred<readonly SavedVpnProfile[]>(); const entered = deferred();
     try {
-      await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(1));
-      await coordinator.handleTaskChallenge(runtime.task("a")[0], runtime.block("a"));
+      await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(2));
       const list = runtime.listProfiles.bind(runtime); let calls = 0;
       runtime.listProfiles = async () => { if (++calls === 1) { entered.resolve(undefined); return lookup.promise; } return list(); };
-      await coordinator.pauseRange(value.id, "a"); await entered.promise;
-      await coordinator.resumeRange(value.id, "a");
-      expect(runtime.native.size).toBe(0);
-      lookup.resolve([profile("a"), profile("b"), profile("c"), profile("d")]);
-      await until(() => expect(runtime.task("b")).toBeDefined());
-      expect(current(coordinator, "b").profileId).toBe("b");
-      expect(runtime.task("a", 1)).toBeUndefined();
+      await coordinator.handleTaskChallenge(runtime.task("a")[0], runtime.block("a"));
+      await resumeOnAnotherProfile(coordinator, "a"); await entered.promise;
       await coordinator.handleTaskChallenge(runtime.task("b")[0], runtime.block("b"));
-      await coordinator.pauseRange(value.id, "b");
+      await resumeOnAnotherProfile(coordinator, "b");
+      await until(() => expect(runtime.task("b", 1)).toBeDefined());
+      lookup.resolve([profile("b"), profile("a"), profile("c"), profile("d")]);
       await until(() => expect(runtime.task("a", 1)).toBeDefined());
-      expect(current(coordinator, "a").profileId).toBe("c");
-      expect(runtime.issues.map(issue => issue.profileId)).toEqual(["a", "b"]);
+      expect(current(coordinator, "a").profileId).toBe("d");
     } finally { lookup.resolve([]); await coordinator.cancelPlan(value.id); }
   });
 
@@ -1471,35 +1432,33 @@ describe("VPN download coordinator", () => {
     await coordinator.cancelPlan(value.id);
   });
 
-  it("shares exclusions across sequential ranges in one batch without banning another batch", async () => {
+  it("excludes failed profiles across workers in one batch without banning them in another batch after explicit range resume", async () => {
     const runtime = new Runtime(); const coordinator = new VpnDownloadCoordinator(runtime);
     const shared = Object.assign(plan([range("a", "a", [1]), range("b", "b", [2])]), { batchId: "shared-batch" });
     const other = Object.assign(plan([range("e", "a", [3])], "other"), { batchId: "other-batch" });
     try {
-      await coordinator.start(shared, jobsFor(shared)); await until(() => expect(runtime.tasks.size).toBe(1));
+      await coordinator.start(shared, jobsFor(shared));
+      await until(() => expect(runtime.tasks.size).toBe(2));
       await coordinator.handleTaskChallenge(runtime.task("a")[0], runtime.block("a"));
-      await coordinator.pauseRange(shared.id, "a");
-      await until(() => expect(runtime.task("b")).toBeDefined());
-      await coordinator.handleTaskChallenge(runtime.task("b")[0], runtime.block("b", 0, "cloudflare"));
-      await coordinator.pauseRange(shared.id, "b");
-      await coordinator.resumeRange(shared.id, "a");
+      await resumeOnAnotherProfile(coordinator, "a");
       await until(() => expect(runtime.task("a", 1)?.[1].job.id).toBe(1));
       expect(current(coordinator, "a").profileId).toBe("c");
-      expect(coordinator.getPlans()[0]!.ranges.map(range => range.checkpoint)).toEqual([0, 0]);
+      await coordinator.handleTaskChallenge(runtime.task("b")[0], runtime.block("b", 0, "cloudflare"));
+      await resumeOnAnotherProfile(coordinator, "b");
+      await until(() => expect(runtime.task("b", 1)?.[1].job.id).toBe(2));
+      expect(current(coordinator, "b").profileId).toBe("d");
       expect(runtime.issues).toEqual([
         expect.objectContaining({ batchId: "shared-batch", profileId: "a", ip: profile("a").ip, cause: "captcha", rangeId: "a", excluded: true }),
         expect.objectContaining({ batchId: "shared-batch", profileId: "b", ip: profile("b").ip, cause: "cloudflare", rangeId: "b", excluded: true }),
       ]);
-      runtime.succeed("a", 1); await until(() => expect(current(coordinator, "a").phase).toBe("completed"));
-      await coordinator.resumeRange(shared.id, "b");
-      await until(() => expect(runtime.task("b", 1)?.[1].job.id).toBe(2));
-      expect(current(coordinator, "b")).toMatchObject({ profileId: "c", checkpoint: 0 });
-      runtime.succeed("b", 1); await until(() => expect(current(coordinator, "b").phase).toBe("completed"));
+      expect(current(coordinator, "a").checkpoint).toBe(0);
+      expect(current(coordinator, "b").checkpoint).toBe(0);
+      runtime.succeed("a", 1);
+      await until(() => expect(current(coordinator, "a").phase).toBe("completed"));
       runtime.profiles = [profile("a")];
       await coordinator.start(other, jobsFor(other));
       await until(() => expect(runtime.task("e")?.[1].job.id).toBe(3));
       expect(current(coordinator, "e").profileId).toBe("a");
-      expect(runtime.native.size).toBe(1);
     } finally { await coordinator.cancelPlan(other.id); await coordinator.cancelPlan(shared.id); }
   });
 
@@ -1528,63 +1487,68 @@ describe("VPN download coordinator", () => {
     expect(publications).toBeGreaterThan(0);
   });
 
-  it("shares one slot globally across ranges, plans and sources in frozen queue order", async () => {
+  it("shares two slots globally while allowing two ranges from the same source", async () => {
     const runtime = new Runtime(); const coordinator = new VpnDownloadCoordinator(runtime);
     const first = plan([range("a", "a", [1]), range("b", "b", [2])]);
-    const second = { ...plan([range("c", "c", [3])], "second"), pluginId: "other-source" };
+    const second = plan([range("c", "c", [3])], "second");
     try {
-      await coordinator.start(first, jobsFor(first)); await until(() => expect(runtime.tasks.size).toBe(1));
+      await coordinator.start(first, jobsFor(first));
+      await until(() => expect(runtime.tasks.size).toBe(2));
       await coordinator.start(second, jobsFor(second));
-      expect(runtime.native.size).toBe(1);
-      expect(runtime.task("b")).toBeUndefined(); expect(runtime.task("c")).toBeUndefined();
-      runtime.succeed("a"); await until(() => expect(runtime.task("b")).toBeDefined());
-      expect(runtime.native.size).toBe(1); expect(runtime.task("c")).toBeUndefined();
-      runtime.succeed("b"); await until(() => expect(runtime.task("c")?.[1].job.id).toBe(3));
-      expect(runtime.native.size).toBe(1);
-      expect([...runtime.tasks.values()].map(task => task.worker.slot)).toEqual([0, 0, 0]);
-      expect(runtime.task("c")[1].worker.generation).toBeGreaterThan(runtime.task("b")[1].worker.generation);
-      expect(runtime.events.filter(event => event.startsWith("enqueue:"))).toEqual(["enqueue:a:1", "enqueue:b:2", "enqueue:c:3"]);
+      expect(runtime.native.size).toBe(2);
+      expect(runtime.task("a")[1].worker.slot).not.toBe(runtime.task("b")[1].worker.slot);
+      runtime.succeed("a");
+      await until(() => expect(runtime.task("c")?.[1].job.id).toBe(3));
+      expect(runtime.native.size).toBe(2);
+      expect(runtime.task("c")[1].worker.generation).toBeGreaterThan(runtime.task("a")[1].worker.generation);
     } finally { await coordinator.stopAutomatic(); }
   });
 
-  it("does not allocate a queued identity before pending settlement releases the shared slot", async () => {
+  it("rechecks the global limit after persisting a worker identity before opening its tunnel", async () => {
     const runtime = new Runtime(); const coordinator = new VpnDownloadCoordinator(runtime);
     const first = plan([range("a", "a", [1])]); const second = plan([range("b", "b", [2])], "second");
+    await coordinator.start(first, jobsFor(first));
+    await until(() => expect(runtime.tasks.size).toBe(1));
     const publication = deferred<unknown>();
+    runtime.writeBarrier = publication;
+    await coordinator.start(second, jobsFor(second));
+    await until(() => expect(runtime.writesActive).toBe(1));
+    coordinator.setWorkerLimit(1);
+    runtime.writeBarrier = null;
+    publication.resolve(undefined);
     try {
-      await coordinator.start(first, jobsFor(first)); await until(() => expect(runtime.tasks.size).toBe(1));
-      await coordinator.start(second, jobsFor(second));
-      coordinator.setWorkerLimit(10);
-      expect(current(coordinator, "b").generation).toBe(0);
+      await until(() => {
+        expect(coordinator.getPlans().find(plan => plan.id === "second")!.ranges[0]).toMatchObject({ phase: "paused", userPaused: false });
+        expect(coordinator.getPlans().find(plan => plan.id === "second")!.ranges[0]!.generation).toBeGreaterThan(0);
+        expect(runtime.writesActive).toBe(0);
+      });
       expect(runtime.events.filter(event => event.startsWith("connect:"))).toEqual(["connect:a:a:1"]);
-      runtime.writeBarrier = publication;
-      runtime.succeed("a"); await until(() => expect(runtime.writesActive).toBe(1));
-      coordinator.setWorkerLimit(1);
       expect(runtime.tasks.size).toBe(1);
-      expect(current(coordinator, "b").generation).toBe(0);
+      coordinator.setWorkerLimit(2);
+      await until(() => expect(runtime.tasks.size).toBe(2));
+      expect(runtime.task("b")[1].job.id).toBe(2);
+    } finally {
       runtime.writeBarrier = null; publication.resolve(undefined);
-      await until(() => expect(runtime.task("b")?.[1].job.id).toBe(2));
-      expect(runtime.native.size).toBe(1);
-      expect(runtime.events.indexOf("settle:a:1")).toBeLessThan(runtime.events.findIndex(event => event.startsWith("connect:b:")));
-    } finally { runtime.writeBarrier = null; publication.resolve(undefined); await coordinator.cancelPlan(first.id); await coordinator.cancelPlan(second.id); }
+      await coordinator.cancelPlan(first.id); await coordinator.cancelPlan(second.id);
+    }
   });
 
-  it("preserves the manual verification session and queued range through legacy limit changes", async () => {
+  it("preserves an open manual verification session when the global limit is reduced", async () => {
     const runtime = new Runtime(); const coordinator = new VpnDownloadCoordinator(runtime);
     const value = plan([range("a", "a", [1]), range("b", "b", [2])]); value.policies.captcha = "pause";
     try {
-      await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(1));
-      const [taskId, task] = runtime.task("a");
-      await coordinator.handleTaskChallenge(taskId, runtime.block("a"));
-      await coordinator.openVerification(value.id, "a");
+      await coordinator.start(value, jobsFor(value));
+      await until(() => expect(runtime.tasks.size).toBe(2));
+      const [taskId, task] = runtime.task("b");
+      await coordinator.handleTaskChallenge(taskId, runtime.block("b"));
+      await coordinator.openVerification(value.id, "b");
       const previousEvents = [...runtime.events];
-      coordinator.setWorkerLimit(10); coordinator.setWorkerLimit(1);
-      expect(runtime.events).toContain("show:a:https://source.test/challenge");
+      coordinator.setWorkerLimit(1);
+      await until(() => expect(runtime.events).toContain("show:b:https://source.test/challenge"));
       expect(runtime.events).toEqual(previousEvents);
-      expect(runtime.native.get(0)?.worker).toEqual(task.worker);
-      expect(runtime.task("b")).toBeUndefined();
-      expect(current(coordinator, "a")).toMatchObject({ pauseReason: "manual-verification", challenge: { kind: "captcha" } });
-      await expect(coordinator.resumeRange(value.id, "a")).rejects.toThrow(/manual/i);
+      expect(runtime.native.get(task.worker.slot)?.worker).toEqual(task.worker);
+      expect(current(coordinator, "b")).toMatchObject({ pauseReason: "manual-verification", challenge: { kind: "captcha" } });
+      await expect(coordinator.resumeRange(value.id, "b")).rejects.toThrow(/manual/i);
     } finally { await coordinator.cancelPlan(value.id); }
   });
 
@@ -1673,10 +1637,6 @@ describe("VPN download coordinator", () => {
         await until(() => expect(runtime.tasks.size).toBe(2));
       }
       await coordinator.resumeRange("plan", "a");
-      if (mixed) {
-        expect(runtime.task("a")).toBeUndefined();
-        runtime.succeed("b", 1);
-      }
       await until(() => expect(runtime.tasks.size).toBe(mixed ? 3 : 1));
       expect(runtime.task("a")[1].job.id).toBe(1);
     } finally { await coordinator.cancelPlan("plan"); }
@@ -1697,32 +1657,32 @@ describe("VPN download coordinator", () => {
     ]);
   });
 
-  it("owns internal cancellation and holds queued work until source cleanup and session release finish", async () => {
+  it("owns internal cancellation before rejection and waits for A's source cleanup while B progresses", async () => {
     const runtime = new Runtime(); const coordinator = new VpnDownloadCoordinator(runtime);
     const value = plan([range("a", "a", [1, 2]), range("b", "b", [3, 4])]);
     try {
-      await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(1));
+      await coordinator.start(value, jobsFor(value));
+      await until(() => expect(runtime.tasks.size).toBe(2));
       runtime.holdCleanup = true;
       const [taskId, task] = runtime.task("a");
       const recovery = coordinator.handleTaskChallenge(taskId, runtime.block("a"));
       expect(task.cancelled).toBe(true);
-      await until(() => expect(runtime.events).toContain(`waiting:${taskId}`));
-      expect(runtime.task("b")).toBeUndefined();
-      expect(runtime.native.get(0)?.profile.id).toBe("a");
-      task.cleanup.resolve(undefined); expect(await recovery).toBe(true);
-      expect(runtime.task("b")).toBeUndefined();
-      runtime.holdCleanup = false;
-      await coordinator.pauseRange(value.id, "a");
-      await until(() => expect(runtime.task("b")).toBeDefined());
-      await coordinator.resumeRange(value.id, "a");
-      runtime.succeed("b"); await until(() => expect(runtime.task("b", 1)?.[1].job.id).toBe(4));
-      expect(runtime.task("a", 1)).toBeUndefined();
-      runtime.succeed("b", 1); await until(() => expect(runtime.task("a", 1)?.[1].job.id).toBe(1));
-      expect(runtime.native.get(0)?.profile.id).toBe("b");
+      runtime.succeed("b");
+      await until(() => expect(runtime.task("b", 1)?.[1].job.id).toBe(4));
+      expect(runtime.events.filter(event => event.startsWith("connect:a:"))).toHaveLength(1);
+      expect(runtime.native.get(task.worker.slot)?.profile.id).toBe("a");
+      task.cleanup.resolve(undefined);
+      expect(await recovery).toBe(true);
+      await resumeOnAnotherProfile(coordinator, "a");
+      await until(() => expect(runtime.task("a", 1)?.[1].job.id).toBe(1));
+      const [, retry] = runtime.task("a", 1);
+      expect(runtime.native.get(retry.worker.slot)?.profile.id).toBe("c");
       expect(runtime.verifications).toContain(runtime.task("a", 1)[0]);
-      expect(current(coordinator, "a")).toMatchObject({ checkpoint: 0, attemptedProfileIds: ["a", "b"], userPaused: false });
+      expect(current(coordinator, "a")).toMatchObject({ checkpoint: 0, attemptedProfileIds: ["a", "c"], userPaused: false });
       expect(runtime.events.indexOf(`cleanup:1:${task.worker.generation}`)).toBeLessThan(runtime.events.indexOf(`disconnect:a:${task.worker.generation}`));
-      runtime.succeed("a", 1); await until(() => expect(runtime.task("a", 2)?.[1].job.id).toBe(2));
+      runtime.holdCleanup = false;
+      runtime.succeed("a", 1);
+      await until(() => expect(runtime.task("a", 2)?.[1].job.id).toBe(2));
       expect(current(coordinator, "a")).toMatchObject({ checkpoint: 1, attemptedProfileIds: [], challenge: null });
     } finally { runtime.holdCleanup = false; for (const task of runtime.tasks.values()) task.cleanup.resolve(undefined); await coordinator.stopAutomatic(); }
   });
@@ -1920,22 +1880,19 @@ describe("VPN download coordinator", () => {
     expect(runtime.tasks.size).toBe(1);
   });
 
-  it("does not take an active range or foreground reservation before the shared route is released", async () => {
+  it("never assigns a default or sibling reserved profile during recovery after explicit range resume", async () => {
     const runtime = new Runtime(); runtime.defaultProfiles = ["c"];
     const coordinator = new VpnDownloadCoordinator(runtime);
     const value = plan([range("a", "a", [1]), range("b", "b", [2])]);
     try {
-      await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(1));
+      await coordinator.start(value, jobsFor(value));
+      await until(() => expect(runtime.tasks.size).toBe(2));
       await coordinator.handleTaskChallenge(runtime.task("a")[0], runtime.block("a"));
-      await coordinator.pauseRange(value.id, "a");
-      await until(() => expect(runtime.task("b")).toBeDefined());
-      await coordinator.resumeRange(value.id, "a");
-      expect(runtime.task("a", 1)).toBeUndefined();
-      expect(runtime.native.get(0)?.profile.id).toBe("b");
+      await resumeOnAnotherProfile(coordinator, "a");
+      await until(() => expect(runtime.tasks.size).toBe(3));
+      expect(current(coordinator, "a").profileId).toBe("d");
+      expect(runtime.native.get(runtime.task("b")[1].worker.slot)?.profile.id).toBe("b");
       expect(runtime.defaultProfiles).toEqual(["c"]);
-      runtime.succeed("b"); await until(() => expect(runtime.task("a", 1)).toBeDefined());
-      expect(current(coordinator, "a").profileId).toBe("b");
-      expect(runtime.events.filter(event => event.startsWith("connect:")).map(event => event.split(":")[2])).not.toContain("c");
     } finally { await coordinator.cancelPlan(value.id); }
   });
 
@@ -1953,20 +1910,17 @@ describe("VPN download coordinator", () => {
     expect(runtime.native.size).toBe(1);
   });
 
-  it("waits for the active plan then bypasses a foreground-reserved profile hint on queued ranges", async () => {
+  it("uses an idle eligible profile when another plan's worker or the foreground VPN holds the assigned one", async () => {
     const runtime = new Runtime(); runtime.defaultProfiles = ["d"];
     const coordinator = new VpnDownloadCoordinator(runtime); coordinator.setWorkerLimit(3);
     const first = plan([range("a", "a", [1])]);
     const second = plan([range("b", "a", [2]), range("c", "d", [3])], "second");
     try {
       await coordinator.start(first, jobsFor(first)); await until(() => expect(runtime.tasks.size).toBe(1));
-      await coordinator.start(second, jobsFor(second));
-      expect(runtime.tasks.size).toBe(1); expect(current(coordinator, "b").generation).toBe(0);
-      runtime.succeed("a"); await until(() => expect(runtime.task("b")).toBeDefined());
-      expect(runtime.native.size).toBe(1); expect(runtime.task("c")).toBeUndefined();
-      runtime.succeed("b"); await until(() => expect(runtime.task("c")).toBeDefined());
-      expect(runtime.native.size).toBe(1);
-      expect(current(coordinator, "c").profileId).toBe("a");
+      await coordinator.start(second, jobsFor(second)); await until(() => expect(runtime.tasks.size).toBe(3));
+      expect([...runtime.native.values()].map(item => item.profile.id).sort()).toEqual(["a", "b", "c"]);
+      expect(current(coordinator, "a").profileId).toBe("a");
+      expect([current(coordinator, "b").profileId, current(coordinator, "c").profileId].sort()).toEqual(["b", "c"]);
       expect(runtime.events.filter(event => event.startsWith("connect:")).map(event => event.split(":")[2])).not.toContain("d");
       expect(runtime.notices).toEqual([]);
     } finally { await coordinator.stopAutomatic(); }
@@ -1976,11 +1930,9 @@ describe("VPN download coordinator", () => {
     const runtime = new Runtime(); runtime.profiles = [profile("a"), profile("b")];
     const coordinator = new VpnDownloadCoordinator(runtime);
     const value = plan([range("a", "a", [1]), range("b", "b", [2])]);
-    await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(1));
+    await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(2));
     await coordinator.handleTaskChallenge(runtime.task("a")[0], runtime.block("a"));
-    await coordinator.pauseRange(value.id, "a");
-    await until(() => expect(runtime.task("b")).toBeDefined());
-    await coordinator.resumeRange(value.id, "a");
+    await resumeOnAnotherProfile(coordinator, "a");
     await until(() => expect(current(coordinator, "a")).toMatchObject({ phase: "paused", pauseReason: null }));
     await coordinator.pauseRange(value.id, "b");
     await until(() => expect(runtime.task("a", 1)?.[1].job.id).toBe(1));
@@ -1990,23 +1942,21 @@ describe("VPN download coordinator", () => {
     await coordinator.cancelPlan(value.id);
   });
 
-  it.each([["removed", "b", "hash-b"], ["hash-changed", "a", "replacement-hash"]])("replaces a %s active profile at the chapter boundary before the queued range starts", async (change, profileId, profileHash) => {
+  it.each([["removed", "c", "hash-c"], ["hash-changed", "a", "replacement-hash"]])("moves only the affected range to an idle eligible profile at the next chapter boundary when its exact profile is %s", async (change, profileId, profileHash) => {
     const runtime = new Runtime(); const coordinator = new VpnDownloadCoordinator(runtime);
     const value = plan([range("a", "a", [1, 2]), range("b", "b", [3, 4])]);
     try {
-      await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(1));
+      await coordinator.start(value, jobsFor(value));
+      await until(() => expect(runtime.tasks.size).toBe(2));
       const original = runtime.task("a")[1].worker.generation;
       if (change === "removed") runtime.profiles = runtime.profiles.filter(item => item.id !== "a");
       else runtime.profiles[0]!.hash = "replacement-hash";
-      runtime.succeed("a"); await until(() => expect(runtime.task("a", 1)?.[1].job.id).toBe(2));
+      runtime.succeed("a");
+      runtime.succeed("b");
+      await until(() => expect(runtime.task("a", 1)?.[1].job.id).toBe(2));
+      await until(() => expect(runtime.task("b", 1)?.[1].job.id).toBe(4));
       expect(current(coordinator, "a")).toMatchObject({ checkpoint: 1, profileId, profileHash, pauseReason: null, attemptedProfileIds: [] });
       expect(runtime.events).toContain(`disconnect:a:${original}`);
-      expect(current(coordinator, "b")).toMatchObject({ checkpoint: 0, generation: 0 });
-      expect(runtime.task("b")).toBeUndefined();
-      runtime.succeed("a", 1); await until(() => expect(runtime.task("b")?.[1].job.id).toBe(3));
-      const sibling = runtime.task("b")[1].worker;
-      runtime.succeed("b"); await until(() => expect(runtime.task("b", 1)?.[1].job.id).toBe(4));
-      expect(runtime.task("b", 1)[1].worker).toEqual(sibling);
       expect(runtime.notices).toEqual([]);
     } finally { await coordinator.stopAutomatic(); }
   });
@@ -2037,7 +1987,7 @@ describe("VPN download coordinator", () => {
     } finally { await coordinator.stopAutomatic(); }
   });
 
-  it("holds failed connection ranges while healthy plans continue one at a time", async () => {
+  it("holds failed connection ranges while healthy plans fill all available slots", async () => {
     const runtime = new Runtime(); runtime.profiles = ["a", "b", "c", "d", "e", "f", "g"].map(profile);
     const dead = new Set(["a", "b", "c"]);
     runtime.connect = async (_worker, value) => { if (dead.has(value.id)) throw new PluginVpnUnavailableError(); return "connected"; };
@@ -2047,20 +1997,18 @@ describe("VPN download coordinator", () => {
       { batchId: "shared-batch", createdAt: index + 1 }));
     try {
       for (const value of plans) await coordinator.start(value, jobsFor(value));
-      await until(() => expect(runtime.tasks.size).toBe(1));
+      await until(() => expect(runtime.native.size).toBe(4));
+      await until(() => expect(runtime.tasks.size).toBe(4));
+      expect([...runtime.native.values()].map(item => item.profile.id).sort()).toEqual(["d", "e", "f", "g"]);
+      const running = [...runtime.tasks.values()].map(item => item.worker.rangeId);
+      expect(running).toHaveLength(4);
       expect(coordinator.getPlans().flatMap(value => value.ranges).filter(item => item.pauseReason === "runtime-error")).toHaveLength(3);
-      expect(runtime.issues.map(issue => issue.profileId)).toEqual(["a", "b", "c"]);
-      for (let index = 0; index < 4; index++) {
-        await until(() => expect(runtime.tasks.size).toBe(index + 1));
-        const active = [...runtime.tasks.values()].at(-1)!;
-        expect(runtime.native.size).toBe(1);
-        expect(runtime.native.get(0)?.profile.id).toBe("d");
-        runtime.succeed(active.worker.rangeId);
-      }
-      await until(() => expect(runtime.tasks.size).toBe(5));
-      expect(runtime.notices).toHaveLength(3);
+      expect(runtime.issues.map(issue => issue.profileId).sort()).toEqual(["a", "b", "c"]);
       expect(coordinator.getPlans().flatMap(value => value.ranges).filter(item => item.pauseReason === "profiles-exhausted")).toEqual([]);
-      expect([...runtime.tasks.values()].map(item => item.worker.rangeId)).toEqual(["x1", "y1", "z1", "x2", "y2"]);
+      expect(runtime.notices).toHaveLength(3);
+      runtime.succeed(running[0]!);
+      await until(() => expect(runtime.tasks.size).toBe(5));
+      expect(runtime.tasks.size).toBe(5);
     } finally { await coordinator.stopAutomatic(); }
   });
 
@@ -2179,28 +2127,26 @@ describe("VPN download coordinator", () => {
     } finally { await coordinator.stopAutomatic(); }
   });
 
-  it("tests candidates one at a time only after the shared browser slot is released", async () => {
+  it("tests candidates only in idle slots, at most three at once, while ranges wait for leased profiles", async () => {
     const runtime = new Runtime(); runtime.profiles = [profile("a")];
     const coordinator = new VpnDownloadCoordinator(runtime); coordinator.setWorkerLimit(5);
-    runtime.candidates = ["c1", "c2", "c3"].map((candidateId, index) => ({ candidateId, ip: `203.0.113.${index + 1}`, score: 10 - index }));
+    runtime.candidates = ["c1", "c2", "c3", "c4", "c5"].map((candidateId, index) => ({ candidateId, ip: `203.0.113.${index + 1}`, score: 10 - index }));
     const gates = new Map<string, ReturnType<typeof deferred<boolean>>>();
     runtime.test = candidate => { const gate = deferred<boolean>(); gates.set(candidate.candidateId, gate); return gate.promise; };
     const value = plan([range("a", "a", [1]), range("b", "b", [2])]);
     try {
-      await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(1));
-      expect(runtime.discoveries).toEqual([]); expect(runtime.tested).toEqual([]);
-      runtime.profiles = [];
-      runtime.succeed("a"); await until(() => expect([...gates.keys()]).toEqual(["c1"]));
-      expect(runtime.native.size).toBe(0); expect(runtime.discoveries).toEqual([true]);
-      expect(runtime.task("b")).toBeUndefined();
-      gates.get("c1")!.resolve(false);
-      await until(() => expect([...gates.keys()]).toEqual(["c1", "c2"]));
+      await coordinator.start(value, jobsFor(value));
+      await until(() => expect(runtime.tasks.size).toBe(1));
+      await until(() => expect(gates.size).toBe(3));
+      expect(runtime.discoveries).toEqual([false]);
+      expect([...gates.keys()]).toEqual(["c1", "c2", "c3"]);
       runtime.profiles.push({ ...profile("z"), automatic: true, score: 1 } as SavedVpnProfile);
-      gates.get("c2")!.resolve(true);
-      await until(() => expect(runtime.task("b")).toBeDefined());
+      gates.get("c1")!.resolve(true);
+      await until(() => expect(runtime.tasks.size).toBe(2));
       expect(current(coordinator, "b").profileId).toBe("z");
-      expect(runtime.native.size).toBe(1);
-      expect(runtime.tested).toEqual(["c1", "c2"]);
+      gates.get("c2")!.resolve(false); gates.get("c3")!.resolve(false);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      expect(runtime.tested).toEqual(["c1", "c2", "c3"]);
     } finally { for (const gate of gates.values()) gate.resolve(false); await coordinator.stopAutomatic(); }
   });
 
@@ -2286,65 +2232,50 @@ describe("VPN download coordinator", () => {
     expect(current(coordinator, "a")).toMatchObject({ profileId: "c", attemptedProfileIds: ["a", "b", "c"] });
   });
 
-  it("serializes an active settlement with queued-range CAS writes without advancing queued work", async () => {
+  it("serializes simultaneous A/B atomic settlements and subsequent CAS writes per plan", async () => {
     const runtime = new Runtime(); const coordinator = new VpnDownloadCoordinator(runtime);
     const value = plan([range("a", "a", [1, 2]), range("b", "b", [3, 4])]);
     await coordinator.start(value, jobsFor(value));
-    await until(() => expect(runtime.tasks.size).toBe(1));
-    const publication = deferred<unknown>(); runtime.writeBarrier = publication;
+    await until(() => expect(runtime.tasks.size).toBe(2));
+    runtime.writeBarrier = deferred();
     try {
       runtime.succeed("a");
-      await until(() => expect(runtime.writesActive).toBe(1));
-      const pausing = coordinator.pauseRange("plan", "b");
-      expect(runtime.task("b")).toBeUndefined();
-      expect(runtime.stored.get("plan")!.ranges.map(item => item.checkpoint)).toEqual([0, 0]);
-      expect(runtime.maxConcurrentWrites).toBe(1);
-      publication.resolve(undefined); runtime.writeBarrier = null;
-      await pausing;
-      await until(() => expect(runtime.task("a", 1)?.[1].job.id).toBe(2));
-      expect(runtime.stored.get("plan")!.ranges.map(item => item.checkpoint)).toEqual([1, 0]);
-      await coordinator.resumeRange("plan", "b");
-      expect(runtime.task("b")).toBeUndefined();
-      runtime.succeed("a", 1);
-      await until(() => expect(runtime.task("b")?.[1].job.id).toBe(3));
       runtime.succeed("b");
-      await until(() => expect(runtime.task("b", 1)?.[1].job.id).toBe(4));
-      expect(coordinator.getPlans()[0]!.ranges.map(item => item.checkpoint)).toEqual([2, 1]);
-      expect(runtime.stored.get("plan")!.ranges.map(item => item.checkpoint)).toEqual([2, 1]);
+      await until(() => expect(runtime.writesActive).toBe(1));
+      expect(runtime.maxConcurrentWrites).toBe(1);
+      runtime.writeBarrier.resolve(undefined);
+      runtime.writeBarrier = null;
+      await until(() => expect(runtime.tasks.size).toBe(4));
+      expect(coordinator.getPlans()[0]!.ranges.map(item => item.checkpoint)).toEqual([1, 1]);
+      expect(runtime.stored.get("plan")!.ranges.map(item => item.checkpoint)).toEqual([1, 1]);
       expect(runtime.maxConcurrentWrites).toBe(1);
       expect(runtime.notices).toEqual([]);
     } finally {
-      publication.resolve(undefined); runtime.writeBarrier = null;
+      runtime.writeBarrier?.resolve(undefined); runtime.writeBarrier = null;
       await coordinator.cancelPlan("plan");
     }
   });
 
-  it("cancels its active range after cleanup and deletes its plan before the next plan receives the slot", async () => {
+  it("cancels only its range after executor cleanup, then deletes its plan without touching another plan", async () => {
     const runtime = new Runtime(); const coordinator = new VpnDownloadCoordinator(runtime);
     const first = plan([range("a", "a", [1]), range("b", "b", [2])]);
     const second = plan([range("c", "c", [3])], "second");
     await coordinator.start(first, jobsFor(first));
     await coordinator.start(second, jobsFor(second));
-    await until(() => expect(runtime.tasks.size).toBe(1));
+    await until(() => expect(runtime.tasks.size).toBe(2));
     runtime.holdCleanup = true;
     const [, task] = runtime.task("a");
     const cancellation = coordinator.cancelRange("plan", "a");
-    await until(() => expect(task.cancelled).toBe(true));
     expect(runtime.events).not.toContain("cancel-range:a");
-    expect(runtime.task("b")).toBeUndefined(); expect(runtime.task("c")).toBeUndefined();
     task.cleanup.resolve(undefined);
     await cancellation;
     expect(current(coordinator, "a").phase).toBe("cancelled");
-    await until(() => expect(runtime.task("b")?.[1].job.id).toBe(2));
-    expect(runtime.task("c")).toBeUndefined();
+    await until(() => expect(runtime.task("c")?.[1].job.id).toBe(3));
     runtime.holdCleanup = false;
     await coordinator.cancelPlan("plan");
-    await until(() => expect(runtime.task("c")?.[1].job.id).toBe(3));
     expect(coordinator.getPlans().map(item => item.id)).toEqual(["second"]);
     expect(runtime.stored.has("plan")).toBe(false);
-    expect(runtime.jobs.get("second")?.map(job => job.id)).toEqual([3]);
-    expect(runtime.task("b")[1].cancelled).toBe(true);
-    expect(runtime.native.get(0)?.worker).toEqual(runtime.task("c")[1].worker);
+    expect(runtime.native.get(runtime.task("c")[1].worker.slot)?.profile.id).toBe("a");
     expect(runtime.events.indexOf(`cleanup:1:${task.worker.generation}`)).toBeLessThan(runtime.events.indexOf("cancel-range:a"));
     await coordinator.cancelPlan("second");
   });
@@ -2470,28 +2401,21 @@ describe("VPN download coordinator", () => {
     expect(runtime.tasks.size).toBe(1);
   });
 
-  it("keeps every queued range waiting until a retained challenge session is explicitly released", async () => {
+  it("does not evict a paused challenge session to make space for a third range", async () => {
     const runtime = new Runtime(); const coordinator = new VpnDownloadCoordinator(runtime);
     const first = plan([range("a", "a", [1]), range("b", "b", [2])]);
     first.policies.captcha = "pause";
     const second = plan([range("c", "c", [3])], "second");
     await coordinator.start(first, jobsFor(first));
-    await until(() => expect(runtime.tasks.size).toBe(1));
+    await until(() => expect(runtime.tasks.size).toBe(2));
     const [, original] = runtime.task("a");
     await coordinator.handleTaskChallenge(runtime.task("a")[0], runtime.block("a"));
     await coordinator.start(second, jobsFor(second));
-    await coordinator.setWorkerLimit(10);
-    expect(runtime.tasks.size).toBe(1);
-    expect(runtime.native.get(0)?.worker).toEqual(original.worker);
-    expect(runtime.task("b")).toBeUndefined(); expect(runtime.task("c")).toBeUndefined();
-    expect(runtime.events).not.toContain(`disconnect:a:${original.worker.generation}`);
-    await coordinator.pauseRange("plan", "a");
-    await until(() => expect(runtime.task("b")?.[1].job.id).toBe(2));
-    expect(runtime.task("c")).toBeUndefined();
+    expect(runtime.tasks.size).toBe(2);
+    expect(runtime.native.get(original.worker.slot)?.worker).toEqual(original.worker);
     runtime.succeed("b");
     await until(() => expect(runtime.task("c")?.[1].job.id).toBe(3));
-    expect(current(coordinator, "a")).toMatchObject({ phase: "paused", userPaused: true, challenge: { kind: "captcha" } });
-    expect(runtime.native.size).toBe(1);
+    expect(runtime.native.get(original.worker.slot)?.worker).toEqual(original.worker);
     await coordinator.cancelPlan("plan"); await coordinator.cancelPlan("second");
   });
 
@@ -2633,31 +2557,31 @@ describe("VPN download coordinator", () => {
     expect(current(coordinator, "a")).toMatchObject({ attemptedProfileIds: [], challenge: null });
   });
 
-  it.each(["completed", "cancelled"] as const)("lets a queued recovery reuse a %s range profile while preserving an unrelated pause", async phase => {
+  it.each(["completed", "cancelled"] as const)("lets a challenged range lease a %s sibling's released profile without starting a paused range after explicit range resume", async phase => {
     const runtime = new Runtime(); runtime.profiles = [profile("a"), profile("c"), profile("b")];
     const coordinator = new VpnDownloadCoordinator(runtime);
     const paused = range("c", "c", [3]); paused.userPaused = true;
     const value = plan([range("a", "a", [1]), range("b", "b", [2]), paused]);
     await coordinator.start(value, jobsFor(value));
-    await until(() => expect(runtime.tasks.size).toBe(1));
+    await until(() => expect(runtime.tasks.size).toBe(2));
+    if (phase === "completed") {
+      runtime.succeed("b");
+      await until(() => expect(current(coordinator, "b").phase).toBe("completed"));
+      await until(() => expect(runtime.native.size).toBe(1));
+    } else await coordinator.cancelRange("plan", "b");
     await coordinator.handleTaskChallenge(runtime.task("a")[0], runtime.block("a"));
-    await coordinator.pauseRange("plan", "a");
-    await until(() => expect(runtime.task("b")?.[1].job.id).toBe(2));
-    expect(current(coordinator, "b").profileId).toBe("c");
-    await coordinator.resumeRange("plan", "a");
-    expect(runtime.task("a", 1)).toBeUndefined();
-    if (phase === "completed") runtime.succeed("b");
-    else await coordinator.cancelRange("plan", "b");
-    await until(() => expect(runtime.task("a", 1)?.[1].job.id).toBe(1));
-    expect(current(coordinator, "a")).toMatchObject({ profileId: "c", phase: "running", attemptedProfileIds: ["a", "c"], checkpoint: 0 });
-    expect(current(coordinator, "b")).toMatchObject({ profileId: "c", phase, checkpoint: phase === "completed" ? 1 : 0 });
-    expect(current(coordinator, "c")).toMatchObject({ profileId: "c", phase: "paused", userPaused: true, generation: 0 });
+    await resumeOnAnotherProfile(coordinator, "a");
+    await until(() => expect(current(coordinator, "a")).toMatchObject({ profileId: "c", phase: "running" }));
+    expect(runtime.task("a", 1)[1].job.id).toBe(1);
+    expect(current(coordinator, "a")).toMatchObject({ profileId: "c", attemptedProfileIds: ["a", "c"] });
+    expect(current(coordinator, "b")).toMatchObject({ profileId: "c", phase });
+    expect(current(coordinator, "c")).toMatchObject({ profileId: "c", phase: "paused", userPaused: true });
     expect(runtime.events.some(event => event.startsWith("connect:c:"))).toBe(false);
-    expect(runtime.native.get(0)?.profile.id).toBe("c");
+    expect(runtime.native.get(runtime.task("a", 1)[1].worker.slot)?.profile.id).toBe("c");
     await coordinator.cancelPlan("plan");
   });
 
-  it("persists a queued restart generation without invalidating the active pending connection", async () => {
+  it("persists A's higher restart generation without invalidating B's pending native ref in the same plan", async () => {
     const runtime = new Runtime(); const pending = deferred<"connected" | "authentication-required">();
     let pendingWorker: VpnDownloadWorkerRef | undefined; let aConnections = 0;
     runtime.connect = async worker => {
@@ -2671,67 +2595,54 @@ describe("VPN download coordinator", () => {
     await until(() => expect(pendingWorker).toBeDefined());
     const oldGeneration = current(coordinator, "a").generation;
     await coordinator.resumeRange("plan", "a", { restartPass: true });
-    const queuedGeneration = current(coordinator, "a").generation;
-    expect(queuedGeneration).toBeGreaterThan(oldGeneration);
-    expect(queuedGeneration).toBeGreaterThan(pendingWorker!.generation);
-    expect(runtime.task("a")).toBeUndefined();
+    await until(() => expect(runtime.task("a")?.[1].job.id).toBe(1));
+    const restarted = runtime.task("a")[1].worker;
+    expect(restarted.generation).toBeGreaterThan(oldGeneration);
+    expect(restarted.generation).toBeGreaterThan(pendingWorker!.generation);
     expect(current(coordinator, "b")).toMatchObject({ phase: "connecting", generation: pendingWorker!.generation, attemptProfileId: "b" });
     pending.resolve("connected");
     await until(() => expect(runtime.task("b")?.[1].worker).toEqual(pendingWorker));
     expect(current(coordinator, "b").generation).toBe(pendingWorker!.generation);
-    expect(runtime.task("a")).toBeUndefined();
-    runtime.succeed("b");
-    await until(() => expect(runtime.task("a")?.[1].job.id).toBe(1));
-    expect(runtime.task("a")[1].worker.generation).toBeGreaterThan(queuedGeneration);
+    expect(current(coordinator, "a").generation).toBe(restarted.generation);
     expect(runtime.maxConcurrentWrites).toBe(1);
     expect(runtime.notices.filter(notice => notice.reason !== "authentication-required")).toEqual([]);
     await coordinator.cancelPlan("plan");
   });
 
-  it("releases a retained session before its explicit new pass waits for the next shared-slot owner", async () => {
+  it("releases a retained challenged session before persisting and connecting its explicit new pass", async () => {
     const runtime = new Runtime(); const coordinator = new VpnDownloadCoordinator(runtime);
     const value = plan([range("a", "a", [1]), range("b", "b", [2])]); value.policies.captcha = "pause";
     await coordinator.start(value, jobsFor(value));
-    await until(() => expect(runtime.tasks.size).toBe(1));
+    await until(() => expect(runtime.tasks.size).toBe(2));
     const oldWorker = runtime.task("a")[1].worker;
+    const sibling = runtime.task("b")[1].worker;
     await coordinator.handleTaskChallenge(runtime.task("a")[0], runtime.block("a"));
     const issue = runtime.issues[0]!; await coordinator.reallowProfile(issue.batchId, issue.ip, issue.revision);
     await coordinator.resumeRange("plan", "a", { restartPass: true });
-    await until(() => expect(runtime.task("b")?.[1].job.id).toBe(2));
-    expect(runtime.task("a", 1)).toBeUndefined();
-    expect(runtime.events).toContain(`disconnect:a:${oldWorker.generation}`);
-    const nextOwner = runtime.task("b")[1].worker;
-    expect(runtime.native.get(0)?.worker).toEqual(nextOwner);
-    runtime.succeed("b");
     await until(() => expect(runtime.task("a", 1)?.[1].job.id).toBe(1));
     const replacement = runtime.task("a", 1)[1].worker;
     expect(replacement.generation).toBeGreaterThan(oldWorker.generation);
-    expect(replacement.generation).toBeGreaterThan(nextOwner.generation);
     expect(current(coordinator, "a").generation).toBe(replacement.generation);
     expect(current(coordinator, "a").challenge?.kind).toBe("captcha");
     expect(runtime.events.indexOf(`disconnect:a:${oldWorker.generation}`)).toBeLessThan(runtime.events.indexOf(`connect:a:a:${replacement.generation}`));
+    expect(runtime.native.get(sibling.slot)?.worker).toEqual(sibling);
     runtime.succeed("a", 1);
     await until(() => expect(current(coordinator, "a").phase).toBe("completed"));
     expect(runtime.notices.filter(notice => notice.reason === "runtime-error")).toEqual([]);
     await coordinator.cancelPlan("plan");
   });
 
-  it("fences active and queued range resumes until plan cancellation and storage deletion finish", async () => {
+  it("rejects resume after plan cancellation has quiesced only one sibling", async () => {
     const runtime = new Runtime(); const coordinator = new VpnDownloadCoordinator(runtime);
     const value = plan([range("a", "a", [1]), range("b", "b", [2])]);
-    await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(1));
+    await coordinator.start(value, jobsFor(value)); await until(() => expect(runtime.tasks.size).toBe(2));
     runtime.holdCleanup = true;
-    const removal = deferred(); const removing = deferred(); const cancel = runtime.cancelPlan.bind(runtime);
-    runtime.cancelPlan = async id => { removing.resolve(undefined); await removal.promise; await cancel(id); };
     const cancelling = coordinator.cancelPlan("plan");
-    await until(() => expect(runtime.task("a")[1].cancelled).toBe(true));
+    runtime.task("a")[1].cleanup.resolve(undefined);
+    await until(() => expect(runtime.events.some(event => event.startsWith("disconnect:a:"))).toBe(true));
     await expect(coordinator.resumeRange("plan", "a")).rejects.toThrow(/cancel/i);
-    expect(runtime.task("b")).toBeUndefined();
-    runtime.task("a")[1].cleanup.resolve(undefined); await removing.promise;
-    expect(runtime.native.size).toBe(0); expect(runtime.stored.has("plan")).toBe(true);
-    await expect(coordinator.resumeRange("plan", "b")).rejects.toThrow(/cancel/i);
-    removal.resolve(undefined); await cancelling;
-    expect(runtime.native.size).toBe(0); expect(runtime.tasks.size).toBe(1);
+    runtime.task("b")[1].cleanup.resolve(undefined); await cancelling;
+    expect(runtime.native.size).toBe(0); expect(runtime.tasks.size).toBe(2);
     expect(runtime.stored.has("plan")).toBe(false); expect(runtime.jobs.has("plan")).toBe(false);
     expect(coordinator.getPlans()).toEqual([]);
   });
@@ -2741,7 +2652,7 @@ describe("VPN download coordinator", () => {
     const coordinator = new VpnDownloadCoordinator(runtime);
     const value = plan([range("a", "a", [1]), range("b", "b", [2])]);
     await coordinator.start(value, jobsFor(value));
-    await until(() => expect(runtime.tasks.size).toBe(1));
+    await until(() => expect(runtime.tasks.size).toBe(2));
     const remove = runtime.cancelPlan.bind(runtime);
     const retryDeletion = deferred();
     const storageError = new Error("Database deletion failed");
@@ -2768,7 +2679,7 @@ describe("VPN download coordinator", () => {
     expect(runtime.jobs.has("plan")).toBe(false);
     expect(coordinator.getPlans()).toEqual([]);
     expect(runtime.native.size).toBe(0);
-    expect(runtime.tasks.size).toBe(1);
+    expect(runtime.tasks.size).toBe(2);
   });
 
   it("holds a pending plan creation paused when explicit Off arrives before publication", async () => {
@@ -2868,6 +2779,7 @@ describe("VPN download coordinator", () => {
     async mode => {
       const runtime = new Runtime();
       const coordinator = new VpnDownloadCoordinator(runtime);
+      coordinator.setWorkerLimit(1);
       const firstRange = range("a", "a", [1]);
       firstRange.userPaused = true;
       firstRange.pauseReason = "user-paused";
@@ -2972,6 +2884,7 @@ describe("VPN download coordinator", () => {
   it("resets a running range to paused when its profile disappears and an earlier plan preempts the single worker slot", async () => {
     const runtime = new Runtime();
     const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(1);
     const firstRange = range("a", "b", [1]);
     firstRange.userPaused = true;
     firstRange.pauseReason = "user-paused";
@@ -3431,6 +3344,7 @@ describe("source-wide stops and recovery policy refresh", () => {
       return "connected";
     };
     const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(1);
     const value = plan([range("r1", "a", [1]), range("r2", "a", [2])]);
     try {
       await coordinator.start(value, jobsFor(value));
@@ -3502,6 +3416,7 @@ describe("source-wide stops and recovery policy refresh", () => {
     const runtime = new Runtime();
     runtime.allowsConnectionProfileFailover = () => true;
     const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(1);
     const firstRange = range("a", "a", [1]);
     firstRange.userPaused = true;
     firstRange.pauseReason = "user-paused";
@@ -3642,8 +3557,9 @@ describe("source-wide stops and recovery policy refresh", () => {
       await coordinator.networkChanged(true);
       expect(updatePlanSpy).toHaveBeenCalledTimes(planCount);
       expect(publishCount).toBe(1);
-      await until(() => expect(runtime.tasks.size).toBe(1));
+      await until(() => expect(runtime.tasks.size).toBe(2));
       expect(runtime.task("bulk-plan-0-r0")?.[1].job.id).toBe(1);
+      expect(runtime.task("bulk-plan-0-r1")?.[1].job.id).toBe(2);
     } finally {
       unsubscribe();
       setTimeoutSpy.mockRestore();
@@ -3679,6 +3595,7 @@ describe("source-wide stops and recovery policy refresh", () => {
     runtime.seed(pausedWorkPlan);
 
     const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(1);
     await coordinator.restore();
     await coordinator.start(manualPlan, jobsFor(manualPlan));
     await until(() => expect(runtime.task("r-manual")?.[1].job.id).toBe(6));
@@ -4204,6 +4121,113 @@ describe("source-wide stops and recovery policy refresh", () => {
       expect(current(coordinator, "r2").profileId).toBe("a");
     } finally {
       probeGate.resolve(false);
+      await coordinator.stopAutomatic();
+    }
+  });
+});
+
+describe("parallel multi-worker concurrency with recovery fixes", () => {
+  it("halts multiple active workers on the same source during a source-wide stop while keeping another source running", async () => {
+    const runtime = new Runtime();
+    runtime.profiles = [profile("a"), profile("b"), profile("c")];
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(3);
+    const planA = { ...plan([range("a1", "a", [1, 2]), range("a2", "b", [3, 4])], "plan-a"), pluginId: "source-a", novelId: 1 };
+    const planB = { ...plan([range("b1", "a", [5])], "plan-b"), pluginId: "source-b", novelId: 2 };
+    try {
+      await coordinator.start(planA, jobsFor(planA));
+      await coordinator.start(planB, jobsFor(planB));
+      await until(() => {
+        expect(runtime.task("a1")?.[1].job.id).toBe(1);
+        expect(runtime.task("a2")?.[1].job.id).toBe(3);
+        expect(runtime.task("b1")?.[1].job.id).toBe(5);
+      });
+
+      const [, taskA1] = runtime.task("a1");
+      taskA1.result.reject(new Error("webview_extract: timeout after 35000ms; the page moved to https://new.example.test, outside the source site https://old.example.test"));
+      taskA1.cleanup.resolve(undefined);
+
+      await until(() => {
+        expect(current(coordinator, "a1").pauseReason).toBe("source-site-moved");
+        expect(current(coordinator, "a2").pauseReason).toBe("source-site-moved");
+      });
+      expect(current(coordinator, "b1").phase).toBe("running");
+      expect(runtime.issues).toEqual([]);
+
+      runtime.succeed("b1");
+      await until(() => expect(current(coordinator, "b1").phase).toBe("completed"));
+      expect(runtime.native.size).toBe(0);
+    } finally {
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("fails over two concurrent workers past dead profiles without colliding on leased profiles or halting", async () => {
+    const runtime = new Runtime();
+    runtime.allowsConnectionProfileFailover = () => true;
+    runtime.profiles = [profile("a"), profile("b"), profile("c"), profile("d")];
+    runtime.connect = async (_worker, value) => {
+      if (value.id === "a") return "authentication-required";
+      if (value.id === "b") throw new PluginVpnUnavailableError(true, "OpenVPN connection failed (CONNECTION_TIMEOUT)");
+      return "connected";
+    };
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(2);
+    const value = plan([range("r1", "a", [1]), range("r2", "b", [2])]);
+    try {
+      await coordinator.start(value, jobsFor(value));
+      await until(() => {
+        expect(runtime.task("r1")?.[1].job.id).toBe(1);
+        expect(runtime.task("r2")?.[1].job.id).toBe(2);
+      });
+      const activeProfiles = new Set([current(coordinator, "r1").profileId, current(coordinator, "r2").profileId]);
+      expect(activeProfiles).toEqual(new Set(["c", "d"]));
+      expect(runtime.issues.map(issue => issue.profileId).sort()).toEqual(["a", "b"]);
+      expect(runtime.notices).toEqual([]);
+
+      runtime.succeed("r1");
+      runtime.succeed("r2");
+      await until(() => {
+        expect(current(coordinator, "r1").phase).toBe("completed");
+        expect(current(coordinator, "r2").phase).toBe("completed");
+      });
+    } finally {
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("skips failed chapters across multiple parallel ranges and resumes both workers concurrently", async () => {
+    const runtime = new Runtime();
+    runtime.profiles = [profile("a"), profile("b")];
+    const value = plan([
+      { ...range("r1", "a", [1, 2]), pauseReason: "chapter-failed" },
+      { ...range("r2", "b", [3, 4]), pauseReason: "chapter-failed" },
+    ], "plan-skip");
+    runtime.storedChapterFailures.set(1, { failureClass: "content", nextRetryAt: null });
+    runtime.storedChapterFailures.set(3, { failureClass: "content", nextRetryAt: null });
+    runtime.seed(value);
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(2);
+    await coordinator.restore();
+    try {
+      await coordinator.skipFailedChapters([
+        { planId: "plan-skip", rangeId: "r1" },
+        { planId: "plan-skip", rangeId: "r2" },
+      ]);
+      await until(() => {
+        expect(runtime.task("r1")?.[1].job.id).toBe(2);
+        expect(runtime.task("r2")?.[1].job.id).toBe(4);
+      });
+      expect(current(coordinator, "r1").checkpoint).toBe(1);
+      expect(current(coordinator, "r2").checkpoint).toBe(1);
+      runtime.succeed("r1");
+      runtime.succeed("r2");
+      await until(() => {
+        expect(current(coordinator, "r1").phase).toBe("completed");
+        expect(current(coordinator, "r2").phase).toBe("completed");
+      });
+    } finally {
       await coordinator.stopAutomatic();
     }
   });

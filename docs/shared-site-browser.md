@@ -1,33 +1,79 @@
 # Shared site browser and download recovery
 
-This document records the Android browser policy approved on 2026-11-07. It
-supersedes the separate browser storage and parallel browser execution parts
-of the earlier VPN download designs. It does not change plugin permissions,
-source access ownership, or the requirement to keep VPN traffic blocked when
-its requested tunnel is unavailable.
+This document records the Android browser policy for Norea 0.2: a persistent
+shared site profile in the main process paired with bounded download recovery
+and optional parallel VPN download workers (1–10 connections). It does not
+change plugin permissions, source access ownership, or the requirement to keep
+VPN traffic blocked when its requested tunnel is unavailable.
 
-## One persistent site profile
+## Persistent shared site profile
 
-All Android site WebViews use the main process and the same AndroidX WebKit
-Profile: source browsing, page extraction, resource fetches, manual
-authentication, VPN download workers, and VPN URL tests. The app UI keeps its
-own profile, so resetting site data cannot erase task settings or the app's
-database.
+All main-process Android site WebViews share WebView's persistent `Default`
+profile: foreground source browsing, page extraction, resource fetches, manual
+authentication, ordinary downloads, VPN URL tests, and single-worker VPN
+downloads (`workerCount = 1`). The app UI keeps its own origin, so resetting
+site data cannot erase task settings or the app's database.
 
-Migration adopts the existing main-process Newtoki Webtoon profile. It does not
+Migration adopts the existing main-process shared site profile. It does not
 merge cookie databases, delete legacy profile directories, or create a fresh
-profile every time a source is opened. This preserves the working site session
-that motivated the migration.
+profile every time a source is opened.
 
-A single browser owner controls the process-wide WebView proxy. Independent
-tunnels may remain available, but browser requests use only one route at a time.
-The VPN download setting therefore exposes one worker. A visible manual
-browser holds its route until the user closes it. Queued native browser
-operations support cancellation before dispatch.
+A single main-process browser owner (`AndroidSiteBrowserOwner`) controls the
+main process's `ProxyController` route. Independent tunnels may remain
+available, but main-process browser requests use only one route at a time. A
+visible manual browser holds its route until the user closes it. Queued native
+browser operations support cancellation before dispatch.
 
 Source ids remain part of bridge validation, capability checks, task leases,
 and response routing. Sharing browser data is not permission for a plugin to
 invoke another plugin's privileged host functions.
+
+## Parallel VPN download workers
+
+Android WebView `ProxyController` applies process-wide, and Android API 28+
+forbids two processes from sharing one WebView data directory simultaneously.
+To support concurrent VPN downloads while keeping the main process's shared
+site profile intact:
+
+- **Single-worker mode (`workerCount = 1`)**: runs in the main process via
+  `AndroidVpnDownloadSharedWorkerService` and
+  `AndroidVpnDownloadSharedWorkerActivity` (`sharedProfile = true`, slot 0). It
+  reuses the main process's persistent shared site profile and serializes on
+  the `"shared"` dispatch lane with foreground browsing.
+- **Parallel mode (`workerCount = 2..10`, up to `MAX_VPN_DOWNLOAD_WORKERS = 10`)**:
+  runs concurrent workers in dedicated processes (`:vpn_download_0` through
+  `:vpn_download_9`) via `AndroidVpnDownloadWorker0..9Service` and
+  `AndroidVpnDownloadWorker0..9Activity` (`sharedProfile = false`). Each worker
+  process calls `WebView.setDataDirectorySuffix("norea_vpn_download_<slot>")`
+  before creating any WebView so each slot owns its own `ProxyController` route
+  and Chromium storage directory.
+- **Shared-profile policy inside each worker**: inside each `:vpn_download_<slot>`
+  process, all sources share that process's single persistent `Default` profile
+  managed by its own `AndroidSiteBrowserOwner` and `AndroidBrowserEnvironment`
+  (slot-scoped preferences `site-browser-session-vpn-<slot>` and
+  `norea_shared_browser_environment_vpn_<slot>`). Every worker enforces the
+  same browser environment (`X-Requested-With` suppression, GREASE-preserving
+  User-Agent Client Hints, optional `rotateFingerprintOnVpnChange`), Service
+  Worker and page network gating, crash-safe cookie expiry on VPN profile hash
+  change, same-profile reconnect preservation, and worker-scoped
+  `resetSiteData` for HTTP 403 recovery.
+- **Cross-process proxy draining**: Rust-owned `LocalProxy` routers live in the
+  main process. Before expiring cookies or switching routes, an isolated worker
+  process asks the main process over Binder IPC (`VPN_WORKER_DRAIN_PROXY`) to
+  invoke `AndroidSiteBrowserOwner.closeConnections(port)`, which validates that
+  the port belongs to that worker slot before draining accepted sockets off the
+  main thread.
+- **Per-lane frontend dispatch**: `withSiteDispatch` serializes main-process
+  queues and single-worker shared-profile requests on the `"shared"` lane,
+  while each isolated parallel worker (`vpn:<slot>:<generation>`) gets its own
+  serialized dispatch lane. Parallel workers run concurrently with each other
+  and with foreground browsing while preserving strictly one active WebView
+  request and transport-diagnostics window per VPN connection.
+- **No cross-IP cookie copying**: each parallel worker leases a distinct VPN
+  profile and IP address. Consistent with route-transition cookie expiry below,
+  cookies are never copied across different VPN IPs or worker processes. Flows
+  that depend on the foreground shared login session should use single-worker
+  mode (`workerCount = 1`).
 
 ## Route transitions
 
@@ -115,13 +161,15 @@ Retry budgets are bounded to 0–5 attempts, delays to 5–3600 seconds, and VPN
 profile replacements to 0–3. The default is two retries, thirty seconds, and one
 profile replacement when the corresponding automatic action is selected.
 
-A site reset uses the shared profile's native site-scoped browsing-data deletion
-API. It clears the browser data covered by that operation and can sign the user
-out. Because the profile is shared, the reset affects every source using that
-site; it does not guarantee removal of every possible identifying signal. It
-does not run merely because a 403 exists: the selected
-policy must authorize it, the provider must support it, and the episode may
-consume at most one reset. No VPN is required.
+A site reset uses the owning browser process's native site-scoped browsing-data
+deletion API (the main shared profile for foreground, ordinary, and
+single-worker VPN downloads, or the owning worker process for parallel VPN
+downloads). It clears the browser data covered by that operation and can sign
+the user out. Inside a shared profile, the reset affects every source using
+that site; it does not guarantee removal of every possible identifying signal.
+It does not run merely because a 403 exists: the selected policy must authorize
+it, the provider must support it, and the episode may consume at most one
+reset. No VPN is required.
 
 Existing failure holds are not released merely by changing a setting. New jobs
 snapshot the current policy; explicit resume adopts changed settings and starts
@@ -140,10 +188,13 @@ instead of cycling through profiles indefinitely.
   labels or copied cookie values.
 - Verify same-profile reconnect, VPN-to-VPN, VPN-to-direct, interrupted reset,
   late network responses, and explicit user cancellation.
+- Verify parallel multi-process workers (`:vpn_download_0..9`) running
+  concurrently alongside single-worker shared-profile mode, including per-slot
+  `WebView.setDataDirectorySuffix`, `X-Requested-With` suppression, per-slot
+  environment rotation, cross-process proxy draining, and worker-scoped site
+  data resets.
 - Check both direct and VPN download failures, retry exhaustion, one site reset,
   process restart, and preservation of pre-existing queue and failure rows.
-- Inspect the installed app on Y700: both source entry points, settings links,
-  battery optimization location, and environment behavior.
 - Use the isolated debug package for destructive fixture and instrumentation
   tests. Do not reset the production package or its database for a test.
 

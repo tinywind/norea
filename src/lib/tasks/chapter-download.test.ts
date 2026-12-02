@@ -15,7 +15,7 @@ vi.mock("./download-recovery", async (importOriginal) => {
 import { DownloadRecoveryController } from "./download-recovery";
 import { HttpStatusError } from "../http/status-error";
 import { getDownloadRecoveryPolicy, useDownloadRecoveryStore } from "../../store/download-recovery";
-const siteRecoveryMocks = vi.hoisted(() => ({ reset: vi.fn<(_source: string, _url: string) => Promise<void>>() }));
+const siteRecoveryMocks = vi.hoisted(() => ({ reset: vi.fn<(_source: string, _url: string, _worker?: unknown) => Promise<void>>() }));
 vi.mock("../site-browser/session", () => ({ resetSourceSiteData: siteRecoveryMocks.reset }));
 
 
@@ -4195,7 +4195,11 @@ describe("selected recovery in chapter acquisition", () => {
       expect(pluginMocks.getChapterResource).toHaveBeenCalledOnce();
       expect(recoveryHarness.current.getSnapshot()).toMatchObject([{ action: "resetSite", status: "waiting", retries: 1, siteResetCount: 1 }]);
       await vi.advanceTimersByTimeAsync(5000);
-      expect(siteRecoveryMocks.reset).toHaveBeenCalledExactlyOnceWith("source-a", "https://source.test");
+      if (route === "vpn") {
+        expect(siteRecoveryMocks.reset).toHaveBeenCalledExactlyOnceWith("source-a", "https://source.test", worker);
+      } else {
+        expect(siteRecoveryMocks.reset).toHaveBeenCalledExactlyOnceWith("source-a", "https://source.test");
+      }
       expect(pluginMocks.getChapterResource).toHaveBeenCalledOnce();
       expect(saveStoredChapterContent).not.toHaveBeenCalled();
       expect(completed).not.toHaveBeenCalled();

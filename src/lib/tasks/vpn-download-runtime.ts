@@ -84,6 +84,7 @@ interface WorkerSession {
   sourceId: string;
   profileId: string;
   profileHash: string;
+  sharedProfile: boolean;
   browserStarted: boolean;
   unregister?: () => void;
   closing?: Promise<void>;
@@ -338,8 +339,11 @@ const adapter: VpnDownloadRuntime = {
   recordProfileIssue: issue => persistVpnDownload("saving a VPN profile issue", () => recordVpnDownloadProfileIssue(issue)),
   reallowProfile: (batchId, ip, revision) => persistVpnDownload("allowing a VPN profile", () => reallowVpnDownloadProfile(batchId, ip, revision)),
   reservedProfileIds: () => reservedProfiles,
-  canSwitchProfile: () => !useSiteBrowserStore.getState().visible && !(taskScheduler.getSnapshot().records ?? []).some(task =>
-    task.lane === "source" && task.status === "running" && !task.vpnWorker),
+  canSwitchProfile: () => !usesSharedMainProcessWorker() || (
+    !useSiteBrowserStore.getState().visible &&
+    !(taskScheduler.getSnapshot().records ?? []).some(task =>
+      task.lane === "source" && task.status === "running" && !task.vpnWorker)
+  ),
   resumeRecovery: jobs => {
     const bySource = new Map<string, Set<string>>();
     for (const job of jobs) {
@@ -375,7 +379,11 @@ const adapter: VpnDownloadRuntime = {
     if (!snapshot.capabilities.supported) throw new Error("Isolated VPN download workers are not supported on this device.");
     const plan = coordinator.getPlans().find(plan => plan.ranges.some(range => range.id === worker.rangeId));
     if (!plan) throw new Error("VPN worker has no enrolled plan.");
-    const session: WorkerSession = { planId: plan.id, worker, sourceId: plan.pluginId, profileId: profile.id, profileHash: profile.hash, browserStarted: false };
+    const sharedProfile = worker.slot === 0 && usesSharedMainProcessWorker();
+    const session: WorkerSession = {
+      planId: plan.id, worker, sourceId: plan.pluginId, profileId: profile.id, profileHash: profile.hash,
+      sharedProfile, browserStarted: false,
+    };
     sessions.set(vpnDownloadExecutor(worker), session);
     publish();
     const abort = () => { void disconnectPluginVpnDownloadWorker(worker).catch(report); };
@@ -400,7 +408,9 @@ const adapter: VpnDownloadRuntime = {
       }
       if (status.profile?.id !== profile.id || status.profile.hash !== profile.hash) throw new Error("Native VPN profile identity changed.");
       session.browserStarted = true;
-      await androidConfigureVpnDownloadWorker(worker, { sourceId: plan.pluginId, profileId: profile.id, profileHash: profile.hash, proxyPort: status.proxyPort });
+      await androidConfigureVpnDownloadWorker(worker, {
+        sourceId: plan.pluginId, profileId: profile.id, profileHash: profile.hash, proxyPort: status.proxyPort, sharedProfile,
+      });
       if (signal.aborted || session.closing) throw new DOMException("VPN worker cancelled.", "AbortError");
       session.unregister = registerVpnDownloadWorkerContext(worker);
       return "connected";
@@ -520,8 +530,23 @@ function capabilities(): VpnDownloadRuntimeSnapshot["capabilities"] {
     if (!value || typeof value !== "object" || !("supported" in value) || value.supported !== true ||
       !("maxWorkers" in value) || typeof value.maxWorkers !== "number" || !Number.isInteger(value.maxWorkers) ||
       value.maxWorkers < 1 || value.maxWorkers > MAX_VPN_DOWNLOAD_WORKERS) return unsupported;
-    return { supported: true, parallelSupported: false, maxWorkers: 1 };
+    const parallelSupported = "parallelSupported" in value && value.parallelSupported === true && value.maxWorkers > 1;
+    return { supported: true, parallelSupported, maxWorkers: parallelSupported ? value.maxWorkers : 1 };
   } catch { return unsupported; }
+}
+
+function maxSupportedWorkers(): number {
+  if (!snapshot.capabilities.supported) return 1;
+  return snapshot.capabilities.parallelSupported ? Math.max(1, snapshot.capabilities.maxWorkers) : 1;
+}
+
+function effectiveWorkerLimit(settings = useVpnDownloadStore.getState()): number {
+  const cap = snapshot.capabilities.supported ? maxSupportedWorkers() : MAX_VPN_DOWNLOAD_WORKERS;
+  return settings.mode === "single" ? 1 : Math.max(1, Math.min(settings.workerCount, cap));
+}
+
+function usesSharedMainProcessWorker(settings = useVpnDownloadStore.getState()): boolean {
+  return !snapshot.capabilities.parallelSupported || effectiveWorkerLimit(settings) === 1;
 }
 
 function defaultVpnDownloadsTitle(): string {
@@ -541,7 +566,7 @@ export function initializeVpnDownloadRuntime(): Promise<void> {
     const afterDeviceRestore = takeDeviceRestoreMarker();
     publish({ capabilities: capabilities() });
     const settings = useVpnDownloadStore.getState();
-    coordinator.setWorkerLimit(settings.mode === "single" ? 1 : Math.min(settings.workerCount, snapshot.capabilities.maxWorkers || MAX_VPN_DOWNLOAD_WORKERS));
+    coordinator.setWorkerLimit(effectiveWorkerLimit(settings));
     if (!isTauriRuntime()) {
       vpnRuntimeRestored = true;
       notifyInterceptedDownloadRecoveryRestored();
@@ -562,8 +587,9 @@ export function initializeVpnDownloadRuntime(): Promise<void> {
     for (const [batchId, jobs] of restored) stageBatch({ jobs, title: fallbackVpnBatchTitle(jobs) }, batchId, false);
     if (!activeRun && (pending.length || coordinator.getPlans().some(plan => plan.ranges.some(range => range.phase !== "completed" && range.phase !== "cancelled")))) {
       const settings = useVpnDownloadStore.getState();
+      const restoredWorkerCount = effectiveWorkerLimit(settings);
       activeRun = { id: pending[0]?.job.vpnBatchId ?? coordinator.getPlans().find(plan => plan.ranges.some(range => range.phase !== "completed" && range.phase !== "cancelled"))?.batchId ?? `vpn-run-${crypto.randomUUID()}`,
-        options: { workerCount: settings.workerCount, captchaPolicy: settings.captchaPolicy, cloudflarePolicy: settings.cloudflarePolicy },
+        options: { workerCount: restoredWorkerCount, captchaPolicy: settings.captchaPolicy, cloudflarePolicy: settings.cloudflarePolicy },
         status: "interrupted", originalPlanIds: new Set(coordinator.getPlans().map(plan => plan.id)), transfers: new Set(), receivedWork: true, resumeRangeIds: new Set(), waitingHandover: new Map() };
     }
     const resumeAfterRestart = activeRun?.status === "interrupted" && !afterDeviceRestore && resumesAfterRestart(pending.map(({ job }) => job));
@@ -604,7 +630,8 @@ export function initializeVpnDownloadRuntime(): Promise<void> {
       })().catch(report);
     });
     useVpnDownloadStore.subscribe((next, previous) => {
-      coordinator.setWorkerLimit(next.mode === "single" ? 1 : Math.min(next.workerCount, snapshot.capabilities.maxWorkers || MAX_VPN_DOWNLOAD_WORKERS));
+      coordinator.setWorkerLimit(effectiveWorkerLimit(next));
+      if (next.mode !== previous.mode || next.workerCount !== previous.workerCount) coordinator.browserActivityChanged();
       if (next.useTestedServers !== previous.useTestedServers && !deviceRestore) void coordinator.profilesChanged().catch(report);
       if (next.mode === "off" && previous.mode !== "off") {
         automaticStopEpoch++;
@@ -746,6 +773,7 @@ async function launchVpnDownloadRun(options: VpnDownloadLaunchOptions, shouldRes
     void run.handoverReady.catch(() => undefined);
     await initializeVpnDownloadRuntime();
     if (!snapshot.capabilities.supported) throw new Error("Isolated VPN downloads are not supported on this device.");
+    if (options.workerCount > maxSupportedWorkers()) throw new Error("Parallel VPN downloads are not supported on this device.");
     if (activeRun !== run || deviceRestore || !["starting", "running"].includes(run.status)) return;
     const settings = useVpnDownloadStore.getState();
     settings.setWorkerCount(options.workerCount);
@@ -1160,13 +1188,15 @@ function retryPendingDrafts(): void {
   }
 }
 
-/** Persisted range partitions remain valid while the shared browser executes them sequentially. */
+/** Explicit assignments are bounded by the active worker limit; automatic chunks are not. */
 function requireDraftStartSettings(assignmentCount?: number) {
   requireNoStorageFailure();
   const settings = useVpnDownloadStore.getState();
-  if (settings.mode === "off" || !snapshot.capabilities.supported) throw new Error("Automatic VPN downloads are disabled or unsupported.");
-  const cap = settings.mode === "single" ? 1 : MAX_VPN_DOWNLOAD_WORKERS;
-  if (assignmentCount !== undefined && (!assignmentCount || assignmentCount > cap)) throw new Error("VPN range count exceeds the supported partition limit.");
+  if (settings.mode === "off" || !snapshot.capabilities.supported || (settings.mode === "parallel" && !snapshot.capabilities.parallelSupported)) {
+    throw new Error("Automatic VPN downloads are disabled or unsupported.");
+  }
+  const cap = effectiveWorkerLimit(settings);
+  if (assignmentCount !== undefined && (!assignmentCount || assignmentCount > cap)) throw new Error("VPN range count exceeds the configured worker limit.");
   return { mode: settings.mode, captchaPolicy: settings.captchaPolicy, cloudflarePolicy: settings.cloudflarePolicy };
 }
 

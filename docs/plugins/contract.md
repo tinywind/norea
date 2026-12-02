@@ -363,15 +363,19 @@ non-empty and their media type must match their chapter type.
 For a page plan, the chapter task and its page capture use the task's assigned
 scraper executor. The capture therefore shares the browser cookie jar,
 challenge state, cache, cancellation signal, and foreground/background
-scheduling rules with plugin browsing for that source id. On Android, all site
-WebViews share one persistent browser profile, including different source ids
-that use the same origin, download workers, manual authentication, and VPN URL
-tests. The app UI's own origin remains separate. Source ids still determine
-plugin permissions, task ownership, and cancellation, rather than browser data
-isolation. The shared browser uses one network route at a time; VPN downloads
-therefore execute sequentially. Windows retains its existing per-source
-WebView2 profile behavior. See [Shared site browser](../shared-site-browser.md)
-for Android route transitions, cookie expiry, and configurable recovery.
+scheduling rules with plugin browsing for that source id. On Android, all main-process site WebViews share one persistent browser profile,
+including different source ids that use the same origin, manual authentication,
+ordinary downloads, VPN URL tests, and single-worker VPN downloads
+(`workerCount = 1`). The app UI's own origin remains separate. Source ids still
+determine plugin permissions, task ownership, and cancellation, rather than
+browser data isolation. Parallel VPN downloads (2–10 workers) run in dedicated
+worker processes (`:vpn_download_0..9`), each with its own WebView data
+directory suffix, process-wide proxy route, and shared-profile route and
+environment lifecycle so parallel downloads run concurrently without blocking
+foreground browsing. Windows retains its existing per-source WebView2 profile
+behavior. See [Shared site browser](../shared-site-browser.md) for Android
+route transitions, parallel worker processes, cookie expiry, and configurable
+recovery.
 
 Before asking a plugin for an acquisition plan or starting network traffic, the
 host checks the resolved chapter directory for a final `content.*` file. An
@@ -498,9 +502,12 @@ traffic from other applications is not automatically routed through it.
 
 On Windows, the proxy is applied to both the main and scraper WebViews, and
 per-source WebView2 profiles and their cookie, DOM storage, and browser cache
-isolation remain unchanged. On Android, the process-scoped WebView proxy applies
-to every WebView owned by Norea, and all site WebViews continue to share one
-persistent browser profile while the app UI origin stays separate (see
+isolation remain unchanged. On Android, each WebView process applies its process-scoped proxy to every
+WebView in that process: the main process shares one persistent site profile
+across foreground browsing, manual authentication, ordinary downloads, URL
+tests, and single-worker VPN downloads while the app UI origin stays separate,
+and parallel VPN download workers (`:vpn_download_0..9`) each own a dedicated
+process-scoped proxy and browser data directory (see
 [Shared site browser](../shared-site-browser.md)). Chapter media acquisition
 remains in the page-owning scraper WebView, so it follows the same proxy.
 Android requires an installed System WebView that reports the `PROXY_OVERRIDE`

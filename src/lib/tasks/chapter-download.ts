@@ -45,6 +45,7 @@ import type { VpnDownloadWorkerRef } from "./vpn-download-types";
 import { vpnDownloadExecutor } from "./vpn-worker-context";
 import { validatePluginVpnDownloadWorker } from "../plugin-vpn/download-workers";
 import { androidEnsureVpnDownloadWorker } from "../android-scraper";
+import { resetSourceSiteData } from "../site-browser/session";
 import { useBrowseStore } from "../../store/browse";
 import {
   CHAPTER_BINARY_RESOURCE_MEDIA_TYPES,
@@ -1388,7 +1389,11 @@ function enqueueChapterDownloadForExecutor(
       let sourceJob = job;
       return downloadRecovery.run({
         job, policy: recoveryPolicy, vpn: Boolean(options.vpnWorker),
-        ...(options.vpnWorker ? { profileId: () => recoveryProfile?.id ?? null, profileHash: () => recoveryProfile?.hash ?? null } : {}),
+        ...(options.vpnWorker ? {
+          profileId: () => recoveryProfile?.id ?? null,
+          profileHash: () => recoveryProfile?.hash ?? null,
+          resetSite: (sourceId, url) => resetSourceSiteData(sourceId, url, options.vpnWorker),
+        } : {}),
         beforeAttempt: async ({ signal, sourceAccessVerification, setChapterDownloadPhase, tryStartSourceAccess }) => {
           setChapterDownloadPhase?.("local");
           progressTotal = 1;

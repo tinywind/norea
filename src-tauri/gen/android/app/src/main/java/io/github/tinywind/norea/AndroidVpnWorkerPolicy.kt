@@ -10,7 +10,27 @@ internal const val MAX_VPN_DOWNLOAD_WORKERS = 10
 
 internal fun androidVpnWorkerCapabilities(apiLevel: Int, proxyOverride: Boolean): Map<String, Any> {
   val supported = apiLevel >= 28 && proxyOverride
-  return mapOf("supported" to supported, "parallelSupported" to false, "maxWorkers" to if (supported) 1 else 0)
+  return mapOf("supported" to supported, "parallelSupported" to supported, "maxWorkers" to if (supported) MAX_VPN_DOWNLOAD_WORKERS else 0)
+}
+
+internal fun androidVpnWorkerProcessSuffix(slot: Int): String {
+  require(slot in 0 until MAX_VPN_DOWNLOAD_WORKERS) { "VPN worker slot is invalid." }
+  return ":vpn_download_$slot"
+}
+
+internal fun androidVpnWorkerDataDirectorySuffix(slot: Int): String {
+  require(slot in 0 until MAX_VPN_DOWNLOAD_WORKERS) { "VPN worker slot is invalid." }
+  return "norea_vpn_download_$slot"
+}
+
+internal fun androidVpnWorkerSessionPreferencesName(slot: Int): String {
+  require(slot in 0 until MAX_VPN_DOWNLOAD_WORKERS) { "VPN worker slot is invalid." }
+  return "site-browser-session-vpn-$slot"
+}
+
+internal fun androidVpnWorkerEnvironmentPreferencesName(slot: Int): String {
+  require(slot in 0 until MAX_VPN_DOWNLOAD_WORKERS) { "VPN worker slot is invalid." }
+  return "norea_shared_browser_environment_vpn_$slot"
 }
 
 internal fun androidScraperCookieExpiration(cookieInfo: String): String? {
@@ -101,6 +121,7 @@ internal data class AndroidVpnWorkerConfiguration(
   val proxyPort: Int,
   val profileHash: String,
   val rotateFingerprintOnVpnChange: Boolean = false,
+  val sharedProfile: Boolean = false,
 )
 
 internal fun androidVpnWorkerBrowserHiddenDetail(configuration: AndroidVpnWorkerConfiguration): Map<String, String> =
@@ -130,11 +151,13 @@ internal fun androidVpnWorkerConfiguration(
   proxyPort: Any?,
   profileHash: String,
   rotateFingerprintOnVpnChange: Boolean = false,
+  sharedProfile: Boolean = false,
 ): AndroidVpnWorkerConfiguration {
   val slotNumber = workerInteger(slot)
   val generationNumber = workerInteger(generation)
   val portNumber = workerInteger(proxyPort)
   require(slotNumber >= 0L && slotNumber < MAX_VPN_DOWNLOAD_WORKERS) { "VPN worker slot is invalid." }
+  require(!sharedProfile || slotNumber == 0L) { "Shared-profile VPN workers must use slot 0." }
   require(generationNumber in 1L..MAX_SAFE_WORKER_GENERATION) { "VPN worker generation is invalid." }
   require(portNumber in 1L..65_535L) { "VPN worker proxy port is invalid." }
   for (identity in listOf(sourceId, profileId)) {
@@ -143,7 +166,7 @@ internal fun androidVpnWorkerConfiguration(
     }
   }
   require(profileHash.matches(Regex("[a-f0-9]{64}"))) { "VPN worker profile hash is invalid." }
-  return AndroidVpnWorkerConfiguration(slotNumber.toInt(), generationNumber, sourceId, profileId, portNumber.toInt(), profileHash, rotateFingerprintOnVpnChange)
+  return AndroidVpnWorkerConfiguration(slotNumber.toInt(), generationNumber, sourceId, profileId, portNumber.toInt(), profileHash, rotateFingerprintOnVpnChange, sharedProfile)
 }
 
 internal fun androidScraperProfileName(sourceId: String, namespace: String? = null): String {
@@ -167,7 +190,7 @@ internal fun androidVpnWorkerCapability(method: String): String = when (method) 
   "extract" -> BridgeCapabilities.SCRAPER_EXTRACT
   "fetch" -> BridgeCapabilities.SCRAPER_FETCH
   "navigate" -> BridgeCapabilities.SCRAPER_NAVIGATE
-  "clearCookies" -> BridgeCapabilities.SCRAPER_CLEAR_COOKIES
+  "clearCookies", "resetSiteData" -> BridgeCapabilities.SCRAPER_CLEAR_COOKIES
   "currentUrl" -> BridgeCapabilities.SCRAPER_CURRENT_URL
   "currentOrigin" -> BridgeCapabilities.SCRAPER_CURRENT_ORIGIN
   "cancel", "cancelBackground" -> BridgeCapabilities.SCRAPER_CANCEL
@@ -183,7 +206,7 @@ internal fun androidVpnWorkerMayExecute(
   manualOpen: Boolean,
   manualVisible: Boolean = manualOpen,
 ): Boolean = when (method) {
-  "extract", "fetch" -> executionActive && !manualOpen
+  "extract", "fetch", "resetSiteData" -> executionActive && !manualOpen
   "navigate", "clearCookies" -> executionActive || (manualOpen && manualVisible)
   "currentUrl", "currentOrigin", "cancel", "cancelBackground" -> true
   else -> false

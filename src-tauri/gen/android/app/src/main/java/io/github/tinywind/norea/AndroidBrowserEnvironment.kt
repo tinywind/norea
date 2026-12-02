@@ -143,16 +143,28 @@ internal fun buildUserAgentBrandVersionList(
  * the gate for the next profile; navigation and reconnects do not rotate it.
  */
 internal object AndroidBrowserEnvironment {
-  private const val PREFERENCES = "norea_shared_browser_environment"
+  private const val DEFAULT_PREFERENCES = "norea_shared_browser_environment"
   private const val ENVIRONMENT = "environment_v1"
   private const val ROTATE = "rotate_on_vpn_change"
   private const val GENERATED_FOR = "generated_for_route"
   private val random = SecureRandom()
   private val scripts = WeakHashMap<WebView, ScriptHandler>()
+  @Volatile private var preferencesName = DEFAULT_PREFERENCES
   @Volatile private var loaded = false
   @Volatile private var environment: JSONObject? = null
   @Volatile private var rotate = false
   private var generatedFor: String? = null
+
+  /** Pins isolated worker processes to their own SharedPreferences file before first load. */
+  @Synchronized
+  fun initializeWorkerScope(slot: Int) {
+    val target = androidVpnWorkerEnvironmentPreferencesName(slot)
+    if (loaded) {
+      check(preferencesName == target) { "Browser environment scope cannot change after load." }
+      return
+    }
+    preferencesName = target
+  }
 
   fun isSupported(): Boolean =
     WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
@@ -161,7 +173,7 @@ internal object AndroidBrowserEnvironment {
   @Synchronized
   private fun load(context: Context) {
     if (loaded) return
-    val preferences = context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+    val preferences = context.applicationContext.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
     rotate = preferences.getBoolean(ROTATE, false)
     generatedFor = preferences.getString(GENERATED_FOR, null)
     environment = preferences.getString(ENVIRONMENT, null)?.let { serialized ->
@@ -197,7 +209,7 @@ internal object AndroidBrowserEnvironment {
       else create(context)
     } else environment
     val changed = next?.toString() != environment?.toString()
-    val preferences = context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+    val preferences = context.applicationContext.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
     val edit = preferences.edit().putBoolean(ROTATE, rotateOnTransition)
     if (changedRoute) {
       if (transitionIdentity == null) edit.remove(GENERATED_FOR) else edit.putString(GENERATED_FOR, transitionIdentity)

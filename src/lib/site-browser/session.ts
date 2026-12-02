@@ -1,5 +1,6 @@
 import { androidScraperResetSiteData } from "../android-scraper";
 import { clearPersistentSourceCoverCache } from "../novel-cover-storage";
+import type { VpnDownloadWorkerRef } from "../tasks/vpn-download-types";
 import { isAndroidRuntime } from "../tauri-runtime";
 
 /** Reports the installed WebView provider's native, site-scoped deletion support. */
@@ -17,11 +18,16 @@ export function canRotateBrowserFingerprint(): boolean {
 }
 
 /**
- * Removes the affected site's browser data from the shared site profile.
+ * Removes the affected site's browser data from the owning site profile
+ * (the main shared profile or the specified VPN download worker).
  * The recovery owner keeps the failure hold until deletion completes and its
  * persisted retry budget permits another attempt.
  */
-export async function resetSourceSiteData(sourceId: string, url: string): Promise<void> {
+export async function resetSourceSiteData(
+  sourceId: string,
+  url: string,
+  worker?: VpnDownloadWorkerRef,
+): Promise<void> {
   if (!sourceId.trim()) throw new Error("A source is required to reset site data.");
   let parsed: URL;
   try {
@@ -35,6 +41,10 @@ export async function resetSourceSiteData(sourceId: string, url: string): Promis
   if (!canResetSourceSiteData()) {
     throw new Error("This WebView provider does not support site data reset.");
   }
-  await androidScraperResetSiteData(parsed.origin, sourceId);
+  if (worker) {
+    await androidScraperResetSiteData(parsed.origin, sourceId, worker);
+  } else {
+    await androidScraperResetSiteData(parsed.origin, sourceId);
+  }
   await clearPersistentSourceCoverCache(sourceId);
 }
