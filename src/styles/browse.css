@@ -650,26 +650,10 @@
 
 .norea-source-catalog-grid {
   --norea-source-grid-gap: var(--norea-space-2);
-  --norea-source-grid-reference: 100%;
   display: grid;
   gap: var(--norea-source-grid-gap);
-  /* novelsPerRow sets the phone column count; a 6.5rem floor keeps large UI scales from overflowing. */
-  grid-template-columns: repeat(
-    auto-fill,
-    minmax(
-      min(
-        100%,
-        max(
-          6.5rem,
-          calc(
-            (var(--norea-source-grid-reference) - var(--norea-source-grid-gap) * (var(--norea-source-grid-columns) - 1)) /
-              var(--norea-source-grid-columns)
-          )
-        )
-      ),
-      1fr
-    )
-  );
+  /* Below 768px, novelsPerRow is the exact column count so 4-5 columns fit on phones without clamping. */
+  grid-template-columns: repeat(var(--norea-source-grid-columns), minmax(0, 1fr));
 }
 
 .norea-source-catalog-grid[data-mode="cover-only"],
@@ -688,6 +672,7 @@
   flex-direction: column;
   font: inherit;
   gap: var(--norea-space-1);
+  min-width: 0;
   padding: var(--norea-space-1);
   text-align: left;
   user-select: none;
@@ -909,6 +894,23 @@
 @media (min-width: 768px) {
   .norea-source-catalog-grid {
     --norea-source-grid-reference: min(100%, 48rem);
+    /* From 768px, novelsPerRow sets card density against a 48rem reference width while auto-filling wider screens. */
+    grid-template-columns: repeat(
+      auto-fill,
+      minmax(
+        min(
+          100%,
+          calc(
+            (
+              var(--norea-source-grid-reference) -
+                var(--norea-source-grid-gap) * (var(--norea-source-grid-columns) - 1) -
+                0.0625rem
+            ) / var(--norea-source-grid-columns)
+          )
+        ),
+        1fr
+      )
+    );
   }
 }
 

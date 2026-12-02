@@ -334,6 +334,12 @@ it("keeps selecting when every shown work is already in the library", () => {
   const css = readFileSync(new URL("../../styles/browse.css", import.meta.url), "utf8");
   expect(css).not.toContain("data-in-library");
   expect(css).toMatch(/\.norea-source-select-check \{[^}]*border: 0\.125rem solid #fff;/);
+  const grid = /\.norea-source-catalog-grid \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(grid).toContain("grid-template-columns: repeat(var(--norea-source-grid-columns), minmax(0, 1fr));");
+  expect(grid).not.toContain("6.5rem");
+  expect(css).toMatch(
+    /@media \(min-width: 768px\) \{\s*\.norea-source-catalog-grid \{[^}]*--norea-source-grid-reference: min\(100%, 48rem\);[^}]*grid-template-columns: repeat\(\s*auto-fill,/s,
+  );
   const title = /\.norea-source-catalog-card-title \{([^}]*)\}/.exec(css)?.[1] ?? "";
   expect(title).toContain("-webkit-line-clamp: 2");
   expect(title).toContain("font-weight: var(--norea-weight-medium)");

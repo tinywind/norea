@@ -444,10 +444,6 @@
 }
 
 @media (min-width: 768px) {
-  .norea-library-grid {
-    --norea-library-grid-reference: min(100%, 48rem);
-  }
-
   .norea-library-search {
     flex: 0 1 20rem;
   }
@@ -553,26 +549,10 @@
 
 .norea-library-grid {
   --norea-library-grid-gap: var(--norea-space-2);
-  --norea-library-grid-reference: 100%;
   display: grid;
   gap: var(--norea-library-grid-gap);
-  /* novelsPerRow sets the phone column count; a 6.5rem floor keeps large UI scales from overflowing. */
-  grid-template-columns: repeat(
-    auto-fill,
-    minmax(
-      min(
-        100%,
-        max(
-          6.5rem,
-          calc(
-            (var(--norea-library-grid-reference) - var(--norea-library-grid-gap) * (var(--norea-library-grid-columns) - 1)) /
-              var(--norea-library-grid-columns)
-          )
-        )
-      ),
-      1fr
-    )
-  );
+  /* Below 768px, novelsPerRow is the exact column count so 4-5 columns fit on phones without clamping. */
+  grid-template-columns: repeat(var(--norea-library-grid-columns), minmax(0, 1fr));
   list-style: none;
   margin: 0;
   padding: var(--norea-space-2);
@@ -581,6 +561,29 @@
 .norea-library-grid[data-mode="cover-only"],
 .norea-library-grid[data-mode="compact"] {
   --norea-library-grid-gap: var(--norea-space-1);
+}
+
+@media (min-width: 768px) {
+  .norea-library-grid {
+    --norea-library-grid-reference: min(100%, 48rem);
+    /* From 768px, novelsPerRow sets card density against a 48rem reference width while auto-filling wider screens. */
+    grid-template-columns: repeat(
+      auto-fill,
+      minmax(
+        min(
+          100%,
+          calc(
+            (
+              var(--norea-library-grid-reference) -
+                var(--norea-library-grid-gap) * (var(--norea-library-grid-columns) - 1) -
+                0.0625rem
+            ) / var(--norea-library-grid-columns)
+          )
+        ),
+        1fr
+      )
+    );
+  }
 }
 
 .norea-library-grid-item {
@@ -603,6 +606,7 @@
   flex-direction: column;
   font: inherit;
   gap: var(--norea-space-1);
+  min-width: 0;
   padding: var(--norea-space-1);
   text-align: left;
   user-select: none;

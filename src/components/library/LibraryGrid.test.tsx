@@ -236,3 +236,13 @@ it.each<LibraryDisplayMode>(["comfortable", "list"])("announces one busy status 
   expect($("[role=status] > ul").attr("aria-hidden")).toBe("true");
   expect($("button")).toHaveLength(0);
 });
+
+it("renders the exact novels-per-row count on phones without a minimum-width clamp and auto-fills from 768px", () => {
+  const css = readFileSync(new URL("../../styles/library.css", import.meta.url), "utf8");
+  const baseRule = /\.norea-library-grid \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(baseRule).toContain("grid-template-columns: repeat(var(--norea-library-grid-columns), minmax(0, 1fr));");
+  expect(baseRule).not.toContain("6.5rem");
+  expect(css).toMatch(
+    /@media \(min-width: 768px\) \{\s*\.norea-library-grid \{[^}]*--norea-library-grid-reference: min\(100%, 48rem\);[^}]*grid-template-columns: repeat\(\s*auto-fill,/s,
+  );
+});
