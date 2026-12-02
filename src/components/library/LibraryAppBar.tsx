@@ -82,6 +82,22 @@ export function LibraryAppBar({
   );
 
   const activeFilterCount = actions.activeFilterCount ?? 0;
+  const menuItems: OverflowMenuItem[] = wide
+    ? [...overflowItems]
+    : [
+        {
+          disabled: refresh.disabled || refresh.refreshing,
+          icon: RefreshIcon,
+          label: t("library.refresh"),
+          onClick: refresh.onRefresh,
+        },
+        {
+          icon: CategoryIcon,
+          label: t("library.manageCategories"),
+          onClick: actions.onManageCategories,
+        },
+        ...overflowItems,
+      ];
 
   return (
     <PageHeader
@@ -96,14 +112,16 @@ export function LibraryAppBar({
               <SearchIcon />
             </IconButton>
           )}
-          <IconButton
-            disabled={refresh.disabled || refresh.refreshing}
-            label={t("library.refresh")}
-            onClick={refresh.onRefresh}
-            size="lg"
-          >
-            {refresh.refreshing ? <Loader size="sm" /> : <RefreshIcon />}
-          </IconButton>
+          {wide ? (
+            <IconButton
+              disabled={refresh.disabled || refresh.refreshing}
+              label={t("library.refresh")}
+              onClick={refresh.onRefresh}
+              size="lg"
+            >
+              {refresh.refreshing ? <Loader size="sm" /> : <RefreshIcon />}
+            </IconButton>
+          ) : null}
           <Indicator
             disabled={activeFilterCount === 0}
             label={activeFilterCount}
@@ -124,7 +142,7 @@ export function LibraryAppBar({
               <ViewOptionsIcon />
             </IconButton>
           </Indicator>
-          <OverflowMenu items={overflowItems} label={t("common.more")} />
+          <OverflowMenu items={menuItems} label={t("common.more")} />
         </>
       }
       className="norea-library-app-bar"
@@ -135,7 +153,7 @@ export function LibraryAppBar({
         <div className="norea-library-category-heading"><span aria-hidden="true">{t("nav.library")}</span>{manageCategories}</div>
       ) : null}
       {categoryTabs ?? searchField}
-      {categoryTabs ? manageCategories : null}
+      {wide && categoryTabs ? manageCategories : null}
     </PageHeader>
   );
 }
