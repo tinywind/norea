@@ -22,6 +22,7 @@ import {
   type LibraryCategoryDialogsHandle,
 } from "../components/library/LibraryCategoryDialogs";
 import {
+  getLibrarySourceLabel,
   LibraryViewOptions,
   type LibraryViewOptionsTab,
 } from "../components/library/LibraryViewOptions";
@@ -186,7 +187,7 @@ export function LibraryPage({ active = true }: LibraryPageProps) {
   const [downloadSheetOpen, setDownloadSheetOpen] = useState(false);
   const [viewOptionsOpen, setViewOptionsOpen] = useState(false);
   const [viewOptionsTab, setViewOptionsTab] =
-    useState<LibraryViewOptionsTab>("display");
+    useState<LibraryViewOptionsTab>("filter");
   const openViewOptions = useCallback((tab: LibraryViewOptionsTab) => {
     setViewOptionsTab(tab);
     setViewOptionsOpen(true);
@@ -315,6 +316,23 @@ export function LibraryPage({ active = true }: LibraryPageProps) {
   const selectedDownloadedChapterCount = selectedIds.size === 0 ? 0 : selectedDownloads.data;
   const manualCategories = categories.data ?? [];
   const sourceRows = sourceFilters.data ?? [];
+  const activeFilterCount =
+    Number(unreadOnlyMode) +
+    Number(downloadedOnlyMode) +
+    Number(localOnlyMode) +
+    Number(completedOnlyMode) +
+    Number(repairNeededOnlyMode) +
+    (selectedSourceId !== null ? 1 : 0) +
+    selectedStatuses.length +
+    selectedTags.length;
+  const activeSourceLabel = useMemo(() => {
+    if (selectedSourceId === null) return null;
+    const match = sourceRows.find((source) => source.pluginId === selectedSourceId);
+    return getLibrarySourceLabel(
+      match ?? { pluginId: selectedSourceId, pluginName: null },
+      t,
+    );
+  }, [selectedSourceId, sourceRows, t]);
   const categoryEntries = getLibraryCategoryEntries(
     manualCategories,
     {
@@ -457,8 +475,10 @@ export function LibraryPage({ active = true }: LibraryPageProps) {
           ) : (
           <LibraryAppBar
             actions={{
+              activeFilterCount,
               onManageCategories: () => setCategoryManagerOpen(true),
-              onOpenViewOptions: () => openViewOptions("display"),
+              onOpenViewOptions: () => openViewOptions("filter"),
+              viewOptionsOpen,
             }}
             categoryTabs={categoryTabs}
             overflowItems={overflowItems}
@@ -494,11 +514,16 @@ export function LibraryPage({ active = true }: LibraryPageProps) {
             <LibraryQuickFilters
               counts={tagSummary}
               onClear={clearFilters}
-              onOpenFilters={() => openViewOptions("filter")}
-              onToggleSelection={selectionMode ? exitSelection : enterSelection}
-              selectionActive={selectionMode}
-              selectionDisabled={!selectionMode && (isInitialLibraryLoading || Boolean(libraryError) || summary.totalNovels === 0)}
-              sourceActive={selectedSourceId !== null}
+              selection={{
+                active: selectionMode,
+                disabled: !selectionMode && (isInitialLibraryLoading || Boolean(libraryError) || summary.totalNovels === 0),
+                onToggle: selectionMode ? exitSelection : enterSelection,
+              }}
+              source={{
+                active: selectedSourceId !== null,
+                label: activeSourceLabel,
+                onClear: () => setSelectedSourceId(null),
+              }}
             />
             <StorageRecoveryBanner />
 

@@ -73,6 +73,7 @@ export async function addQuickAddTargetToLibrary(
  */
 export function useQuickAddToLibrary(): {
   add: (target: QuickAddTarget) => void;
+  addMany: (targets: readonly QuickAddTarget[]) => void;
   categorySheet: ReactNode;
   isPending: (target: QuickAddTarget) => boolean;
 } {
@@ -148,6 +149,85 @@ export function useQuickAddToLibrary(): {
     [queryClient, setPending, t],
   );
 
+  const addMany = useCallback(
+    (targets: readonly QuickAddTarget[]) => {
+      const uniqueTargets: QuickAddTarget[] = [];
+      const seen = new Set<string>();
+      for (const target of targets) {
+        const key = quickAddKey(target);
+        if (seen.has(key) || pendingRef.current.has(key)) continue;
+        seen.add(key);
+        uniqueTargets.push(target);
+      }
+      if (uniqueTargets.length === 0) return;
+      if (uniqueTargets.length === 1) {
+        add(uniqueTargets[0]!);
+        return;
+      }
+
+      for (const target of uniqueTargets) {
+        setPending(quickAddKey(target), true);
+      }
+
+      void Promise.all(
+        uniqueTargets.map(async (target) => {
+          const key = quickAddKey(target);
+          const name = quickAddName(target);
+          try {
+            await addQuickAddTargetToLibrary(target, t("tasks.task.addToLibrary", { name }));
+            return { ok: true as const, target };
+          } catch (error: unknown) {
+            return { aborted: isAbortError(error), ok: false as const, target };
+          } finally {
+            setPending(key, false);
+          }
+        }),
+      ).then((results) => {
+        const addedCount = results.filter((entry) => entry.ok).length;
+        const failedTargets = results
+          .filter((entry): entry is { aborted: boolean; ok: false; target: QuickAddTarget } => !entry.ok && !entry.aborted)
+          .map((entry) => entry.target);
+        if (addedCount > 0) {
+          void queryClient.invalidateQueries({ queryKey: ["novel"] });
+          void queryClient.invalidateQueries({ queryKey: ["category"] });
+        }
+        if (failedTargets.length === 0) {
+          if (addedCount === 0) return;
+          notifications.show({
+            color: "ok",
+            message: t("quickAdd.addedMany", { count: addedCount }),
+          });
+          return;
+        }
+        const toastId = `quick-add-batch-failed:${failedTargets.map(quickAddKey).join("|")}`;
+        notifications.show({
+          color: addedCount > 0 ? "warn" : "danger",
+          id: toastId,
+          message: (
+            <Group gap="xs" justify="space-between" wrap="nowrap">
+              <span>
+                {addedCount > 0
+                  ? t("quickAdd.addedPartial", { added: addedCount, failed: failedTargets.length })
+                  : t("quickAdd.failedMany", { count: failedTargets.length })}
+              </span>
+              <Button
+                onClick={() => {
+                  notifications.hide(toastId);
+                  addMany(failedTargets);
+                }}
+                size="compact-sm"
+                variant="subtle"
+              >
+                {t("common.retry")}
+              </Button>
+            </Group>
+          ),
+        });
+      });
+    },
+    [add, queryClient, setPending, t],
+  );
+
   const isPending = useCallback(
     (target: QuickAddTarget) => pendingKeys.has(quickAddKey(target)),
     [pendingKeys],
@@ -166,5 +246,5 @@ export function useQuickAddToLibrary(): {
     />
   ) : null;
 
-  return { add, categorySheet, isPending };
+  return { add, addMany, categorySheet, isPending };
 }

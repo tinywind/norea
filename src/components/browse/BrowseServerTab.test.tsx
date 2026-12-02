@@ -68,7 +68,15 @@ vi.mock("@tanstack/react-query", () => ({
   useMutation: () => ({ mutate: mocks.open, isPending: false }),
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => mocks.navigate }));
-vi.mock("../../i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("../../i18n", () => ({ useTranslation: () => ({ locale: "en", t: (key: string) => key }) }));
+vi.mock("../../store/browse", async original => {
+  const actual = await original<typeof import("../../store/browse")>();
+  const store = actual.useBrowseStore;
+  return { ...actual, useBrowseStore: Object.assign(
+    (select: (state: ReturnType<typeof store.getState>) => unknown) => select(store.getState()),
+    store,
+  ) };
+});
 vi.mock("../../store/content-deletion", () => ({ confirmContentDeletion: (input: unknown) => mocks.confirmDeletion(input) }));
 vi.mock("../../store/content-sync", () => ({ useContentSyncStore: (select: (state: { serverUrl: string; deviceName: string }) => unknown) => select({ serverUrl: mocks.server, deviceName: "Phone" }) }));
 vi.mock("../../store/content-server-browse", async original => {
@@ -88,22 +96,26 @@ vi.mock("./use-server-work-selection", () => ({
 }));
 vi.mock("./use-server-library-add", () => ({ useServerLibraryAdd: () => ({ request: mocks.bulkRequest }) }));
 vi.mock("./server-download-all", () => ({ downloadServerWorksOnce: mocks.downloadAll }));
-vi.mock("./use-quick-add", () => ({
-  useQuickAddToLibrary: () => ({ add: mocks.quickAdd, categorySheet: null, isPending: () => false }),
-}));
 
 import { BrowseServerTab } from "./BrowseServerTab";
-import { QuickAddCard } from "./QuickAddCard";
 import { SearchBar } from "../SearchBar";
 import { ServerBrowseFilters } from "./ServerBrowseFilters";
 import { StateView } from "../AppFrame";
+import { DEFAULT_SOURCE_DISPLAY_MODE, DEFAULT_SOURCE_NOVELS_PER_ROW, useBrowseStore } from "../../store/browse";
 import { useContentServerBrowseStore } from "../../store/content-server-browse";
 import { IconButton } from "../IconButton";
 import { SelectionAction, SelectionBar } from "../ui/SelectionBar";
 
 interface ControlProps {
   "aria-pressed"?: boolean;
+  "data-mode"?: string;
+  categories?: string;
+  className?: string;
+  displayMode?: string;
   selected?: boolean;
+  selection?: { onSelect: () => void; selected: boolean; selectionMode: boolean };
+  source?: { server: string; token: string; work: ServerWorkSummary };
+  style?: Record<string, unknown>;
   "aria-label"?: string;
   action?: { onClick: () => void };
   actions?: ReactNode;
@@ -128,15 +140,21 @@ function controls(node: ReactNode): ReactElement<ControlProps>[] {
   const element = node as ReactElement<ControlProps>;
   return [element, ...controls(element.props.children), ...controls(element.props.actions)];
 }
-const work = (id: string) => ({ id, novel: { name: id }, identity: { pluginId: "plugin", novelPath: `/${id}` } }) as ServerWorkSummary;
+const work = (id: string) => ({ id, novel: { name: id }, identity: { pluginId: "plugin", novelPath: `/${id}` }, chapterCount: 5 } as ServerWorkSummary);
 const render = () => {
   mocks.stateIndex = 0; mocks.effects.length = 0;
   return controls(BrowseServerTab({ active: true }));
 };
+const workCards = (elements: ReactElement<ControlProps>[]) =>
+  elements.filter(element => element.props.source?.work !== undefined);
 beforeEach(() => {
   vi.clearAllMocks(); mocks.state.length = 0;
   mocks.server = "http://server";
   mocks.browseQueryKeys.length = 0;
+  useBrowseStore.setState({
+    serverDisplayMode: DEFAULT_SOURCE_DISPLAY_MODE,
+    serverNovelsPerRow: DEFAULT_SOURCE_NOVELS_PER_ROW,
+  });
   useContentServerBrowseStore.setState({ filtersByServer: {} });
   mocks.pages = [{ items: [work("first"), work("second")], total: 2, hasMore: false }];
   mocks.inLibrary.clear();
@@ -200,23 +218,40 @@ it("shows the user's categories on the cards of the works that have them", () =>
   mocks.categories.set("/first", ["Later", "Favorites"]);
   const elements = render();
   expect(mocks.categoryLookups.at(-1)).toEqual(["http://server", [work("first").identity, work("second").identity], true]);
-  const labels = elements.filter(element => element.type === "span" && element.props["aria-label"] === "categories.listLabel");
-  expect(labels.map(label => label.props.children)).toEqual(["Later, Favorites"]);
+  const cards = workCards(elements);
+  expect(cards.map(card => card.props.categories)).toEqual(["Later, Favorites", ""]);
 });
 
 it("opens a work from its card and offers no server deletion on the grid", () => {
-  const cards = render().filter(element => element.type === QuickAddCard);
+  const cards = workCards(render());
   expect(cards).toHaveLength(2);
   cards[0]!.props.onOpen!();
   expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ id: "first" }));
-  expect(JSON.stringify(cards.map(card => card.props.children))).not.toContain("deleteServer");
+  expect(JSON.stringify(cards.map(card => card.props.source?.work.id))).not.toContain("deleteServer");
 });
 
-it("quick adds a server work through the server install path", () => {
-  const cards = render().filter(element => element.type === QuickAddCard);
-  cards[1]!.props.onAdd!();
-  expect(mocks.quickAdd).toHaveBeenCalledWith({ kind: "server", server: "http://server", work: expect.objectContaining({ id: "second" }) });
-  expect(mocks.open).not.toHaveBeenCalled();
+it("opens the unified tabbed view options from the toolbar, applies display modes, and sorts loaded works", () => {
+  useBrowseStore.setState({ serverDisplayMode: "comfortable", serverNovelsPerRow: 4 });
+  let elements = render();
+  expect(filters(elements).viewOptions.opened).toBe(false);
+  toolbarAction(elements, "library.viewOptions.title").onClick!();
+  elements = render();
+  expect(filters(elements).viewOptions.opened).toBe(true);
+  expect(filters(elements).viewOptions.tab).toBe("filter");
+
+  const grid = elements.find(element => element.props.className === "norea-source-catalog-grid")!;
+  expect(grid.props["data-mode"]).toBe("comfortable");
+  expect(grid.props.style).toEqual({ "--norea-source-grid-columns": 4 });
+
+  useBrowseStore.setState({ serverDisplayMode: "list" });
+  elements = render();
+  const list = elements.find(element => element.props.className === "norea-source-catalog-list")!;
+  expect(list.props["data-mode"]).toBe("list");
+  expect(workCards(elements)[0]!.props.displayMode).toBe("list");
+
+  filters(elements).viewOptions.onSortOrderChange("desc");
+  elements = render();
+  expect(workCards(elements).map(card => card.props.source!.work.id)).toEqual(["second", "first"]);
 });
 
 it("links to the content server settings when no server is configured", () => {
@@ -264,12 +299,12 @@ it("offers adding every matching server work, including unloaded pages, from the
   });
 });
 
-it("enters selection from the toolbar or a card menu", () => {
+it("enters selection from the toolbar or long-pressing a card", () => {
   const elements = render();
   toolbarAction(elements, "library.selection.start").onClick!();
   expect(mocks.selection.enter).toHaveBeenCalledWith();
-  elements.filter(element => element.type === QuickAddCard)[1]!.props.onSelect!();
-  expect(mocks.selection.enter).toHaveBeenLastCalledWith(expect.objectContaining({ id: "second" }));
+  workCards(elements)[1]!.props.selection!.onSelect();
+  expect(mocks.selection.toggle).toHaveBeenLastCalledWith(expect.objectContaining({ id: "second" }));
   expect(mocks.selectionOptions.at(-1)).toMatchObject({
     filter: { categories: [], query: "", source: "", statuses: [], tags: [], uncategorized: false },
     server: "http://server",
@@ -281,13 +316,10 @@ it("toggles works in selection mode, works in the library included", () => {
   mocks.inLibrary.add("/second");
   Object.assign(mocks.selection, { selectionMode: true, selected: new Map([["second", work("second")]]) });
   const elements = render();
-  expect(elements.filter(element => element.type === QuickAddCard)).toHaveLength(0);
   expect(elements.some(element => element.type === SearchBar)).toBe(false);
-  const cards = elements.filter(element => element.type === "button" && element.props["aria-label"] === "library.selection.selectNamed");
-  expect(cards.map(card => [card.props["aria-pressed"], card.props.disabled])).toEqual([[false, undefined], [true, undefined]]);
-  const checks = elements.filter(element => element.type === "span" && (element.props as { className?: string }).className === "norea-source-select-check");
-  expect(checks).toHaveLength(2);
-  cards[1]!.props.onClick!();
+  const cards = workCards(elements);
+  expect(cards.map(card => [card.props.selection!.selectionMode, card.props.selection!.selected])).toEqual([[true, false], [true, true]]);
+  cards[1]!.props.selection!.onSelect();
   expect(mocks.selection.toggle).toHaveBeenCalledWith(expect.objectContaining({ id: "second" }));
 });
 
@@ -302,7 +334,7 @@ it("keeps selecting when every shown work is already in the library", () => {
   const css = readFileSync(new URL("../../styles/browse.css", import.meta.url), "utf8");
   expect(css).not.toContain("data-in-library");
   expect(css).toMatch(/\.norea-source-select-check \{[^}]*border: 0\.125rem solid #fff;/);
-  const title = /\.norea-source-card-title \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  const title = /\.norea-source-catalog-card-title \{([^}]*)\}/.exec(css)?.[1] ?? "";
   expect(title).toContain("-webkit-line-clamp: 2");
   expect(title).toContain("font-weight: var(--norea-weight-medium)");
 });

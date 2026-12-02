@@ -49,6 +49,8 @@ import { enqueueChapterMediaRepair } from "../lib/tasks/chapter-download";
 import { confirmContentDeletion } from "../store/content-deletion";
 import { showErrorToast } from "../lib/runtime/error-toast";
 import { pluginManager } from "../lib/plugins/manager";
+import { useOverlayBackNavigation } from "../lib/android-back-navigation";
+import { useLongPress } from "../lib/use-long-press";
 import { useNovelCoverSource } from "../lib/use-novel-cover-source";
 import { useFinishedChapterCleanupStore } from "../lib/finished-chapter-cleanup";
 import { useDownloadGoalSettingsStore } from "../store/download-goals";
@@ -424,6 +426,7 @@ export function DownloadCacheNovelCard({
   const sourceAndTime = [updatedLabel, sourceName].join(" / ");
   const detailText = [readCount, sourceAndTime].join(" / ");
   const novelDeleting = allDeleting || deleteNovel.isPending;
+  const longPress = useLongPress(novelDeleting ? undefined : onToggleSelected, 500);
   const toggleLabel = expanded ? t("downloads.collapse") : t("downloads.expand");
   const menuItems: OverflowMenuItem[] = [
     {
@@ -459,10 +462,21 @@ export function DownloadCacheNovelCard({
             title={novel.novelName}
           >
             <button
+              {...longPress.handlers}
               aria-label={t("downloads.openNovelNamed", { name: novel.novelName })}
               className="norea-downloads-novel-open norea-state-layer"
+              data-pressing={longPress.pressing ? "true" : undefined}
               disabled={novelDeleting}
-              onClick={onOpenNovel}
+              onClick={(event) => {
+                if (longPress.consumeFired()) {
+                  event.preventDefault();
+                  return;
+                }
+                onOpenNovel();
+              }}
+              onContextMenu={(event) => {
+                event.preventDefault();
+              }}
               title={t("downloads.openNovel")}
               type="button"
             >
@@ -660,8 +674,9 @@ export function DownloadsStorageView({
   }, [active, query.data, queryClient]);
   const [mediaFallbackOnly, setMediaFallbackOnly] = useState(false);
   const [cleanupOpened, setCleanupOpened] = useState(false);
-  const [selectionMode, setSelectionMode] = useState(false);
+  const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(() => new Set());
+  const selectionMode = selecting || selectedIds.size > 0;
   const deleteAll = useMutation({
     mutationFn: () =>
       confirmContentDeletion({
@@ -680,9 +695,10 @@ export function DownloadsStorageView({
   const totalSize = formatBytes(totals.bytes, locale);
   const selectedRows = visibleRows.filter((novel) => selectedIds.has(novel.novelId));
   const exitSelection = () => {
-    setSelectionMode(false);
+    setSelecting(false);
     setSelectedIds(new Set());
   };
+  useOverlayBackNavigation(active && selectionMode, exitSelection);
   const deleteSelected = useMutation({
     mutationFn: (novels: readonly DownloadCacheNovel[]) => {
       const selectedTotals = getCacheTotals(novels);
@@ -776,7 +792,7 @@ export function DownloadsStorageView({
               <IconButton
                 disabled={visibleRows.length === 0}
                 label={t("library.selection.start")}
-                onClick={() => setSelectionMode(true)}
+                onClick={() => setSelecting(true)}
                 size="lg"
               >
                 <SelectIcon />

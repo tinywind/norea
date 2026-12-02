@@ -1,5 +1,6 @@
 import { formatUserCategoryName } from "../UserCategoryName";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Button,
   Checkbox,
@@ -21,9 +22,11 @@ import {
   useSourceAccessBlocks,
 } from "../SourceAccessVerifyButton";
 import { SourceNovelCover } from "../SourceNovelCover";
-import { QuickAddCard } from "./QuickAddCard";
+import { SelectableWorkCard } from "./SelectableWorkCard";
+import { useCatalogSelection } from "./use-catalog-selection";
 import { useQuickAddToLibrary, type QuickAddTarget } from "./use-quick-add";
 import {
+  AddToLibraryIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -39,6 +42,7 @@ import {
 } from "../ui/icons";
 import { OverflowMenu, type OverflowMenuItem } from "../ui/OverflowMenu";
 import { ResponsiveSheet } from "../ui/ResponsiveSheet";
+import { SelectionAction, SelectionBar } from "../ui/SelectionBar";
 import { PluginIcon } from "./PluginIcon";
 import { useTranslation } from "../../i18n";
 import { registerPageBackNavigationHandler } from "../../lib/android-back-navigation";
@@ -311,7 +315,9 @@ export interface SearchResultActions {
   openingKey: string | null;
   onMore: (row: GlobalSearchResult) => void;
   onOpen: (row: GlobalSearchResult, novel: NovelItem) => void;
-  onQuickAdd: (target: QuickAddTarget) => void;
+  onToggleSelect?: (target: QuickAddTarget) => void;
+  selectedKeys?: ReadonlySet<string>;
+  selectionMode?: boolean;
 }
 
 interface SearchResultSectionProps {
@@ -332,7 +338,15 @@ export function SearchResultSection({
   const { t } = useTranslation();
   const { pinned, plugin, onOpenSite, onOpenSource, onTogglePinned } = source;
   const { categoriesOf, isInLibrary } = library;
-  const { isQuickAddPending, openingKey, onMore, onOpen, onQuickAdd } = actions;
+  const {
+    isQuickAddPending,
+    openingKey,
+    onMore,
+    onOpen,
+    onToggleSelect,
+    selectedKeys,
+    selectionMode = false,
+  } = actions;
   const headingId = `norea-search-result-${plugin.id}`;
 
   return (
@@ -380,25 +394,37 @@ export function SearchResultSection({
           const key = resultKey(result.pluginId, novel.path);
           const inLibrary = isInLibrary(result.pluginId, novel.path);
           const target: QuickAddTarget = { kind: "source", item: novel, plugin };
+          const selected = Boolean(selectedKeys?.has(key));
           const categories = (categoriesOf?.(result.pluginId, novel.path) ?? EMPTY_CATEGORIES).map(formatUserCategoryName).join(", ");
           return (
-            <QuickAddCard
+            <SelectableWorkCard
               key={`${key}::${index}`}
               className="norea-search-preview-card norea-state-layer"
-              inLibrary={inLibrary}
+              disabled={openingKey !== null && !selectionMode}
               name={novel.name}
-              onAdd={() => onQuickAdd(target)}
               onOpen={() => onOpen(result, novel)}
               pending={isQuickAddPending(target)}
-              selected={openingKey === key}
+              selection={{
+                onSelect: () => onToggleSelect?.(target),
+                selected: selectionMode ? selected : openingKey === key,
+                selectionMode,
+                showHoverToggle: Boolean(onToggleSelect),
+              }}
             >
-              <SourceNovelCover
-                height={108}
-                inLibrary={inLibrary}
-                item={novel}
-                plugin={plugin}
-                width={74}
-              />
+              <span className="norea-search-preview-cover">
+                <SourceNovelCover
+                  height={108}
+                  inLibrary={inLibrary}
+                  item={novel}
+                  plugin={plugin}
+                  width={74}
+                />
+                {selectionMode ? (
+                  <span aria-hidden="true" className="norea-source-select-check" data-checked={selected ? "true" : undefined}>
+                    {selected ? <CheckIcon size="1rem" /> : null}
+                  </span>
+                ) : null}
+              </span>
               <span className="norea-search-preview-title" title={novel.name}>
                 {novel.name}
               </span>
@@ -411,7 +437,7 @@ export function SearchResultSection({
                   {categories}
                 </span>
               ) : null}
-            </QuickAddCard>
+            </SelectableWorkCard>
           );
         })}
       </div>
@@ -603,14 +629,19 @@ export function SearchFailures({
 
 interface BrowseSearchTabProps {
   installedPlugins?: readonly Plugin[];
-  query: string;
   onSearch: (query: string) => void;
+  onSelectionModeChange?: (selecting: boolean) => void;
+  query: string;
+  /** Where the selection header renders; the page swaps its own header for this slot while selecting. */
+  selectionHeaderSlot?: HTMLElement | null;
 }
 
 export function BrowseSearchTab({
   installedPlugins: installedPluginSnapshot,
-  query,
   onSearch,
+  onSelectionModeChange,
+  query,
+  selectionHeaderSlot,
 }: BrowseSearchTabProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -959,8 +990,73 @@ export function BrowseSearchTab({
     },
   ];
 
+  const selectableTargets = useMemo<Array<Extract<QuickAddTarget, { kind: "source" }>>>(
+    () =>
+      sourcesWithResults.flatMap(({ plugin, result }) =>
+        result.novels.slice(0, PREVIEW_RESULT_COUNT).map((item) => ({
+          kind: "source" as const,
+          item,
+          plugin,
+        })),
+      ),
+    [sourcesWithResults],
+  );
+  const targetKey = useCallback(
+    (target: Extract<QuickAddTarget, { kind: "source" }>) =>
+      resultKey(target.plugin.id, target.item.path),
+    [],
+  );
+  const selection = useCatalogSelection({
+    active: true,
+    items: selectableTargets,
+    keyOf: targetKey,
+    scopeKey: trimmedQuery,
+  });
+  const selectedKeys = useMemo(
+    () => new Set(selection.selected.keys()),
+    [selection.selected],
+  );
+  const selecting = selection.selectionMode;
+  useEffect(() => {
+    onSelectionModeChange?.(selecting);
+  }, [onSelectionModeChange, selecting]);
+  useEffect(() => () => onSelectionModeChange?.(false), [onSelectionModeChange]);
+  const selectedTargets = [...selection.selected.values()];
+  const newSelectedTargets = selectedTargets.filter(
+    (target) => !isInLibrary(target.plugin.id, target.item.path),
+  );
+  const addSelectedToLibrary = () => {
+    if (newSelectedTargets.length === 0) return;
+    quickAdd.addMany(newSelectedTargets);
+    selection.exit();
+  };
+  const selectionBar = selection.selectionMode ? (
+    <SelectionBar
+      actions={
+        <SelectionAction
+          disabled={newSelectedTargets.length === 0}
+          icon={AddToLibraryIcon}
+          label={t("quickAdd.add")}
+          onClick={addSelectedToLibrary}
+        />
+      }
+      allSelected={selection.allSelected}
+      label={t("library.selectedCount", { count: selection.selected.size })}
+      onDeselectAll={selection.deselectAll}
+      onExit={selection.exit}
+      onSelectAll={selection.selectAll}
+      selectAllDisabled={selectableTargets.length === 0}
+      selectAllPending={false}
+    />
+  ) : null;
+
   return (
     <div className="norea-search-console">
+      {selectionBar
+        ? selectionHeaderSlot
+          ? createPortal(selectionBar, selectionHeaderSlot)
+          : selectionBar
+        : null}
       {openingKey !== null ? (
         <BlockingLoadingOverlay
           cancelLabel={t("common.cancel")}
@@ -1073,8 +1169,12 @@ export function BrowseSearchTab({
             onOpen: (resultRow, novel) => {
               void handleOpenNovel(resultRow, novel);
             },
-            onQuickAdd: quickAdd.add,
+            onToggleSelect: (target) => {
+              if (target.kind === "source") selection.toggle(target);
+            },
             openingKey,
+            selectedKeys,
+            selectionMode: selection.selectionMode,
           }}
           key={plugin.id}
           library={{

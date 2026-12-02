@@ -876,8 +876,7 @@ html[data-norea-keyboard="open"] .norea-mobile-nav {
   opacity: var(--norea-disabled-opacity);
 }
 
-:is(.norea-history-row-trailing, .norea-task-work-header, .norea-downloads-novel-row) .norea-overflow-trigger,
-.norea-source-list-row ~ .norea-quick-add-button {
+:is(.norea-history-row-trailing, .norea-task-work-header, .norea-downloads-novel-row) .norea-overflow-trigger {
   --norea-icon-glyph-size: 0.8125rem;
 }
 

@@ -150,7 +150,7 @@ describe("SourcePage", () => {
     const elements = await mountPage();
     expect(menuItems(elements).some(item => item.label === "common.openSite")).toBe(true);
     const items = menuItems(elements);
-    expect(labelled(elements, "source.filters")).toBeDefined();
+    expect(labelled(elements, "library.viewOptions.title")).toBeDefined();
     expect(items.map((item) => item.label)).toEqual(["common.openSite", "source.sourceSettings", "source.readerSettings"]);
     await harness!.run(() => items.find((item) => item.label === "source.sourceSettings")!.onClick());
     const settings = collectElements(tree).find((element) => "plugin" in element.props && "onClose" in element.props);
@@ -158,10 +158,10 @@ describe("SourcePage", () => {
   });
 
   it("offers the same options entry point with or without plugin filters", async () => {
-    expect(labelled(await mountPage(), "source.filters")).toBeDefined();
+    expect(labelled(await mountPage(), "library.viewOptions.title")).toBeDefined();
     await harness!.unmount();
     mocks.plugins = [plugin()];
-    expect(labelled(await mountPage(), "source.filters")).toBeDefined();
+    expect(labelled(await mountPage(), "library.viewOptions.title")).toBeDefined();
   });
 
   it("shows grid skeletons, not a blocking overlay, while the first page loads", async () => {
@@ -447,7 +447,7 @@ describe("SourcePage", () => {
     useBrowseStore.setState({ sourceDisplayMode: "comfortable", sourceNovelsPerRow: 4 });
     let elements = await mountPage();
 
-    const displayButton = labelled(elements, "source.filters");
+    const displayButton = labelled(elements, "library.viewOptions.title");
     expect(displayButton).toBeDefined();
     expect(byType(elements, ResponsiveSheet)[0]!.props.opened).toBe(false);
 
@@ -464,6 +464,18 @@ describe("SourcePage", () => {
     expect(novelCards[0]!.props.categories).toEqual(["5 Stars", "Reading"]);
     expect(novelCards[0]!.props.displayMode).toBe("comfortable");
     expect(novelCards[1]!.props.categories).toEqual([]);
+
+    await harness!.run(() =>
+      (novelCards[0]!.props.selection as { onSelect: () => void }).onSelect(),
+    );
+    elements = collectElements(tree);
+    expect(labelled(elements, "library.selectedCount")).toBeDefined();
+    expect(labelled(elements, "quickAdd.add")).toBeDefined();
+    await harness!.run(() =>
+      (elements.find((element) => element.props.label === "library.selectedCount")!.props.onExit as () => void)(),
+    );
+    elements = collectElements(tree);
+    expect(labelled(elements, "library.selectedCount")).toBeUndefined();
 
     await harness!.run(() => useBrowseStore.getState().setSourceDisplayMode("list"));
     elements = collectElements(tree);

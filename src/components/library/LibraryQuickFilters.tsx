@@ -5,31 +5,37 @@ import { useLibraryStore } from "../../store/library";
 import { canonicalNovelStatusLabel } from "../novel/novel-detail-model";
 import { ChipButton } from "../ChipButton";
 import { IconButton } from "../IconButton";
-import { FilterIcon, SelectIcon } from "../ui/icons";
+import { SelectIcon } from "../ui/icons";
 import { useLibraryFilterFlags } from "./LibraryViewOptions";
+
+export interface LibraryQuickFilterSource {
+  active: boolean;
+  label?: string | null;
+  onClear?: () => void;
+}
+
+export interface LibraryQuickFilterSelection {
+  active?: boolean;
+  disabled?: boolean;
+  onToggle: () => void;
+}
 
 interface LibraryQuickFiltersProps {
   counts: LibraryNovelSummary;
   onClear: () => void;
-  onOpenFilters: () => void;
-  onToggleSelection?: () => void;
-  selectionActive?: boolean;
-  selectionDisabled?: boolean;
-  sourceActive: boolean;
+  selection?: LibraryQuickFilterSelection;
+  source: LibraryQuickFilterSource;
 }
 
 /**
- * One-tap Unread and Downloaded filters, the entry to every other filter, and
- * Clear. Filters persist across restarts, so the active count stays visible.
+ * One-tap Unread and Downloaded filters, active filter chips, and Clear.
+ * All other filter, sort, and display options live in the app bar's View options button.
  */
 export function LibraryQuickFilters({
   counts,
   onClear,
-  onOpenFilters,
-  onToggleSelection,
-  selectionActive = false,
-  selectionDisabled = false,
-  sourceActive,
+  selection,
+  source,
 }: LibraryQuickFiltersProps) {
   const { t } = useTranslation();
   const flags = useLibraryFilterFlags(counts);
@@ -41,11 +47,17 @@ export function LibraryQuickFilters({
       toggleTag: s.toggleTag,
     })),
   );
+  const quickFlags = flags.filter((flag) => flag.id === "unread" || flag.id === "downloaded");
+  const activeExtraFlags = flags.filter(
+    (flag) => flag.id !== "unread" && flag.id !== "downloaded" && flag.active,
+  );
   const activeCount =
     flags.filter((flag) => flag.active).length +
-    (sourceActive ? 1 : 0) +
+    (source.active ? 1 : 0) +
     selectedStatuses.length +
     selectedTags.length;
+  const selectionActive = selection?.active ?? false;
+  const selectionDisabled = selection?.disabled ?? false;
 
   return (
     <div className="norea-library-filter-row">
@@ -54,18 +66,36 @@ export function LibraryQuickFilters({
         className="norea-library-chips"
         role="group"
       >
-        {flags
-          .filter((flag) => flag.id === "unread" || flag.id === "downloaded")
-          .map((flag) => (
-            <ChipButton
-              className="norea-library-chip"
-              key={flag.id}
-              onClick={() => flag.set(!flag.active)}
-              selected={flag.active}
-            >
-              {t(flag.labelKey)}
-            </ChipButton>
-          ))}
+        {quickFlags.map((flag) => (
+          <ChipButton
+            className="norea-library-chip"
+            key={flag.id}
+            onClick={() => flag.set(!flag.active)}
+            selected={flag.active}
+          >
+            {t(flag.labelKey)}
+          </ChipButton>
+        ))}
+        {activeExtraFlags.map((flag) => (
+          <ChipButton
+            className="norea-library-chip"
+            key={flag.id}
+            onClick={() => flag.set(false)}
+            selected
+          >
+            {t(flag.labelKey)}
+          </ChipButton>
+        ))}
+        {source.active && source.label ? (
+          <ChipButton
+            className="norea-library-chip"
+            key="source"
+            onClick={() => source.onClear?.()}
+            selected
+          >
+            {source.label}
+          </ChipButton>
+        ) : null}
         {selectedStatuses.map((status) => (
           <ChipButton
             className="norea-library-chip"
@@ -86,29 +116,19 @@ export function LibraryQuickFilters({
             {tag}
           </ChipButton>
         ))}
-        <ChipButton
-          className="norea-library-chip"
-          icon={<FilterIcon />}
-          onClick={onOpenFilters}
-          tone={activeCount > 0 ? "accent" : undefined}
-        >
-          {activeCount > 0
-            ? t("library.filter.moreActive", { count: activeCount })
-            : t("library.filter.more")}
-        </ChipButton>
         {activeCount > 0 ? (
           <ChipButton className="norea-library-chip" onClick={onClear}>
             {t("common.clear")}
           </ChipButton>
         ) : null}
       </div>
-      {onToggleSelection ? (
+      {selection ? (
         <IconButton
           active={selectionActive}
           aria-pressed={selectionActive}
           disabled={selectionDisabled}
           label={t(selectionActive ? "selection.exit" : "library.selection.start")}
-          onClick={onToggleSelection}
+          onClick={selection.onToggle}
           size="lg"
         >
           <SelectIcon />

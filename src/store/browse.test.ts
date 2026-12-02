@@ -190,3 +190,50 @@ describe("browse store source display settings", () => {
     expect(useBrowseStore.getState().sourceNovelsPerRow).toBe(5);
   });
 });
+
+describe("browse store server display settings", () => {
+  beforeEach(() => {
+    resetMemoryStorage();
+    useBrowseStore.setState({
+      serverDisplayMode: DEFAULT_SOURCE_DISPLAY_MODE,
+      serverNovelsPerRow: DEFAULT_SOURCE_NOVELS_PER_ROW,
+    });
+  });
+
+  it("persists and rehydrates server display mode and novels per row across sessions", async () => {
+    useBrowseStore.getState().setServerDisplayMode("compact");
+    useBrowseStore.getState().setServerNovelsPerRow(4);
+
+    expect(useBrowseStore.getState().serverDisplayMode).toBe("compact");
+    expect(useBrowseStore.getState().serverNovelsPerRow).toBe(4);
+
+    const saved = localStorage.getItem("browse-plugin-settings");
+    expect(saved).not.toBeNull();
+    expect(JSON.parse(saved!).state).toMatchObject({
+      serverDisplayMode: "compact",
+      serverNovelsPerRow: 4,
+    });
+
+    useBrowseStore.setState({
+      serverDisplayMode: DEFAULT_SOURCE_DISPLAY_MODE,
+      serverNovelsPerRow: DEFAULT_SOURCE_NOVELS_PER_ROW,
+    });
+    localStorage.setItem("browse-plugin-settings", saved!);
+    await useBrowseStore.persist.rehydrate();
+
+    expect(useBrowseStore.getState().serverDisplayMode).toBe("compact");
+    expect(useBrowseStore.getState().serverNovelsPerRow).toBe(4);
+  });
+
+  it("normalizes out-of-range server column counts and unknown display modes", () => {
+    useBrowseStore.getState().setServerDisplayMode("unknown" as never);
+    useBrowseStore.getState().setServerNovelsPerRow(0);
+    expect(useBrowseStore.getState().serverDisplayMode).toBe(
+      DEFAULT_SOURCE_DISPLAY_MODE,
+    );
+    expect(useBrowseStore.getState().serverNovelsPerRow).toBe(1);
+
+    useBrowseStore.getState().setServerNovelsPerRow(9);
+    expect(useBrowseStore.getState().serverNovelsPerRow).toBe(5);
+  });
+});

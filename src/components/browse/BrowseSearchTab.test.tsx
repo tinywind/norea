@@ -228,7 +228,7 @@ describe("SearchResultSection", () => {
               isQuickAddPending: () => false,
               onMore: vi.fn(),
               onOpen: vi.fn(),
-              onQuickAdd: vi.fn(),
+              onToggleSelect: vi.fn(),
               openingKey: null,
             }}
             library={{

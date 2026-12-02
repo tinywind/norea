@@ -177,6 +177,7 @@
 }
 
 .norea-downloads-novel-open {
+  -webkit-touch-callout: none;
   background: transparent;
   border: 0;
   border-radius: var(--norea-radius-sm);
@@ -189,6 +190,7 @@
   padding: 0;
   text-align: start;
   text-overflow: ellipsis;
+  user-select: none;
   white-space: nowrap;
   width: 100%;
 }

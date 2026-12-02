@@ -1,7 +1,7 @@
 import { formatUserCategoryName } from "../UserCategoryName";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { Button, Loader } from "@mantine/core";
+import { Button, Indicator, Loader } from "@mantine/core";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "../../i18n";
@@ -10,20 +10,26 @@ import { registerContentDevice } from "../../lib/content-sync/device";
 import { describeError } from "../../lib/errors";
 import { useServerWorkCategories } from "../../lib/content-sync/use-server-work-categories";
 import { useLibraryNovelMembership } from "../../lib/use-library-novel-membership";
+import { useBrowseStore } from "../../store/browse";
 import { confirmContentDeletion } from "../../store/content-deletion";
 import { useContentSyncStore } from "../../store/content-sync";
 import { EMPTY_CONTENT_SERVER_BROWSE_FILTERS, useContentServerBrowseStore } from "../../store/content-server-browse";
+import type { LibraryDisplayMode } from "../../store/library";
 import { StateView } from "../AppFrame";
 import { ContentServerCover } from "./ContentServerCover";
 import { IconButton } from "../IconButton";
 import { SearchBar } from "../SearchBar";
-import { AddToLibraryIcon, CheckIcon, DownloadIcon, InLibraryIcon, RefreshIcon, SelectIcon, TrashIcon } from "../ui/icons";
+import { AddToLibraryIcon, CheckIcon, DownloadIcon, InLibraryIcon, RefreshIcon, SelectIcon, TrashIcon, ViewOptionsIcon } from "../ui/icons";
 import { OverflowMenu } from "../ui/OverflowMenu";
 import { SelectionAction, SelectionBar } from "../ui/SelectionBar";
 import { CoverGridSkeleton } from "./CoverGridSkeleton";
-import { QuickAddCard } from "./QuickAddCard";
-import { ServerBrowseFilters } from "./ServerBrowseFilters";
-import { useQuickAddToLibrary, type QuickAddTarget } from "./use-quick-add";
+import { SelectableWorkCard } from "./SelectableWorkCard";
+import {
+  countActiveServerBrowseFilters,
+  ServerBrowseFilters,
+  type ServerBrowseSortOrder,
+  type ServerViewOptionsTab,
+} from "./ServerBrowseFilters";
 import { useInstalledPlugins } from "./use-plugin-catalog";
 import { downloadServerWorksOnce } from "./server-download-all";
 import { useServerLibraryAdd } from "./use-server-library-add";
@@ -36,14 +42,164 @@ interface BrowseServerTabProps {
   onSelectionModeChange?: (selecting: boolean) => void;
 }
 
-export function BrowseServerTab({ active, onSelectionModeChange, selectionHeaderSlot }: BrowseServerTabProps) {
+interface ServerWorkCardProps {
+  categories: string;
+  disabled: boolean;
+  displayMode: LibraryDisplayMode;
+  inLibrary: boolean;
+  onOpen: () => void;
+  selection: {
+    onSelect: () => void;
+    selected: boolean;
+    selectionMode: boolean;
+  };
+  source: {
+    server: string;
+    token: string;
+    work: ServerWorkSummary;
+  };
+}
+
+function ServerWorkCard({
+  categories,
+  disabled,
+  displayMode,
+  inLibrary,
+  onOpen,
+  selection,
+  source,
+}: ServerWorkCardProps) {
   const { t } = useTranslation();
+  const { server, token, work } = source;
+  const { onSelect, selected, selectionMode } = selection;
+  const chapterCountLabel = t("contentSync.catalogCount", { count: work.chapterCount });
+  const cardSelection = {
+    onSelect,
+    selected,
+    selectionMode,
+    showHoverToggle: displayMode !== "list",
+  };
+
+  if (displayMode === "list") {
+    return (
+      <SelectableWorkCard
+        className="norea-list-item norea-source-list-row norea-state-layer"
+        disabled={disabled}
+        name={work.novel.name}
+        onOpen={onOpen}
+        selection={cardSelection}
+      >
+        <span aria-hidden="true" className="norea-list-item-leading">
+          <span className="norea-source-row-cover">
+            <ContentServerCover height={60} server={server} token={token} width={40} work={work} />
+            {selectionMode ? (
+              <span aria-hidden="true" className="norea-source-select-check" data-checked={selected ? "true" : undefined}>
+                {selected ? <CheckIcon size="1rem" /> : null}
+              </span>
+            ) : null}
+          </span>
+        </span>
+        <span className="norea-list-item-text">
+          <span className="norea-list-item-title" title={work.novel.name}>
+            {work.novel.name}
+          </span>
+          <span className="norea-list-item-subtitle norea-source-row-meta">{chapterCountLabel}</span>
+          {categories ? (
+            <span
+              aria-label={t("categories.listLabel", { categories })}
+              className="norea-list-item-subtitle norea-source-row-categories norea-user-category-name"
+              title={categories}
+            >
+              {categories}
+            </span>
+          ) : null}
+        </span>
+        {inLibrary ? (
+          <span className="norea-list-item-trailing">
+            <span
+              aria-label={t("novel.inLibrary")}
+              className="norea-source-row-library-mark"
+              role="img"
+              title={t("novel.inLibrary")}
+            >
+              <InLibraryIcon size="1.125rem" />
+            </span>
+          </span>
+        ) : null}
+      </SelectableWorkCard>
+    );
+  }
+
+  return (
+    <SelectableWorkCard
+      className="norea-source-catalog-card norea-state-layer"
+      disabled={disabled}
+      name={work.novel.name}
+      onOpen={onOpen}
+      selection={cardSelection}
+    >
+      <span className="norea-source-catalog-card-cover">
+        <span className="norea-source-cover-frame">
+          <ContentServerCover height="auto" server={server} token={token} width="100%" work={work} />
+          {inLibrary ? (
+            <span className="norea-source-library-mark" role="img" aria-label={t("novel.inLibrary")}>
+              <InLibraryIcon size="1rem" />
+            </span>
+          ) : null}
+          {selectionMode ? (
+            <span aria-hidden="true" className="norea-source-select-check" data-checked={selected ? "true" : undefined}>
+              {selected ? <CheckIcon size="1rem" /> : null}
+            </span>
+          ) : null}
+        </span>
+        {displayMode === "compact" ? (
+          <span className="norea-source-catalog-card-overlay">
+            <span className="norea-source-catalog-card-title" title={work.novel.name}>
+              {work.novel.name}
+            </span>
+            <span className="norea-source-catalog-card-meta">{chapterCountLabel}</span>
+            {categories ? (
+              <span
+                aria-label={t("categories.listLabel", { categories })}
+                className="norea-source-catalog-card-categories norea-user-category-name"
+                title={categories}
+              >
+                {categories}
+              </span>
+            ) : null}
+          </span>
+        ) : null}
+      </span>
+      {displayMode === "comfortable" ? (
+        <span className="norea-source-catalog-card-text">
+          <span className="norea-source-catalog-card-title" title={work.novel.name}>
+            {work.novel.name}
+          </span>
+          <span className="norea-source-catalog-card-meta">{chapterCountLabel}</span>
+          {categories ? (
+            <span
+              aria-label={t("categories.listLabel", { categories })}
+              className="norea-source-catalog-card-categories norea-user-category-name"
+              title={categories}
+            >
+              {categories}
+            </span>
+          ) : null}
+        </span>
+      ) : null}
+    </SelectableWorkCard>
+  );
+}
+
+export function BrowseServerTab({ active, onSelectionModeChange, selectionHeaderSlot }: BrowseServerTabProps) {
+  const { locale, t } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const server = useContentSyncStore(state => state.serverUrl);
   const deviceName = useContentSyncStore(state => state.deviceName);
+  const displayMode = useBrowseStore(state => state.serverDisplayMode);
+  const novelsPerRow = useBrowseStore(state => state.serverNovelsPerRow);
   const isInLibrary = useLibraryNovelMembership();
-  const quickAdd = useQuickAddToLibrary();
   const installed = useInstalledPlugins(active && !!server);
   const { categories, draft, query, source, statuses, tags, uncategorized } = useContentServerBrowseStore(
     state => state.filtersByServer[server] ?? EMPTY_CONTENT_SERVER_BROWSE_FILTERS,
@@ -79,6 +235,9 @@ export function BrowseServerTab({ active, onSelectionModeChange, selectionHeader
   const selection = useServerWorkSelection({ active, filter, server, token: device.data });
   const bulkAdd = useServerLibraryAdd(server);
   const [deletingFromServer, setDeletingFromServer] = useState(false);
+  const [viewOptionsOpen, setViewOptionsOpen] = useState(false);
+  const [viewOptionsTab, setViewOptionsTab] = useState<ServerViewOptionsTab>("filter");
+  const [sortOrder, setSortOrder] = useState<ServerBrowseSortOrder>("server");
   const open = useMutation({
     meta: { errorPresentation: "inline" },
     mutationFn: (work: ServerWorkSummary) => openServerNovel(server, work),
@@ -93,10 +252,24 @@ export function BrowseServerTab({ active, onSelectionModeChange, selectionHeader
     [installed.data],
   );
   const error = device.error ?? catalogFilters.error ?? works.error ?? open.error;
-  const items = works.data?.pages.flatMap(page => page.items) ?? [];
+  const items = useMemo(() => {
+    const loaded = works.data?.pages.flatMap(page => page.items) ?? [];
+    if (sortOrder === "server") return loaded;
+    const collator = new Intl.Collator(locale, { numeric: true });
+    return [...loaded].sort(
+      (a, b) => collator.compare(a.novel.name, b.novel.name) * (sortOrder === "asc" ? 1 : -1),
+    );
+  }, [locale, sortOrder, works.data]);
   const matchingTotal = works.data?.pages[0]?.total ?? 0;
   const categoriesOf = useServerWorkCategories(server, items.map(work => work.identity), active);
+  const activeFilterCount = countActiveServerBrowseFilters(filter);
   const refresh = () => { void queryClient.invalidateQueries({ queryKey: ["content-server", server] }); };
+
+  const selecting = Boolean(server) && selection.selectionMode;
+  useEffect(() => {
+    onSelectionModeChange?.(selecting);
+  }, [onSelectionModeChange, selecting]);
+  useEffect(() => () => onSelectionModeChange?.(false), [onSelectionModeChange]);
 
   if (!server) {
     return (
@@ -107,12 +280,6 @@ export function BrowseServerTab({ active, onSelectionModeChange, selectionHeader
       />
     );
   }
-
-  const selecting = selection.selectionMode;
-  useEffect(() => {
-    onSelectionModeChange?.(selecting);
-  }, [onSelectionModeChange, selecting]);
-  useEffect(() => () => onSelectionModeChange?.(false), [onSelectionModeChange]);
 
   const selectionHint = selection.gathering
     ? t("serverLibraryAdd.gathering", { loaded: selection.gathering.loaded, total: selection.gathering.total })
@@ -198,6 +365,24 @@ export function BrowseServerTab({ active, onSelectionModeChange, selectionHeader
             <IconButton label={t("common.refresh")} loading={works.isRefetching} onClick={refresh} size="lg">
               <RefreshIcon />
             </IconButton>
+            <Indicator disabled={activeFilterCount === 0} label={activeFilterCount} offset={6} size={16}>
+              <IconButton
+                aria-expanded={viewOptionsOpen}
+                aria-haspopup="dialog"
+                label={
+                  activeFilterCount > 0
+                    ? t("library.viewOptions.active", { count: activeFilterCount })
+                    : t("library.viewOptions.title")
+                }
+                onClick={() => {
+                  setViewOptionsTab("filter");
+                  setViewOptionsOpen(true);
+                }}
+                size="lg"
+              >
+                <ViewOptionsIcon />
+              </IconButton>
+            </Indicator>
             <IconButton disabled={!enabled || items.length === 0} label={t("library.selection.start")} onClick={() => selection.enter()} size="lg">
               <SelectIcon />
             </IconButton>
@@ -216,58 +401,65 @@ export function BrowseServerTab({ active, onSelectionModeChange, selectionHeader
         filtersLoading={catalogFilters.isLoading}
         onChange={next => setFilters(server, next)}
         sourceName={id => pluginNames.get(id) ?? id}
+        viewOptions={{
+          onClose: () => setViewOptionsOpen(false),
+          onSortOrderChange: setSortOrder,
+          onTabChange: setViewOptionsTab,
+          opened: viewOptionsOpen,
+          sortOrder,
+          tab: viewOptionsTab,
+        }}
       />
       {error ? (
         <StateView action={{ label: t("common.retry"), onClick: refresh }} color="danger"
           details={{ content: describeError(error), label: t("common.details") }} title={t("source.error")} />
       ) : null}
-      {device.isLoading || works.isLoading ? <CoverGridSkeleton label={t("common.loading")} /> : null}
+      {device.isLoading || works.isLoading ? (
+        <CoverGridSkeleton
+          displayMode={displayMode}
+          label={t("common.loading")}
+          novelsPerRow={novelsPerRow}
+        />
+      ) : null}
       {!error && enabled && !works.isLoading && items.length === 0 ? <StateView title={t("source.noResults")} /> : null}
-      <div className="norea-source-grid">
+      <div
+        className={
+          displayMode === "list"
+            ? "norea-source-catalog-list"
+            : "norea-source-catalog-grid"
+        }
+        data-mode={displayMode}
+        style={
+          displayMode === "list"
+            ? undefined
+            : ({
+                "--norea-source-grid-columns": novelsPerRow,
+              } as CSSProperties)
+        }
+      >
         {items.map(work => {
           const inLibrary = isInLibrary(work.identity.pluginId, work.identity.novelPath);
-          const target: QuickAddTarget = { kind: "server", server, work };
           const selected = selection.selected.has(work.id);
           const categories = categoriesOf(work.identity.pluginId, work.identity.novelPath).map(formatUserCategoryName).join(", ");
-          const content = (
-            <>
-              <span className="norea-source-cover-frame">
-                <ContentServerCover server={server} token={device.data!} work={work} />
-                {inLibrary ? <span className="norea-source-library-mark" role="img" aria-label={t("novel.inLibrary")}><InLibraryIcon size="1rem" /></span> : null}
-                {selection.selectionMode ? (
-                  <span aria-hidden="true" className="norea-source-select-check" data-checked={selected ? "true" : undefined}>
-                    {selected ? <CheckIcon size="1rem" /> : null}
-                  </span>
-                ) : null}
-              </span>
-              <span className="norea-source-card-title" title={work.novel.name}>{work.novel.name}</span>
-              <span className="norea-source-card-meta">{t("contentSync.catalogCount", { count: work.chapterCount })}</span>
-              {categories ? (
-                <span aria-label={t("categories.listLabel", { categories })} className="norea-source-card-categories norea-user-category-name" title={categories}>
-                  {categories}
-                </span>
-              ) : null}
-            </>
-          );
-          return selection.selectionMode ? (
-            <div className="norea-quick-add-card" key={`${server}:${work.id}`}>
-              <button aria-label={t("library.selection.selectNamed", { name: work.novel.name })} aria-pressed={selected}
-                className="norea-source-card norea-state-layer"
-                data-selected={selected ? "true" : undefined} onClick={() => selection.toggle(work)} type="button">
-                {content}
-              </button>
-            </div>
-          ) : (
-            <QuickAddCard className="norea-source-card norea-state-layer" disabled={open.isPending} inLibrary={inLibrary} key={`${server}:${work.id}`}
-              name={work.novel.name} onAdd={() => quickAdd.add(target)} onOpen={() => open.mutate(work)} onSelect={() => selection.enter(work)}
-              pending={quickAdd.isPending(target)}>
-              {content}
-            </QuickAddCard>
+          return (
+            <ServerWorkCard
+              categories={categories}
+              disabled={open.isPending}
+              displayMode={displayMode}
+              inLibrary={inLibrary}
+              key={`${server}:${work.id}`}
+              onOpen={() => open.mutate(work)}
+              selection={{
+                onSelect: () => selection.toggle(work),
+                selected,
+                selectionMode: selection.selectionMode,
+              }}
+              source={{ server, token: device.data!, work }}
+            />
           );
         })}
       </div>
       {open.isPending ? <div className="norea-search-progress" role="status"><Loader size="xs" />{t("common.loading")}</div> : null}
-      {quickAdd.categorySheet}
       {works.hasNextPage ? (
         <Button className="norea-source-load-more" loading={works.isFetchingNextPage} onClick={() => { void works.fetchNextPage(); }} variant="default">
           {t("common.loadMore")}

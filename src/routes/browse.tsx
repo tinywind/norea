@@ -33,9 +33,10 @@ export function BrowsePage({
   const installed = useInstalledPlugins(active && tab !== "server");
   const installedPlugins = installed.data ?? [];
   const updateCount = usePluginUpdateCount(active);
+  const [searchSelecting, setSearchSelecting] = useState(false);
   const [serverSelecting, setServerSelecting] = useState(false);
   const [selectionHeaderSlot, setSelectionHeaderSlot] = useState<HTMLDivElement | null>(null);
-  const selecting = serverSelecting && tab === "server";
+  const selecting = (tab === "server" && serverSelecting) || (tab === "search" && searchSelecting);
 
   const header = (
     <PageHeader
@@ -97,13 +98,15 @@ export function BrowsePage({
               {active ? (
                 <BrowseSearchTab
                   installedPlugins={installedPlugins}
-                  query={q}
                   onSearch={(nextQuery) => {
                     void navigate({
                       to: "/browse",
                       search: { q: nextQuery, tab: "search" },
                     });
                   }}
+                  onSelectionModeChange={setSearchSelecting}
+                  query={q}
+                  selectionHeaderSlot={selecting && tab === "search" ? selectionHeaderSlot : null}
                 />
               ) : null}
             </div>
@@ -115,7 +118,7 @@ export function BrowsePage({
             <BrowseServerTab
               active
               onSelectionModeChange={setServerSelecting}
-              selectionHeaderSlot={selecting ? selectionHeaderSlot : null}
+              selectionHeaderSlot={selecting && tab === "server" ? selectionHeaderSlot : null}
             />
           ) : null}
         </Tabs.Panel>

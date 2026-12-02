@@ -29,8 +29,9 @@ import {
 import { ChipButton } from "../components/ChipButton";
 import { CoverGridSkeleton } from "../components/browse/CoverGridSkeleton";
 import { PluginSettingsDialog } from "../components/browse/PluginSettingsDialog";
-import { QuickAddCard } from "../components/browse/QuickAddCard";
+import { SelectableWorkCard } from "../components/browse/SelectableWorkCard";
 import { SourceDisplayOptions } from "../components/browse/SourceDisplayOptions";
+import { useCatalogSelection } from "../components/browse/use-catalog-selection";
 import { useQuickAddToLibrary } from "../components/browse/use-quick-add";
 import { useInstalledPlugins } from "../components/browse/use-plugin-catalog";
 import { IconButton } from "../components/IconButton";
@@ -40,13 +41,17 @@ import { ReaderSettingsPanel } from "../components/ReaderSettingsPanel";
 import { SourceAccessNotice } from "../components/SourceAccessVerifyButton";
 import { SourceNovelCover } from "../components/SourceNovelCover";
 import {
+  AddToLibraryIcon,
+  CheckIcon,
   CloseIcon,
-  FilterIcon,
   InLibraryIcon,
   SearchIcon,
+  SelectIcon,
+  ViewOptionsIcon,
 } from "../components/ui/icons";
 import { OverflowMenu, type OverflowMenuItem } from "../components/ui/OverflowMenu";
 import { ResponsiveSheet } from "../components/ui/ResponsiveSheet";
+import { SelectionAction, SelectionBar } from "../components/ui/SelectionBar";
 import { usePageBackNavigation } from "../lib/android-back-navigation";
 import { describeError } from "../lib/errors";
 import { hasPluginInputs } from "../lib/plugins/catalog";
@@ -295,40 +300,51 @@ function countTextFilters(schema: Filters): number {
 
 interface SourceNovelButtonProps {
   categories: readonly string[];
-  disabled: boolean;
   displayMode: LibraryDisplayMode;
-  inLibrary: boolean;
   item: NovelItem;
-  onAdd: (item: NovelItem) => void;
   onOpen: (item: NovelItem) => void;
-  pending: boolean;
   plugin: Plugin;
+  selection: {
+    onSelect: () => void;
+    selected: boolean;
+    selectionMode: boolean;
+  };
+  status: {
+    disabled: boolean;
+    inLibrary: boolean;
+    pending: boolean;
+  };
 }
 
 function SourceNovelButton({
   categories,
-  disabled,
   displayMode,
-  inLibrary,
   item,
-  onAdd,
   onOpen,
-  pending,
   plugin,
+  selection,
+  status,
 }: SourceNovelButtonProps) {
   const { t } = useTranslation();
+  const { onSelect, selected, selectionMode } = selection;
+  const { disabled, inLibrary, pending } = status;
   const categoryText = categories.map(formatUserCategoryName).join(", ");
+  const cardSelection = {
+    onSelect,
+    selected,
+    selectionMode,
+    showHoverToggle: displayMode !== "list",
+  };
 
   if (displayMode === "list") {
     return (
-      <QuickAddCard
+      <SelectableWorkCard
         className="norea-list-item norea-source-list-row norea-state-layer"
         disabled={disabled}
-        inLibrary={inLibrary}
         name={item.name}
-        onAdd={() => onAdd(item)}
         onOpen={() => onOpen(item)}
         pending={pending}
+        selection={cardSelection}
       >
         <span aria-hidden="true" className="norea-list-item-leading">
           <span className="norea-source-row-cover">
@@ -339,6 +355,11 @@ function SourceNovelButton({
               plugin={plugin}
               width={40}
             />
+            {selectionMode ? (
+              <span aria-hidden="true" className="norea-source-select-check" data-checked={selected ? "true" : undefined}>
+                {selected ? <CheckIcon size="1rem" /> : null}
+              </span>
+            ) : null}
           </span>
         </span>
         <span className="norea-list-item-text">
@@ -367,19 +388,18 @@ function SourceNovelButton({
             </span>
           </span>
         ) : null}
-      </QuickAddCard>
+      </SelectableWorkCard>
     );
   }
 
   return (
-    <QuickAddCard
+    <SelectableWorkCard
       className="norea-source-catalog-card norea-state-layer"
       disabled={disabled}
-      inLibrary={inLibrary}
       name={item.name}
-      onAdd={() => onAdd(item)}
       onOpen={() => onOpen(item)}
       pending={pending}
+      selection={cardSelection}
     >
       <span className="norea-source-catalog-card-cover">
         <SourceNovelCover
@@ -389,6 +409,11 @@ function SourceNovelButton({
           plugin={plugin}
           width="100%"
         />
+        {selectionMode ? (
+          <span aria-hidden="true" className="norea-source-select-check" data-checked={selected ? "true" : undefined}>
+            {selected ? <CheckIcon size="1rem" /> : null}
+          </span>
+        ) : null}
         {displayMode === "compact" ? (
           <span className="norea-source-catalog-card-overlay">
             <span className="norea-source-catalog-card-title" title={item.name}>
@@ -422,7 +447,7 @@ function SourceNovelButton({
           ) : null}
         </span>
       ) : null}
-    </QuickAddCard>
+    </SelectableWorkCard>
   );
 }
 
@@ -726,6 +751,18 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
     setSubmittedSearch("");
   }, []);
 
+  const selectableNovels = useMemo(
+    () => accumulatedNovels.map((entry) => entry.item),
+    [accumulatedNovels],
+  );
+  const novelKey = useCallback((item: NovelItem) => item.path, []);
+  const selection = useCatalogSelection({
+    active: Boolean(plugin),
+    items: selectableNovels,
+    keyOf: novelKey,
+    scopeKey: listingScopeKey,
+  });
+
   useEffect(
     () => () => {
       cancelOpenNovel();
@@ -838,6 +875,18 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
     },
   ];
 
+  const selectedItems = [...selection.selected.values()];
+  const newSelectedItems = selectedItems.filter(
+    (item) => !isInLibrary(plugin.id, item.path),
+  );
+  const addSelectedToLibrary = () => {
+    if (newSelectedItems.length === 0) return;
+    quickAdd.addMany(
+      newSelectedItems.map((item) => ({ kind: "source", item, plugin })),
+    );
+    selection.exit();
+  };
+
   return (
     <div className="norea-source-page">
       {open.isPending ? (
@@ -849,6 +898,25 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
           <SourceAccessNotice active sourceId={plugin.id} sourceName={plugin.name} />
         </BlockingLoadingOverlay>
       ) : null}
+      {selection.selectionMode ? (
+        <SelectionBar
+          actions={
+            <SelectionAction
+              disabled={newSelectedItems.length === 0}
+              icon={AddToLibraryIcon}
+              label={t("quickAdd.add")}
+              onClick={addSelectedToLibrary}
+            />
+          }
+          allSelected={selection.allSelected}
+          label={t("library.selectedCount", { count: selection.selected.size })}
+          onDeselectAll={selection.deselectAll}
+          onExit={selection.exit}
+          onSelectAll={selection.selectAll}
+          selectAllDisabled={selectableNovels.length === 0}
+          selectAllPending={false}
+        />
+      ) : (
       <PageHeader
         actions={
           <>
@@ -866,7 +934,8 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
                 aria-expanded={filterSheetOpen}
                 aria-haspopup="dialog"
                 label={activeFilterCount && !isKeywordMode
-                  ? t("source.filtersActive", { count: activeFilterCount }) : t("source.filters")}
+                  ? t("library.viewOptions.active", { count: activeFilterCount })
+                  : t("library.viewOptions.title")}
                 onClick={() => {
                   setPendingFilters(activeFilters);
                   setOptionsTab(hasFilters && !isKeywordMode ? "filter" : "sort");
@@ -874,9 +943,17 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
                 }}
                 size="lg"
               >
-                <FilterIcon />
+                <ViewOptionsIcon />
               </IconButton>
             </Indicator>
+            <IconButton
+              disabled={accumulatedNovels.length === 0}
+              label={t("library.selection.start")}
+              onClick={() => selection.enter()}
+              size="lg"
+            >
+              <SelectIcon />
+            </IconButton>
             <OverflowMenu items={overflowItems} label={t("common.more")} />
           </>
         }
@@ -913,6 +990,7 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
           </form>
         ) : null}
       </PageHeader>
+      )}
 
       {activeFilterLabels.length > 0 ? (
         <div
@@ -932,6 +1010,14 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
               {filter.label}
             </ChipButton>
           ))}
+          {sourceFilters ? (
+            <ChipButton
+              className="norea-source-applied-filter"
+              onClick={() => applyFilters(emptySourceFilterValues(sourceFilters))}
+            >
+              {t("common.clear")}
+            </ChipButton>
+          ) : null}
         </div>
       ) : null}
 
@@ -994,17 +1080,23 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
               {accumulatedNovels.map(({ item, key }) => (
                 <SourceNovelButton
                   categories={categoriesOf(plugin.id, item.path)}
-                  disabled={open.isPending}
                   displayMode={displayMode}
-                  inLibrary={isInLibrary(plugin.id, item.path)}
                   item={item}
                   key={key}
-                  onAdd={(novel) => quickAdd.add({ kind: "source", item: novel, plugin })}
                   onOpen={(novel) => {
                     if (!open.isPending) open.mutate(novel);
                   }}
-                  pending={quickAdd.isPending({ kind: "source", item, plugin })}
                   plugin={plugin}
+                  selection={{
+                    onSelect: () => selection.toggle(item),
+                    selected: selection.selected.has(item.path),
+                    selectionMode: selection.selectionMode,
+                  }}
+                  status={{
+                    disabled: open.isPending,
+                    inLibrary: isInLibrary(plugin.id, item.path),
+                    pending: quickAdd.isPending({ kind: "source", item, plugin }),
+                  }}
                 />
               ))}
             </div>

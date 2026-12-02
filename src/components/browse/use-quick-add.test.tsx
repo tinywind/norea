@@ -144,4 +144,23 @@ describe("useQuickAddToLibrary", () => {
     expect(mocks.enqueue).toHaveBeenCalledTimes(2);
     expect(mocks.setInLibrary).toHaveBeenCalledWith(7, true);
   });
+
+  it("batches multiple targets with one summary toast and retries only failures", async () => {
+    const secondItem: NovelItem = { cover: "/cover-2.jpg", name: "Book 2", path: "/book-2" };
+    const secondTarget: QuickAddTarget = { kind: "source", item: secondItem, plugin };
+    mocks.enqueue
+      .mockReturnValueOnce({ promise: Promise.resolve(7) })
+      .mockReturnValueOnce({ promise: Promise.reject(new Error("boom")) });
+
+    await act(async () => quickAdd.addMany([sourceTarget, secondTarget]));
+    expect(mocks.enqueue).toHaveBeenCalledTimes(2);
+    expect(mocks.show).toHaveBeenCalledTimes(1);
+    expect(mocks.show.mock.calls[0]![0].color).toBe("warn");
+    expect(messageText(mocks.show.mock.calls[0]![0].message)).toContain("quickAdd.addedPartial");
+
+    mocks.enqueue.mockReturnValueOnce({ promise: Promise.resolve(8) });
+    await act(async () => toastButton(0, "common.retry").props.onClick());
+    expect(mocks.enqueue).toHaveBeenCalledTimes(3);
+    expect(mocks.setInLibrary).toHaveBeenCalledWith(8, true);
+  });
 });

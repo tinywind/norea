@@ -23,11 +23,21 @@ import {
 import { ChipButton } from "../ChipButton";
 import { UserCategoryName } from "../UserCategoryName";
 import { ResponsiveSheet } from "../ui/ResponsiveSheet";
-import { ServerBrowseFilters, type ServerBrowseFilterSelection } from "./ServerBrowseFilters";
+import { ServerDisplayOptions } from "./SourceDisplayOptions";
+import {
+  countActiveServerBrowseFilters,
+  ServerBrowseFilters,
+  type ServerBrowseFilterSelection,
+  type ServerBrowseSortOrder,
+  type ServerViewOptionsTab,
+} from "./ServerBrowseFilters";
 
 let harness: BackNavigationHarness | undefined;
 let tree: ReactNode;
 const onChange = vi.fn();
+const onClose = vi.fn();
+const onSortOrderChange = vi.fn();
+const onTabChange = vi.fn();
 const sources = [{ id: "source-a", workCount: 1200 }, { id: "source-b", workCount: 3 }];
 const statuses = [
   { status: "Ongoing" as const, workCount: 40 },
@@ -51,7 +61,17 @@ const EMPTY_SELECTION: ServerBrowseFilterSelection = {
   uncategorized: false,
 };
 
-function Probe({ filter }: { filter: ServerBrowseFilterSelection }) {
+function Probe({
+  filter,
+  opened = false,
+  sortOrder = "server",
+  tab = "filter",
+}: {
+  filter: ServerBrowseFilterSelection;
+  opened?: boolean;
+  sortOrder?: ServerBrowseSortOrder;
+  tab?: ServerViewOptionsTab;
+}) {
   tree = ServerBrowseFilters({
     catalogFilters: {
       categories,
@@ -64,13 +84,31 @@ function Probe({ filter }: { filter: ServerBrowseFilterSelection }) {
     filtersLoading: false,
     onChange,
     sourceName: id => id === "source-a" ? "Source A" : id,
+    viewOptions: {
+      onClose,
+      onSortOrderChange,
+      onTabChange,
+      opened,
+      sortOrder,
+      tab,
+    },
   });
   return null;
 }
 
-async function render(filter: Partial<ServerBrowseFilterSelection> = {}) {
+async function render(
+  filter: Partial<ServerBrowseFilterSelection> = {},
+  options: { opened?: boolean; sortOrder?: ServerBrowseSortOrder; tab?: ServerViewOptionsTab } = {},
+) {
   harness = mountBackNavigationHarness();
-  await harness.render(<Probe filter={{ ...EMPTY_SELECTION, ...filter }} />);
+  await harness.render(
+    <Probe
+      filter={{ ...EMPTY_SELECTION, ...filter }}
+      opened={options.opened}
+      sortOrder={options.sortOrder}
+      tab={options.tab}
+    />,
+  );
   const elements = collectElements(tree);
   return {
     chip: (label: string) => elements.filter(element => {
@@ -89,34 +127,40 @@ afterEach(async () => {
   harness = undefined;
 });
 
-beforeEach(() => onChange.mockClear());
+beforeEach(() => {
+  onChange.mockClear();
+  onClose.mockClear();
+  onSortOrderChange.mockClear();
+  onTabChange.mockClear();
+});
 
-it.each([en, ko])("offers Ongoing and Completed as pressable status chips beside the filter sheet, without Clear when nothing is filtered", async (strings) => {
+it.each([en, ko])("offers Ongoing and Completed as pressable status chips without Clear when nothing is filtered", async (strings) => {
   locale.strings = strings;
   const { chip } = await render();
   expect(chip(strings["novel.status.ongoing"])[0]!.props.selected).toBe(false);
   expect(chip(strings["novel.status.completed"])[0]!.props.selected).toBe(false);
-  expect(chip(strings["contentSync.filters.more"])).toHaveLength(1);
   expect(chip(strings["common.clear"])).toHaveLength(0);
   (chip(strings["novel.status.completed"])[0]!.props.onClick as () => void)();
   expect(onChange).toHaveBeenLastCalledWith({ statuses: ["Completed"] });
 });
 
-it.each([en, ko])("counts categories, uncategorized, statuses, source, and tags, toggles active chips off, and clears all filters", async (strings) => {
+it.each([en, ko])("shows active category, uncategorized, status, source, and tag chips, toggles them off, and clears all filters", async (strings) => {
   locale.strings = strings;
-  const { chip } = await render({
+  const selection: ServerBrowseFilterSelection = {
     categories: ["cat-reading"],
     source: "source-a",
     statuses: ["Ongoing", "On Hiatus"],
     tags: ["Fantasy"],
     uncategorized: true,
-  });
+  };
+  expect(countActiveServerBrowseFilters(selection)).toBe(6);
+  const { chip } = await render(selection);
   expect(chip(strings["novel.status.ongoing"])[0]!.props.selected).toBe(true);
   expect(chip(strings["novel.status.onHiatus"])[0]!.props.selected).toBe(true);
   expect(chip("Reading")[0]!.props.selected).toBe(true);
   expect(chip(strings["categories.uncategorized"])[0]!.props.selected).toBe(true);
+  expect(chip("Source A")[0]!.props.selected).toBe(true);
   expect(chip("Fantasy")[0]!.props.selected).toBe(true);
-  expect(chip(strings["contentSync.filters.moreActive"].replace("{count}", "6"))).toHaveLength(1);
 
   (chip(strings["novel.status.ongoing"])[0]!.props.onClick as () => void)();
   expect(onChange).toHaveBeenLastCalledWith({ statuses: ["On Hiatus"] });
@@ -126,6 +170,9 @@ it.each([en, ko])("counts categories, uncategorized, statuses, source, and tags,
 
   (chip(strings["categories.uncategorized"])[0]!.props.onClick as () => void)();
   expect(onChange).toHaveBeenLastCalledWith({ uncategorized: false });
+
+  (chip("Source A")[0]!.props.onClick as () => void)();
+  expect(onChange).toHaveBeenLastCalledWith({ source: "" });
 
   (chip("Fantasy")[0]!.props.onClick as () => void)();
   expect(onChange).toHaveBeenLastCalledWith({ tags: [] });
@@ -140,11 +187,12 @@ it.each([en, ko])("counts categories, uncategorized, statuses, source, and tags,
   });
 });
 
-it("renders categories, canonical statuses, sources, and searchable tags with the library filter grid classes", async () => {
+it("renders merged tabbed view options with filter grids, sort options, and server display options", async () => {
   locale.strings = en;
-  const { elements } = await render({ statuses: ["Completed"], source: "" });
+  const { elements } = await render({ statuses: ["Completed"], source: "" }, { opened: true, tab: "filter" });
   const sheet = elements.find(element => element.type === ResponsiveSheet)!;
-  expect(sheet.props.className).toBe("norea-library-view-options");
+  expect(sheet.props.className).toBe("norea-library-view-options norea-sheet--tabbed");
+  expect(sheet.props.title).toBe(en["library.viewOptions.title"]);
   const sheetElements = collectElements(sheet.props.children as ReactNode);
 
   const grids = sheetElements.filter(
@@ -168,8 +216,7 @@ it("renders categories, canonical statuses, sources, and searchable tags with th
   (checkboxGroups[1]!.props.onChange as (values: string[]) => void)(["Completed", "On Hiatus"]);
   expect(onChange).toHaveBeenLastCalledWith({ statuses: ["Completed", "On Hiatus"] });
 
-  const sourceGroup = sheetElements.find(element => element.type === Radio.Group)!;
-  expect(sourceGroup.props.label).toBe(en["library.sources.title"]);
+  const sourceGroup = sheetElements.find(element => element.type === Radio.Group && element.props.label === en["library.sources.title"])!;
   const sourceRadios = collectElements(sourceGroup.props.children as ReactNode).filter(element => element.type === Radio);
   expect(sourceRadios.map(radio => radio.props.value)).toEqual(["", "source-a", "source-b"]);
   const counts = collectElements(sourceRadios[1]!.props.label as ReactNode).filter(element => element.props.className === "norea-library-option-count");
@@ -186,4 +233,10 @@ it("renders categories, canonical statuses, sources, and searchable tags with th
   expect(tagCheckboxes).toHaveLength(2);
   (tagCheckboxes[0]!.props.onChange as () => void)();
   expect(onChange).toHaveBeenLastCalledWith({ tags: ["Fantasy"] });
+
+  const sortGroup = sheetElements.find(element => element.type === Radio.Group && element.props.label === en["source.sortLoaded"])!;
+  (sortGroup.props.onChange as (value: string) => void)("desc");
+  expect(onSortOrderChange).toHaveBeenLastCalledWith("desc");
+
+  expect(sheetElements.some(element => element.type === ServerDisplayOptions)).toBe(true);
 });

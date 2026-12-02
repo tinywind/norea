@@ -1,6 +1,6 @@
 import { UserCategoryName } from "../UserCategoryName";
 import { useId, useMemo, useState } from "react";
-import { Checkbox, Radio, Stack, Text, TextInput } from "@mantine/core";
+import { Checkbox, Radio, Stack, Tabs, Text, TextInput } from "@mantine/core";
 import { useTranslation } from "../../i18n";
 import type {
   ServerCatalogFilters,
@@ -16,8 +16,9 @@ import {
 import { ChipButton } from "../ChipButton";
 import { IconButton } from "../IconButton";
 import { CANONICAL_NOVEL_STATUSES, canonicalNovelStatusLabel } from "../novel/novel-detail-model";
-import { CloseIcon, FilterIcon } from "../ui/icons";
+import { CloseIcon } from "../ui/icons";
 import { ResponsiveSheet } from "../ui/ResponsiveSheet";
+import { ServerDisplayOptions } from "./SourceDisplayOptions";
 import "../../styles/library.css";
 
 const QUICK_STATUSES: readonly NovelStatusValue[] = [
@@ -37,6 +38,29 @@ const EMPTY_CATALOG_FILTERS: ServerCatalogFilters = {
 };
 
 export type ServerBrowseFilterSelection = Omit<ServerWorkFilter, "query">;
+export type ServerBrowseSortOrder = "server" | "asc" | "desc";
+export type ServerViewOptionsTab = "filter" | "sort" | "display";
+
+export interface ServerBrowseViewOptionsState {
+  onClose: () => void;
+  onSortOrderChange: (sortOrder: ServerBrowseSortOrder) => void;
+  onTabChange: (tab: ServerViewOptionsTab) => void;
+  opened: boolean;
+  sortOrder: ServerBrowseSortOrder;
+  tab: ServerViewOptionsTab;
+}
+
+export function countActiveServerBrowseFilters(
+  filter: ServerBrowseFilterSelection,
+): number {
+  return (
+    filter.categories.length +
+    (filter.uncategorized ? 1 : 0) +
+    filter.statuses.length +
+    (filter.source ? 1 : 0) +
+    filter.tags.length
+  );
+}
 
 interface ServerBrowseFiltersProps {
   catalogFilters: ServerCatalogFilters | undefined;
@@ -44,12 +68,12 @@ interface ServerBrowseFiltersProps {
   filtersLoading: boolean;
   onChange: (filter: Partial<ServerBrowseFilterSelection>) => void;
   sourceName: (id: string) => string;
+  viewOptions: ServerBrowseViewOptionsState;
 }
 
 /**
- * The server browse filters aligned with the library's filter chips and sheet:
- * quick status chips, active category/status/tag chips, multi-column bordered
- * filter grids for categories, canonical publication statuses, sources, and searchable tags.
+ * The server browse filter chips and tabbed View options sheet (Filter / Sort / Display),
+ * aligned with Library and Source view options.
  */
 export function ServerBrowseFilters({
   catalogFilters,
@@ -57,11 +81,11 @@ export function ServerBrowseFilters({
   filtersLoading,
   onChange,
   sourceName,
+  viewOptions,
 }: ServerBrowseFiltersProps) {
   const { categories, sources, statuses, tags, uncategorizedCount } =
     catalogFilters ?? EMPTY_CATALOG_FILTERS;
   const { t } = useTranslation();
-  const [opened, setOpened] = useState(false);
   const [tagSearch, setTagSearch] = useState("");
   const tagHeadingId = useId();
   const {
@@ -72,12 +96,7 @@ export function ServerBrowseFilters({
     uncategorized,
   } = filter;
 
-  const activeCount =
-    selectedCategories.length +
-    (uncategorized ? 1 : 0) +
-    selectedStatuses.length +
-    (source ? 1 : 0) +
-    selectedTags.length;
+  const activeCount = countActiveServerBrowseFilters(filter);
 
   const categoryNameById = useMemo(
     () => new Map(categories.map((entry) => [entry.id, entry.name])),
@@ -241,6 +260,16 @@ export function ServerBrowseFilters({
             {t("categories.uncategorized")}
           </ChipButton>
         ) : null}
+        {source ? (
+          <ChipButton
+            className="norea-library-chip"
+            key={`source:${source}`}
+            onClick={() => onChange({ source: "" })}
+            selected
+          >
+            {sourceName(source)}
+          </ChipButton>
+        ) : null}
         {selectedTags.map((tag) => (
           <ChipButton
             className="norea-library-chip"
@@ -251,16 +280,6 @@ export function ServerBrowseFilters({
             {tag}
           </ChipButton>
         ))}
-        <ChipButton
-          className="norea-library-chip"
-          icon={<FilterIcon />}
-          onClick={() => setOpened(true)}
-          tone={activeCount > 0 ? "accent" : undefined}
-        >
-          {activeCount > 0
-            ? t("contentSync.filters.moreActive", { count: activeCount })
-            : t("contentSync.filters.more")}
-        </ChipButton>
         {activeCount > 0 ? (
           <ChipButton
             className="norea-library-chip"
@@ -279,12 +298,27 @@ export function ServerBrowseFilters({
         ) : null}
       </div>
       <ResponsiveSheet
-        className="norea-library-view-options"
-        onClose={() => setOpened(false)}
-        opened={opened}
-        title={t("contentSync.filters.title")}
+        className="norea-library-view-options norea-sheet--tabbed"
+        onClose={viewOptions.onClose}
+        opened={viewOptions.opened}
+        title={t("library.viewOptions.title")}
       >
-        <Stack gap="lg">
+        <Tabs
+          keepMounted={false}
+          onChange={(value) => {
+            if (value === "filter" || value === "sort" || value === "display") {
+              viewOptions.onTabChange(value);
+            }
+          }}
+          value={viewOptions.tab}
+        >
+          <Tabs.List>
+            <Tabs.Tab value="filter">{t("library.viewOptions.filter")}</Tabs.Tab>
+            <Tabs.Tab value="sort">{t("library.viewOptions.sort")}</Tabs.Tab>
+            <Tabs.Tab value="display">{t("library.viewOptions.display")}</Tabs.Tab>
+          </Tabs.List>
+          <Tabs.Panel pt="md" value="filter">
+            <Stack gap="lg">
           {filtersLoading || categoryOptions.length > 0 ? (
             <Checkbox.Group
               label={t("categories.title")}
@@ -462,7 +496,29 @@ export function ServerBrowseFilters({
               </div>
             </div>
           ) : null}
-        </Stack>
+            </Stack>
+          </Tabs.Panel>
+          <Tabs.Panel pt="md" value="sort">
+            <Radio.Group
+              label={t("source.sortLoaded")}
+              onChange={(value) => {
+                if (value === "server" || value === "asc" || value === "desc") {
+                  viewOptions.onSortOrderChange(value);
+                }
+              }}
+              value={viewOptions.sortOrder}
+            >
+              <Stack className="norea-source-option-list" gap={0}>
+                <Radio label={t("contentSync.sortOriginal")} value="server" />
+                <Radio label={t("source.sortTitleAsc")} value="asc" />
+                <Radio label={t("source.sortTitleDesc")} value="desc" />
+              </Stack>
+            </Radio.Group>
+          </Tabs.Panel>
+          <Tabs.Panel pt="md" value="display">
+            <ServerDisplayOptions />
+          </Tabs.Panel>
+        </Tabs>
       </ResponsiveSheet>
     </div>
   );

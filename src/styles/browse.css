@@ -440,6 +440,11 @@
   outline: var(--norea-focus-width) solid var(--norea-color-focus);
 }
 
+.norea-search-preview-cover {
+  display: block;
+  position: relative;
+}
+
 .norea-search-preview-title {
   font-size: var(--norea-text-xs);
   font-weight: var(--norea-weight-bold);
@@ -493,7 +498,7 @@
   position: absolute;
   top: 0.25rem;
   width: 1.5rem;
-  z-index: 2;
+  z-index: 3;
 }
 
 .norea-source-select-check[data-checked="true"] {
@@ -501,7 +506,9 @@
   border-color: var(--norea-color-accent);
 }
 
-.norea-source-card[data-selected="true"] {
+.norea-source-card[data-selected="true"],
+.norea-source-catalog-card[data-selected="true"],
+.norea-source-list-row[data-selected="true"] {
   background: var(--norea-color-selected);
 }
 
@@ -733,6 +740,18 @@
   overflow-wrap: anywhere;
 }
 
+.norea-source-catalog-card-meta {
+  color: var(--norea-color-ink-muted);
+  display: block;
+  font-family: var(--norea-font-ui);
+  font-size: var(--norea-text-xs);
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .norea-source-catalog-card-categories {
   display: block;
   font-family: var(--norea-font-ui);
@@ -759,6 +778,10 @@
   color: #fff;
 }
 
+.norea-source-catalog-card-overlay .norea-source-catalog-card-meta {
+  color: rgba(255, 255, 255, 0.82);
+}
+
 .norea-source-catalog-card-overlay .norea-source-catalog-card-categories {
   background: var(--norea-color-accent-soft);
   border-radius: var(--norea-radius-sm);
@@ -777,10 +800,6 @@
   width: 100%;
 }
 
-.norea-quick-add-card:has(.norea-quick-add-button) .norea-source-list-row {
-  padding-inline-end: calc(var(--norea-control-md) + var(--norea-space-5));
-}
-
 .norea-source-list-row:disabled {
   cursor: wait;
   opacity: 0.62;
@@ -789,6 +808,16 @@
 .norea-source-row-cover {
   display: flex;
   position: relative;
+}
+
+.norea-source-row-meta {
+  display: block;
+  font-family: var(--norea-font-ui);
+  font-size: var(--norea-text-xs);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .norea-source-row-categories {
@@ -902,8 +931,8 @@
   }
 }
 
-/* RD8 quick add on cover-grid cards. */
-.norea-quick-add-card {
+/* Selectable catalog cards: matches LibraryGrid long-press + hover selection ring. */
+.norea-selectable-work-card {
   --norea-quick-add-inset: var(--norea-space-1);
   -webkit-touch-callout: none;
   container-type: inline-size;
@@ -913,12 +942,10 @@
   user-select: none;
 }
 
-.norea-source-card ~ .norea-quick-add-button,
 .norea-source-card ~ .norea-quick-add-pending {
   --norea-quick-add-inset: var(--norea-space-2);
 }
 
-.norea-source-list-row ~ .norea-quick-add-button,
 .norea-source-list-row ~ .norea-quick-add-pending {
   left: auto;
   right: var(--norea-space-3);
@@ -926,11 +953,10 @@
   transform: translateY(-50%);
 }
 
-.norea-quick-add-card[data-pending="true"] > button:first-child {
+.norea-selectable-work-card[data-pending="true"] > button:first-child {
   opacity: 0.62;
 }
 
-.norea-quick-add-button,
 .norea-quick-add-pending {
   align-items: center;
   background: transparent;
@@ -948,25 +974,10 @@
   z-index: 3;
 }
 
-.norea-quick-add-button {
-  --norea-icon-glyph-size: clamp(0.625rem, calc(0.375rem + 4cqi), 1rem);
-  align-items: flex-start;
-  cursor: pointer;
-  justify-content: flex-start;
-  padding: var(--norea-space-2);
-}
-
-.norea-quick-add-button > svg {
-  height: var(--norea-icon-glyph-size);
-  width: var(--norea-icon-glyph-size);
-}
-
-.norea-quick-add-button > svg,
 .norea-quick-add-pending > .mantine-Loader-root {
   filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.95));
 }
 
-.norea-source-list-row ~ .norea-quick-add-button,
 .norea-source-list-row ~ .norea-quick-add-pending {
   align-items: center;
   color: var(--norea-color-icon-subtle);
@@ -974,19 +985,33 @@
   padding: 0;
 }
 
-.norea-source-list-row ~ .norea-quick-add-button > svg,
 .norea-source-list-row ~ .norea-quick-add-pending > .mantine-Loader-root {
   filter: none;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .norea-quick-add-card:not(:hover, :focus-within) .norea-quick-add-button:not([aria-expanded="true"]) {
-    opacity: 0;
-  }
+.norea-selectable-work-select-toggle {
+  align-items: center;
+  background: rgb(0 0 0 / 0.25);
+  border: 0.125rem solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+  color: #fff;
+  cursor: pointer;
+  display: none;
+  height: 1.75rem;
+  justify-content: center;
+  left: var(--norea-space-2);
+  padding: 0;
+  position: absolute;
+  top: var(--norea-space-2);
+  width: 1.75rem;
+  z-index: 3;
 }
 
-.norea-quick-add-card[data-pending="true"] .norea-quick-add-button {
-  visibility: hidden;
+@media (hover: hover) and (pointer: fine) {
+  .norea-selectable-work-card:hover .norea-selectable-work-select-toggle {
+    display: flex;
+  }
 }
 
 .norea-extension-section-note {

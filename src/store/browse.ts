@@ -88,6 +88,10 @@ interface BrowseState {
   sourceDisplayMode: LibraryDisplayMode;
   /** Grid columns per row for browsing a source catalog. */
   sourceNovelsPerRow: number;
+  /** Display layout for browsing the content server catalog. */
+  serverDisplayMode: LibraryDisplayMode;
+  /** Grid columns per row for browsing the content server catalog. */
+  serverNovelsPerRow: number;
   /** Install newer versions from each plugin's publisher without asking. */
   autoUpdateExtensions: boolean;
   /** Unpersisted last submitted global search text restored across Browse tab switches. */
@@ -103,6 +107,8 @@ interface BrowseState {
   setGlobalSearchSort: (sort: GlobalSearchSort) => void;
   setSourceDisplayMode: (mode: LibraryDisplayMode) => void;
   setSourceNovelsPerRow: (novelsPerRow: number) => void;
+  setServerDisplayMode: (mode: LibraryDisplayMode) => void;
+  setServerNovelsPerRow: (novelsPerRow: number) => void;
   setAutoUpdateExtensions: (enabled: boolean) => void;
   setLastGlobalSearchQuery: (query: string) => void;
 }
@@ -121,6 +127,8 @@ export const useBrowseStore = create<BrowseState>()(
       globalSearchSort: "pinned",
       sourceDisplayMode: DEFAULT_SOURCE_DISPLAY_MODE,
       sourceNovelsPerRow: DEFAULT_SOURCE_NOVELS_PER_ROW,
+      serverDisplayMode: DEFAULT_SOURCE_DISPLAY_MODE,
+      serverNovelsPerRow: DEFAULT_SOURCE_NOVELS_PER_ROW,
       autoUpdateExtensions: false,
       lastGlobalSearchQuery: "",
       setPendingRepoUrl: (pendingRepoUrl) => set({ pendingRepoUrl }),
@@ -169,6 +177,12 @@ export const useBrowseStore = create<BrowseState>()(
         set({
           sourceNovelsPerRow: normalizeSourceNovelsPerRow(sourceNovelsPerRow),
         }),
+      setServerDisplayMode: (serverDisplayMode) =>
+        set({ serverDisplayMode: normalizeSourceDisplayMode(serverDisplayMode) }),
+      setServerNovelsPerRow: (serverNovelsPerRow) =>
+        set({
+          serverNovelsPerRow: normalizeSourceNovelsPerRow(serverNovelsPerRow),
+        }),
       setAutoUpdateExtensions: (autoUpdateExtensions) => set({ autoUpdateExtensions }),
       setLastGlobalSearchQuery: (lastGlobalSearchQuery) =>
         set({ lastGlobalSearchQuery }),
@@ -215,6 +229,12 @@ export const useBrowseStore = create<BrowseState>()(
           sourceNovelsPerRow: normalizeSourceNovelsPerRow(
             persisted.sourceNovelsPerRow,
           ),
+          serverDisplayMode: normalizeSourceDisplayMode(
+            persisted.serverDisplayMode,
+          ),
+          serverNovelsPerRow: normalizeSourceNovelsPerRow(
+            persisted.serverNovelsPerRow,
+          ),
           autoUpdateExtensions: persisted.autoUpdateExtensions === true,
         };
       },
@@ -239,6 +259,10 @@ export const useBrowseStore = create<BrowseState>()(
         sourceDisplayMode: normalizeSourceDisplayMode(state.sourceDisplayMode),
         sourceNovelsPerRow: normalizeSourceNovelsPerRow(
           state.sourceNovelsPerRow,
+        ),
+        serverDisplayMode: normalizeSourceDisplayMode(state.serverDisplayMode),
+        serverNovelsPerRow: normalizeSourceNovelsPerRow(
+          state.serverNovelsPerRow,
         ),
         autoUpdateExtensions: state.autoUpdateExtensions,
       }),

@@ -1,4 +1,4 @@
-import { ActionIcon, Loader, TextInput } from "@mantine/core";
+import { ActionIcon, Indicator, Loader, TextInput } from "@mantine/core";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "../../i18n";
 import { useOverlayBackNavigation } from "../../lib/android-back-navigation";
@@ -25,8 +25,10 @@ export interface LibraryAppBarRefresh {
 }
 
 export interface LibraryAppBarActions {
+  activeFilterCount?: number;
   onManageCategories: () => void;
   onOpenViewOptions: () => void;
+  viewOptionsOpen?: boolean;
 }
 
 interface LibraryAppBarProps {
@@ -79,6 +81,8 @@ export function LibraryAppBar({
     </IconButton>
   );
 
+  const activeFilterCount = actions.activeFilterCount ?? 0;
+
   return (
     <PageHeader
       actions={
@@ -100,14 +104,26 @@ export function LibraryAppBar({
           >
             {refresh.refreshing ? <Loader size="sm" /> : <RefreshIcon />}
           </IconButton>
-          <IconButton
-            aria-haspopup="dialog"
-            label={t("library.viewOptions.display")}
-            onClick={actions.onOpenViewOptions}
-            size="lg"
+          <Indicator
+            disabled={activeFilterCount === 0}
+            label={activeFilterCount}
+            offset={6}
+            size={16}
           >
-            <ViewOptionsIcon />
-          </IconButton>
+            <IconButton
+              aria-expanded={actions.viewOptionsOpen}
+              aria-haspopup="dialog"
+              label={
+                activeFilterCount > 0
+                  ? t("library.viewOptions.active", { count: activeFilterCount })
+                  : t("library.viewOptions.title")
+              }
+              onClick={actions.onOpenViewOptions}
+              size="lg"
+            >
+              <ViewOptionsIcon />
+            </IconButton>
+          </Indicator>
           <OverflowMenu items={overflowItems} label={t("common.more")} />
         </>
       }

@@ -24,11 +24,21 @@ afterEach(async () => {
   onManageCategories.mockClear();
 });
 
-function AppBarProbe({ wide, search = "", refreshDisabled = false, refreshing = false }: {
-  wide: boolean; search?: string; refreshDisabled?: boolean; refreshing?: boolean;
+function AppBarProbe({
+  activeFilterCount = 0,
+  wide,
+  search = "",
+  refreshDisabled = false,
+  refreshing = false,
+}: {
+  activeFilterCount?: number;
+  wide: boolean;
+  search?: string;
+  refreshDisabled?: boolean;
+  refreshing?: boolean;
 }) {
   tree = LibraryAppBar({
-    actions: { onManageCategories, onOpenViewOptions: vi.fn() },
+    actions: { activeFilterCount, onManageCategories, onOpenViewOptions: vi.fn() },
     categoryTabs: wide ? null : <div />,
     overflowItems: [],
     refresh: { disabled: refreshDisabled, onRefresh, refreshing },
@@ -47,7 +57,7 @@ it("offers search, refresh and view options directly on phones and expands searc
   await harness.render(<AppBarProbe wide={false} />);
   expect(searchField()).toBeUndefined();
   expect(labeled("library.search.aria")).toHaveLength(1);
-  expect(labeled("library.viewOptions.display")).toHaveLength(1);
+  expect(labeled("library.viewOptions.title")).toHaveLength(1);
   expect(labeled("common.more")).toHaveLength(1);
   expect(labeled("library.refresh")).toHaveLength(1);
   expect(labeled("library.manageCategories")).toHaveLength(1);
@@ -70,7 +80,13 @@ it("shows the inline search field, Refresh and the view options icon on wide scr
   expect(searchField()).toBeDefined();
   expect(labeled("library.manageCategories")).toHaveLength(1);
   expect(labeled("library.refresh")).toHaveLength(1);
-  expect(labeled("library.viewOptions.display")).toHaveLength(1);
+  expect(labeled("library.viewOptions.title")).toHaveLength(1);
+});
+
+it("reports active filter count on the unified view options trigger", async () => {
+  harness = mountBackNavigationHarness();
+  await harness.render(<AppBarProbe activeFilterCount={3} wide={false} />);
+  expect(labeled("library.viewOptions.active")).toHaveLength(1);
 });
 
 it("refreshes from the phone action and disables it while unavailable or already refreshing", async () => {

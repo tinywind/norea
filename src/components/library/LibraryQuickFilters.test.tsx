@@ -31,20 +31,39 @@ const counts: LibraryNovelSummary = {
 let harness: BackNavigationHarness | undefined;
 let tree: ReactNode;
 const onToggleSelection = vi.fn();
+const onClearSource = vi.fn();
 
-function ChipsProbe({ sourceActive, selectionActive = false, selectionDisabled = false }: {
-  sourceActive: boolean; selectionActive?: boolean; selectionDisabled?: boolean;
+function ChipsProbe({
+  sourceActive,
+  sourceLabel = null,
+  selectionActive = false,
+  selectionDisabled = false,
+}: {
+  sourceActive: boolean;
+  sourceLabel?: string | null;
+  selectionActive?: boolean;
+  selectionDisabled?: boolean;
 }) {
   tree = LibraryQuickFilters({
-    counts, onClear: vi.fn(), onOpenFilters: vi.fn(), onToggleSelection,
-    selectionActive, selectionDisabled, sourceActive,
+    counts,
+    onClear: vi.fn(),
+    selection: {
+      active: selectionActive,
+      disabled: selectionDisabled,
+      onToggle: onToggleSelection,
+    },
+    source: {
+      active: sourceActive,
+      label: sourceLabel,
+      onClear: onClearSource,
+    },
   });
   return null;
 }
 
-async function render(sourceActive = false) {
+async function render(sourceActive = false, sourceLabel: string | null = null) {
   harness = mountBackNavigationHarness();
-  await harness.render(<ChipsProbe sourceActive={sourceActive} />);
+  await harness.render(<ChipsProbe sourceActive={sourceActive} sourceLabel={sourceLabel} />);
   return (label: string) => collectElements(tree).filter((element) => element.props.children === label);
 }
 
@@ -56,6 +75,7 @@ afterEach(async () => {
 beforeEach(() => {
   useLibraryStore.getState().clearFilters();
   onToggleSelection.mockClear();
+  onClearSource.mockClear();
 });
 
 it.each([en, ko])("offers Unread and Downloaded as pressable chips without Clear when nothing is filtered", async (strings) => {
@@ -63,22 +83,24 @@ it.each([en, ko])("offers Unread and Downloaded as pressable chips without Clear
   const chip = await render();
   expect(chip(strings["library.filter.unread"])[0]!.props.selected).toBe(false);
   expect(chip(strings["library.filter.downloaded"])[0]!.props.selected).toBe(false);
-  expect(chip(strings["library.filter.more"])).toHaveLength(1);
   expect(chip(strings["common.clear"])).toHaveLength(0);
 });
 
-it.each([en, ko])("counts every active filter, including the source, status, and tag selections, and offers Clear", async (strings) => {
+it.each([en, ko])("shows active extra flags, source, status, and tag chips and offers Clear", async (strings) => {
   locale.strings = strings;
   useLibraryStore.getState().setUnreadOnlyMode(true);
   useLibraryStore.getState().setLocalOnlyMode(true);
   useLibraryStore.getState().toggleStatus("Completed");
   useLibraryStore.getState().toggleTag("Romance");
-  const chip = await render(true);
+  const chip = await render(true, "Source A");
   expect(chip(strings["library.filter.unread"])[0]!.props.selected).toBe(true);
+  expect(chip(strings["library.filter.local"])[0]!.props.selected).toBe(true);
+  expect(chip("Source A")[0]!.props.selected).toBe(true);
   expect(chip(strings["novel.status.completed"])[0]!.props.selected).toBe(true);
   expect(chip("Romance")[0]!.props.selected).toBe(true);
-  expect(chip(strings["library.filter.moreActive"].replace("{count}", "5"))).toHaveLength(1);
   expect(chip(strings["common.clear"])).toHaveLength(1);
+  (chip("Source A")[0]!.props.onClick as () => void)();
+  expect(onClearSource).toHaveBeenCalledOnce();
 });
 
 it("offers selection directly beside the filters and reports its active and unavailable states", async () => {
