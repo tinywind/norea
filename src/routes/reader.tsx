@@ -295,8 +295,8 @@ export function ReaderPage({ chapterId, fromStart = false }: ReaderPageProps) {
     if (preparedNextChapterId && preparedNextChapterId > 0) {
       ids.push(preparedNextChapterId);
     }
-    setActiveReaderChapters(ids);
-  }, [active, activeChapterId, chapterId, preparedNextChapterId]);
+    setActiveReaderChapters(ids, currentNovelId > 0 ? currentNovelId : null);
+  }, [active, activeChapterId, chapterId, currentNovelId, preparedNextChapterId]);
   useEffect(() => () => clearActiveReaderChapters(), []);
   const readerBusy =
     readerPreparation.isPending ||

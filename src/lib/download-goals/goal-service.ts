@@ -1,4 +1,8 @@
-import { listDownloadGoalWindowChapters, type LibraryDownloadChapter } from "../../db/queries/chapter";
+import {
+  hasStoredChapterContent,
+  listDownloadGoalWindowChapters,
+  type LibraryDownloadChapter,
+} from "../../db/queries/chapter";
 import {
   excludeChaptersFromDownloadGoals,
   listDownloadGoalExcludedChapterIdsByNovels,
@@ -7,19 +11,29 @@ import {
   resumeStoppedNovelDownloadGoals,
   setNovelDownloadGoals,
   type DownloadGoalNovel,
+  type NovelDownloadGoal,
 } from "../../db/queries/novel-download-goal";
 import { translate } from "../../i18n";
 import { useAppearanceStore } from "../../store/appearance";
-import { useDownloadGoalSettingsStore } from "../../store/download-goals";
+import {
+  DEFAULT_AUTOMATIC_DOWNLOAD_GOAL,
+  useDownloadGoalSettingsStore,
+} from "../../store/download-goals";
 import { isApplyingSharedReaderResume, useReaderStore } from "../../store/reader";
 import { planServerLaneJobs } from "../content-sync/server-lane";
 import { useNetworkStore } from "../network";
 import { pluginManager } from "../plugins/manager";
 import {
+  getActiveReaderChapterId,
+  getActiveReaderNovelId,
+  subscribeActiveReaderSession,
+} from "../reader-active-chapters";
+import {
   cancelChapterDownloadTasks,
   discardQueuedChapterDownloads,
   getChapterDownloadStatus,
   isChapterDownloadQueued,
+  promoteQueuedChapterDownloads,
   subscribeChapterDownloads,
   waitForChapterDownloadQueueRestoration,
   type ChapterDownloadJob,
@@ -49,6 +63,31 @@ import { migrateLegacyReadAhead } from "./legacy-read-ahead";
 
 const RECONCILE_DELAY_MS = 500;
 const PAUSED_RECHECK_MS = 60_000;
+const EMPTY_CHAPTER_IDS: ReadonlySet<number> = new Set();
+
+function interactiveAheadChapterIds(
+  goal: Exclude<NovelDownloadGoal, { kind: "none" }>,
+  windowChapters: readonly LibraryDownloadChapter[],
+  anchorChapterId: number | null,
+): ReadonlySet<number> {
+  if (windowChapters.length === 0) return EMPTY_CHAPTER_IDS;
+  if (goal.kind === "keep_ahead") {
+    return new Set(windowChapters.map((chapter) => chapter.id));
+  }
+  const aheadCount = DEFAULT_AUTOMATIC_DOWNLOAD_GOAL.count;
+  if (goal.kind === "all_remaining") {
+    return new Set(windowChapters.slice(0, aheadCount).map((chapter) => chapter.id));
+  }
+  const anchorIndex =
+    anchorChapterId !== null
+      ? windowChapters.findIndex((chapter) => chapter.id === anchorChapterId)
+      : -1;
+  return new Set(
+    windowChapters
+      .slice(anchorIndex + 1, anchorIndex + 1 + aheadCount)
+      .map((chapter) => chapter.id),
+  );
+}
 
 interface DownloadGoalPauseState {
   pause: DownloadGoalPause | null;
@@ -180,10 +219,17 @@ async function runReconcile(novelIds: number[] | undefined): Promise<void> {
     return plugin ? [{ novel, pluginName: plugin.name }] : [];
   });
   if (installedNovels.length === 0) return;
+  const activeReaderNovelId = getActiveReaderNovelId();
+  const activeReaderChapterId = getActiveReaderChapterId();
   const targetNovelIds = installedNovels.map(({ novel }) => novel.id);
+  const storedLastRead = useReaderStore.getState().lastReadChapterByNovel;
+  const lastReadByNovel =
+    activeReaderNovelId !== null && activeReaderChapterId !== null
+      ? { ...storedLastRead, [activeReaderNovelId]: activeReaderChapterId }
+      : storedLastRead;
   const remembered = rememberedChaptersForNovels(
     targetNovelIds,
-    useReaderStore.getState().lastReadChapterByNovel,
+    lastReadByNovel,
   );
   const [windowsByNovel, excludedIds] = await Promise.all([
     listDownloadGoalWindowChapters(targetNovelIds, goal, remembered),
@@ -192,14 +238,47 @@ async function runReconcile(novelIds: number[] | undefined): Promise<void> {
   const afterSettings = useDownloadGoalSettingsStore.getState();
   if (afterSettings.automaticGoal !== goal || afterSettings.automaticActiveWindow !== activeWindow) return;
   const excluded = new Set(excludedIds);
+  const currentActiveReaderNovelId = getActiveReaderNovelId();
+  const currentActiveReaderChapterId = getActiveReaderChapterId();
   for (const { novel, pluginName } of installedNovels) {
     const windowChapters = windowsByNovel.get(novel.id) ?? [];
+    const interactiveIds =
+      novel.id === currentActiveReaderNovelId
+        ? interactiveAheadChapterIds(goal, windowChapters, currentActiveReaderChapterId)
+        : EMPTY_CHAPTER_IDS;
+    const interactiveCandidates =
+      interactiveIds.size > 0
+        ? windowChapters.filter(
+            (chapter) =>
+              interactiveIds.has(chapter.id) &&
+              !hasStoredChapterContent(chapter) &&
+              !excluded.has(chapter.id) &&
+              !failed.has(chapter.id),
+          )
+        : [];
+    const activeInScheduler =
+      interactiveCandidates.length > 0
+        ? promoteQueuedChapterDownloads(
+            interactiveCandidates.map((chapter) => chapter.id),
+            "interactive",
+          )
+        : EMPTY_CHAPTER_IDS;
+    const interactivePending = interactiveCandidates.filter(
+      (chapter) => !activeInScheduler.has(chapter.id) && !preparingChapterIds.has(chapter.id),
+    );
+    const interactivePendingIds = new Set(interactivePending.map((chapter) => chapter.id));
     const targets = partitionGoalTargets(
       windowChapters,
       isOwned,
       (chapter) => excluded.has(chapter.id) || failed.has(chapter.id),
     );
-    if (targets.pending.length > 0) submitGoalWork(novel, pluginName, targets.pending, novel.id === focusNovelId);
+    const remainingPending = targets.pending.filter((chapter) => !interactivePendingIds.has(chapter.id));
+    if (interactivePending.length > 0) {
+      submitGoalWork(novel, pluginName, interactivePending, true, true);
+    }
+    if (remainingPending.length > 0) {
+      submitGoalWork(novel, pluginName, remainingPending, novel.id === focusNovelId, false);
+    }
   }
 }
 
@@ -208,6 +287,7 @@ function submitGoalWork(
   pluginName: string,
   chapters: readonly LibraryDownloadChapter[],
   focus: boolean,
+  interactive: boolean,
 ): void {
   const locale = useAppearanceStore.getState().appLocale;
   const jobs: ChapterDownloadJob[] = chapters.map((chapter) => ({
@@ -221,9 +301,10 @@ function submitGoalWork(
     novelId: novel.id,
     novelName: novel.name,
     novelPath: novel.path,
-    // The most recently read novel's goal work runs ahead of other goal work from the same source.
-    priority: focus ? "deferred" : "background",
+    // Ahead chapters for the actively read novel are UI interactions and jump to the front of the queue.
+    priority: interactive ? "interactive" : focus ? "deferred" : "background",
     goal: true,
+    ...(interactive ? { serverLane: true as const } : {}),
     title: translate(locale, "tasks.task.downloadChapter", { name: chapter.name }),
   }));
   const submitted = submittedByNovel.get(novel.id) ?? new Set<number>();
@@ -231,13 +312,18 @@ function submitGoalWork(
   submittedByNovel.set(novel.id, submitted);
   const title = translate(locale, "downloadGoals.task.title", { name: novel.name });
   const handle = submitChapterDownloadRequest({
-    key: JSON.stringify(["download-goal", novel.id, jobs.map((job) => job.id)]),
+    key: JSON.stringify([
+      "download-goal",
+      interactive ? "interactive" : "goal",
+      novel.id,
+      jobs.map((job) => job.id),
+    ]),
     title,
     novelIds: [novel.id],
     total: jobs.length,
     prepare: async (signal) => {
-      // Chapters the content server holds take the server lane; the rest keep their source route.
-      const planned = await planServerLaneJobs(novel, jobs, signal);
+      // Active reader ahead chapters start immediately on the server lane without waiting for a full catalog listing.
+      const planned = interactive ? jobs : await planServerLaneJobs(novel, jobs, signal);
       return { jobs: planned, materializeAllTasks: true, title, total: planned.length };
     },
   });
@@ -344,6 +430,9 @@ export function startDownloadGoals(): void {
       if (isApplyingSharedReaderResume() || state.lastReadChapterByNovel === previous.lastReadChapterByNovel) return;
       const changed = lastReadChanges(state.lastReadChapterByNovel, previous.lastReadChapterByNovel);
       if (changed.length) reconcileDownloadGoals(changed);
+    }),
+    subscribeActiveReaderSession((session) => {
+      if (session) reconcileDownloadGoals([session.novelId]);
     }),
     useDownloadGoalSettingsStore.subscribe((state, previous) => {
       if (state.automaticGoal !== previous.automaticGoal ||

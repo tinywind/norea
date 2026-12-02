@@ -6,13 +6,16 @@ const mocks = vi.hoisted(() => ({
   novels: [] as unknown[],
   chapters: new Map<number, GoalChapter[]>(),
   queued: new Set<number>(),
+  inScheduler: new Set<number>(),
   failed: [] as { chapterId: number }[],
-  budget: { metered: false, powerSave: false, freeBytes: null as number | null },
   submitted: [] as { key: string; novelIds: readonly number[]; prepare: (signal: AbortSignal) => Promise<{ jobs: unknown[] }> }[],
   records: [] as unknown[],
   downloadListener: null as ((event: unknown) => void) | null,
   excluded: new Set<number>(),
   stopped: new Set<number>(),
+  budget: { metered: false, powerSave: false, freeBytes: null as number | null },
+  planServerLaneJobs: vi.fn(async (_novel: unknown, jobs: unknown[], _signal?: AbortSignal) => jobs),
+  promoteQueuedChapterDownloads: vi.fn((ids: readonly number[], _priority?: string) => new Set(ids.filter((id) => mocks.inScheduler.has(id)))),
 }));
 
 vi.mock("../../db/queries/chapter", () => ({
@@ -55,7 +58,8 @@ vi.mock("../../db/queries/novel-download-goal", () => ({
 vi.mock("../../i18n", () => ({ translate: (_locale: string, key: string) => key }));
 vi.mock("../../store/appearance", () => ({ useAppearanceStore: { getState: () => ({ appLocale: "en" }) } }));
 vi.mock("../content-sync/server-lane", () => ({
-  planServerLaneJobs: async (_novel: unknown, jobs: unknown[]) => jobs,
+  planServerLaneJobs: (novel: unknown, jobs: unknown[], signal: AbortSignal) =>
+    mocks.planServerLaneJobs(novel, jobs, signal),
 }));
 vi.mock("../network", async () => {
   const { create: createStore } = await import("zustand");
@@ -71,6 +75,8 @@ vi.mock("../tasks/chapter-download", () => ({
   discardQueuedChapterDownloads: vi.fn(async () => undefined),
   getChapterDownloadStatus: vi.fn(() => undefined),
   isChapterDownloadQueued: (id: number) => mocks.queued.has(id),
+  promoteQueuedChapterDownloads: (ids: readonly number[], priority: string) =>
+    mocks.promoteQueuedChapterDownloads(ids, priority),
   subscribeChapterDownloads: (listener: (event: unknown) => void) => { mocks.downloadListener = listener; return () => undefined; },
   waitForChapterDownloadQueueRestoration: async () => undefined,
 }));
@@ -107,6 +113,7 @@ import {
 } from "../../db/queries/novel-download-goal";
 import { useDownloadGoalSettingsStore } from "../../store/download-goals";
 import { applySharedReaderState, useReaderStore } from "../../store/reader";
+import { clearActiveReaderChapters, setActiveReaderChapters } from "../reader-active-chapters";
 import { cancelChapterDownloadTasks, discardQueuedChapterDownloads } from "../tasks/chapter-download";
 import { taskScheduler } from "../tasks/scheduler";
 import { cancelChapterDownloadRequest } from "../tasks/chapter-download-requests";
@@ -158,18 +165,21 @@ beforeEach(() => {
     [2, [row(20), row(21, { isDownloadQueued: true }), row(22), row(23)]],
   ]);
   mocks.queued = new Set([14]);
+  mocks.inScheduler = new Set([14]);
   mocks.failed = [{ chapterId: 22 }];
   mocks.budget = { metered: false, powerSave: false, freeBytes: null };
   mocks.submitted = [];
   mocks.records = [];
   mocks.excluded = new Set();
   mocks.stopped = new Set();
+  clearActiveReaderChapters();
   useDownloadGoalSettingsStore.setState({ automaticGoal: { kind: "keep_ahead", count: 3 }, automaticOnMobileData: false });
   useReaderStore.setState({ lastReadChapterByNovel: {} });
   vi.clearAllMocks();
 });
 
 afterEach(() => {
+  clearActiveReaderChapters();
   resetDownloadGoalsForTests();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -390,4 +400,49 @@ it.each(["resume", "migration"])("keeps an active download goal idle during a sh
   await settle();
   expect(mocks.submitted.map(request => request.novelIds)).toEqual([[1]]);
   expect((await jobsOf(0)).map(job => job.id)).toEqual([15]);
+});
+
+it("prioritizes keep-ahead chapters for the novel actively open in the reader as interactive UI work and promotes already-queued ones", async () => {
+  mocks.queued = new Set([11]);
+  mocks.inScheduler = new Set([11]);
+  startDownloadGoals();
+  await settle();
+  mocks.submitted = [];
+  mocks.planServerLaneJobs.mockClear();
+  mocks.promoteQueuedChapterDownloads.mockClear();
+
+  // Opening the active reader on chapter 10 immediately reconciles even without lastReadChapterByNovel changing.
+  setActiveReaderChapters([10], 1);
+  await settle();
+
+  expect(mocks.promoteQueuedChapterDownloads).toHaveBeenCalledWith([11, 13], "interactive");
+  expect(mocks.submitted.map((request) => request.novelIds)).toEqual([[1]]);
+  expect((await jobsOf(0)).map((job) => [job.id, job.priority, job.serverLane, job.goal])).toEqual([
+    [13, "interactive", true, true],
+  ]);
+  expect(mocks.planServerLaneJobs).not.toHaveBeenCalled();
+});
+
+it("splits immediate interactive ahead chapters from remaining deferred chapters for an active reader under an entire goal", async () => {
+  useDownloadGoalSettingsStore.getState().setAutomaticGoal({ kind: "entire" });
+  mocks.queued = new Set();
+  mocks.inScheduler = new Set();
+  setActiveReaderChapters([10], 1);
+  startDownloadGoals();
+  await settle();
+
+  expect(mocks.submitted.map((request) => request.novelIds)).toEqual([[1], [1], [2]]);
+  expect((await jobsOf(0)).map((job) => [job.id, job.priority])).toEqual([
+    [11, "interactive"],
+    [13, "interactive"],
+  ]);
+  expect((await jobsOf(1)).map((job) => [job.id, job.priority])).toEqual([
+    [10, "deferred"],
+    [14, "deferred"],
+    [15, "deferred"],
+  ]);
+  expect((await jobsOf(2)).map((job) => [job.id, job.priority])).toEqual([
+    [20, "background"],
+    [23, "background"],
+  ]);
 });

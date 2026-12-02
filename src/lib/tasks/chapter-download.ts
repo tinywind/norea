@@ -2490,6 +2490,31 @@ export function enqueueChapterDownloadBatch({
   return { id: batchId, materialized, promise };
 }
 
+/**
+ * Promotes already-queued chapter downloads in the scheduler to a higher priority
+ * (moving them to the front of their queue in order) without preempting running work.
+ * Returns the chapter IDs that are already running or queued in the scheduler.
+ */
+export function promoteQueuedChapterDownloads(
+  chapterIds: readonly number[],
+  priority: TaskPriority,
+): Set<number> {
+  const activeInScheduler = new Set<number>();
+  if (chapterIds.length === 0) return activeInScheduler;
+  taskScheduler.batch(() => {
+    for (const chapterId of chapterIds) {
+      const key = chapterDownloadDedupeKey(chapterId);
+      const task = taskScheduler.getTaskByDedupeKey(key);
+      if (!task || (task.status !== "queued" && task.status !== "running")) continue;
+      activeInScheduler.add(chapterId);
+      if (task.status === "queued") {
+        taskScheduler.promoteTaskPriority(key, priority, { yieldRunning: false });
+      }
+    }
+  });
+  return activeInScheduler;
+}
+
 /** Cancel only selected materialized jobs, including tasks outside the UI snapshot. */
 export async function cancelChapterDownloadTasks(chapterIds: readonly number[]): Promise<void> {
   const taskIds: string[] = [];

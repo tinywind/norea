@@ -392,28 +392,9 @@ export class TaskScheduler {
           this.publishSnapshot();
           this.requestDrain();
         }
-        if (
-          activeEntry.record.status === "queued" &&
-          priorityRank(requestedPriority) <
-            priorityRank(activeEntry.record.priority)
-        ) {
-          activeEntry.spec = { ...activeEntry.spec, priority: requestedPriority };
-          activeEntry.record = {
-            ...activeEntry.record,
-            priority: requestedPriority,
-          };
-          if (isUiInteraction(activeEntry) || activeEntry.record.retryAt !== undefined) {
-            this.clearTaskRetry(activeEntry);
-          }
-          const queue = this.queueForEntry(activeEntry);
-          if (queue && activeEntry.record.lane === "source") {
-            this.removeQueuedId(queue, activeEntry.record.id);
-            this.insertSourceQueueEntry(queue, activeEntry);
-          }
-          this.handleUiResponsiveSourceEnqueue(activeEntry);
-          this.publishSnapshot();
-          this.requestDrain();
-        }
+        this.promoteQueuedEntryPriority(activeEntry, requestedPriority, {
+          yieldRunning: true,
+        });
         return {
           id: activeEntry.record.id,
           promise: activeEntry.promise as Promise<T>,
@@ -1155,8 +1136,52 @@ export class TaskScheduler {
     return false;
   }
 
+  /** Promotes an already-queued task (by dedupe key) to a higher priority and front-of-queue position. */
+  promoteTaskPriority(
+    dedupeKey: string,
+    priority: TaskPriority,
+    options: { yieldRunning?: boolean } = {},
+  ): boolean {
+    const activeId = this.activeDedupeByKey.get(dedupeKey);
+    const activeEntry = activeId ? this.entries.get(activeId) : undefined;
+    if (!activeEntry) return false;
+    return this.promoteQueuedEntryPriority(activeEntry, priority, {
+      yieldRunning: options.yieldRunning ?? false,
+    });
+  }
+
+  private promoteQueuedEntryPriority(
+    entry: TaskEntry,
+    requestedPriority: TaskPriority,
+    options: { yieldRunning: boolean },
+  ): boolean {
+    if (
+      entry.record.status !== "queued" ||
+      priorityRank(requestedPriority) >= priorityRank(entry.record.priority)
+    ) {
+      return false;
+    }
+    entry.spec = { ...entry.spec, priority: requestedPriority };
+    entry.record = {
+      ...entry.record,
+      priority: requestedPriority,
+    };
+    if (isUiInteraction(entry) || entry.record.retryAt !== undefined) {
+      this.clearTaskRetry(entry);
+    }
+    const queue = this.queueForEntry(entry);
+    if (queue && entry.record.lane === "source") {
+      this.removeQueuedId(queue, entry.record.id);
+      this.insertSourceQueueEntry(queue, entry);
+    }
+    this.handleUiResponsiveSourceEnqueue(entry, options);
+    this.publishSnapshot();
+    this.requestDrain();
+    return true;
+  }
+
   private yieldRunningInterruptibleDownloadsForUi(entry: TaskEntry): number {
-    if (!this.shouldPromoteForUiResponsiveness(entry)) return 0;
+    if (!this.shouldPromoteForUiResponsiveness(entry) || entry.spec.automatic) return 0;
     let yielded = 0;
     // Android serializes every site WebView operation behind one global
     // dispatch lease, so an active 35s pool extraction would stall interactive
@@ -1198,10 +1223,15 @@ export class TaskScheduler {
     return yielded + immediateYielded;
   }
 
-  private handleUiResponsiveSourceEnqueue(entry: TaskEntry): void {
+  private handleUiResponsiveSourceEnqueue(
+    entry: TaskEntry,
+    options: { yieldRunning?: boolean } = {},
+  ): void {
     if (!this.shouldPromoteForUiResponsiveness(entry)) return;
     this.promoteQueuedUiSourceEntry(entry);
-    this.yieldRunningInterruptibleDownloadsForUi(entry);
+    if (options.yieldRunning !== false) {
+      this.yieldRunningInterruptibleDownloadsForUi(entry);
+    }
   }
 
   private shouldPromoteForUiResponsiveness(entry: TaskEntry): boolean {
@@ -1237,15 +1267,18 @@ export class TaskScheduler {
     const queue = this.queueForEntry(entry);
     if (!queue) return;
     this.removeQueuedId(queue, entry.record.id);
-    const insertIndex = this.sourceQueueUiInsertIndex(queue);
+    const insertIndex = this.sourceQueueUiInsertIndex(queue, entry);
     queue.splice(insertIndex, 0, entry.record.id);
   }
 
-  private sourceQueueUiInsertIndex(queue: string[]): number {
+  private sourceQueueUiInsertIndex(queue: string[], incoming: TaskEntry): number {
+    const incomingAutomatic = incoming.spec.automatic ? 1 : 0;
     let index = 0;
     while (index < queue.length) {
       const entry = this.entries.get(queue[index]!);
       if (!entry || !this.shouldPromoteForUiResponsiveness(entry)) break;
+      const entryAutomatic = entry.spec.automatic ? 1 : 0;
+      if (entryAutomatic > incomingAutomatic) break;
       index += 1;
     }
     return index;
@@ -2322,6 +2355,9 @@ export class TaskScheduler {
   private compareTaskOrder(a: TaskEntry, b: TaskEntry): number {
     const priority = priorityRank(a.record.priority) - priorityRank(b.record.priority);
     if (priority !== 0) return priority;
+    const aAutomatic = a.spec.automatic ? 1 : 0;
+    const bAutomatic = b.spec.automatic ? 1 : 0;
+    if (aAutomatic !== bAutomatic) return aAutomatic - bAutomatic;
     const aFairnessKey = this.sourceFairnessKey(a);
     const bFairnessKey = this.sourceFairnessKey(b);
     const aSourceLastServed = aFairnessKey
