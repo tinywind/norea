@@ -297,12 +297,41 @@ describe("automatic VPN run admission", () => {
     const handle = interceptor.interceptChapterDownload({ ...jobs[0]!, priority: "interactive" })!;
     try {
       await handle.promise;
-      expect(boundary.serverDownload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 8, priority: "interactive" }), expect.any(AbortSignal));
+      expect(boundary.serverDownload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 8, priority: "interactive" }), expect.any(AbortSignal), expect.any(Function));
       expect(boundary.connect).not.toHaveBeenCalled();
       expect(boundary.configure).not.toHaveBeenCalled();
       expect(boundary.enqueue).not.toHaveBeenCalled();
       expect(boundary.effects).toContain("settle:8");
     } finally { await runtime.cancelVpnDownloadRun(); }
+  });
+
+  it("reports running phase without a VPN profile while an admitted chapter downloads from the content server", async () => {
+    let finish!: (downloaded: boolean) => void;
+    boundary.serverDownload.mockImplementationOnce(async (_job, _signal, onPhase) => {
+      onPhase?.("server-lookup");
+      onPhase?.("server-download");
+      return new Promise<boolean>(resolve => { finish = resolve; });
+    });
+    boundary.profiles.mockResolvedValue({ limit: 20, profiles: [], cleanupError: null });
+    const runtime = await import("./vpn-download-runtime");
+    const { hasActiveVpnDownloads } = await import("./vpn-download-notifications");
+    await runtime.startVpnDownloadRun(options);
+    const interceptor = await import("./chapter-download-batch-interceptor");
+    const handle = interceptor.interceptChapterDownload({ ...jobs[0]!, priority: "interactive" })!;
+    try {
+      await vi.waitFor(() => {
+        const range = runtime.getVpnDownloadRuntimeSnapshot().plans[0]?.ranges[0];
+        expect(range).toMatchObject({ phase: "running", pauseReason: null, profileId: null, profileHash: null, generation: 0 });
+      });
+      expect(hasActiveVpnDownloads(runtime.getVpnDownloadRuntimeSnapshot().plans)).toBe(true);
+      expect(boundary.connect).not.toHaveBeenCalled();
+      finish(true);
+      await handle.promise;
+      expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]?.ranges[0]?.phase).toBe("completed");
+    } finally {
+      finish?.(false);
+      await runtime.cancelVpnDownloadRun();
+    }
   });
 
   it("admits a new direct chapter during a run and preserves its interactive priority", async () => {

@@ -183,6 +183,27 @@ it("shows each range's interval and state in Details, with the server only while
   expect(text(view)).not.toContain("vpnDownload.reason.inUse");
 });
 
+it("displays an active content-server sync range as downloading without showing a VPN server", () => {
+  const plan = activePlan();
+  plan.ranges = [{
+    ...plan.ranges[1]!,
+    id: "lane-server",
+    profileId: null,
+    profileHash: null,
+    phase: "running",
+    pauseReason: null,
+    generation: 0,
+  }];
+  const value = withPlans(plan);
+  const works = vpnDownloadWorks(value);
+  expect(works[0]).toMatchObject({ held: false, canPause: true });
+  expect(vpnDownloadWorkStatus(works[0]!, value)).toBe("downloading");
+  const details = renderDetails(value);
+  expect(text(row(details, "lane-server"))).toContain("vpnDownload.phase.running");
+  expect(text(row(details, "lane-server"))).not.toContain("vpnDownload.phase.waitingWorker");
+  expect(text(row(details, "lane-server"))).not.toContain("vpnDownload.server");
+});
+
 it("offers range resume for failures and user pauses while keeping automatic waits quiet", async () => {
   const value = withPlans(activePlan());
   value.plans[0]!.ranges.push(

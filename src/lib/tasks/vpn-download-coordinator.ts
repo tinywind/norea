@@ -17,7 +17,7 @@ import { isHttpNotFoundError } from "../http/status-error";
 import { isDownloadRecoveryHold, isDownloadRecoveryNextProfile, isDownloadRecoveryReconnect } from "./download-recovery";
 import type { SourceAccessBlock } from "./source-access-gate";
 import { isTaskUserCancelledError } from "./task-errors";
-import type { TaskHandle } from "./task-types";
+import type { ChapterDownloadPhase, TaskHandle } from "./task-types";
 import type {
   VpnDownloadPauseReason, VpnDownloadPlan, VpnDownloadProfile, VpnDownloadProfileCandidate, VpnDownloadProfileIssue, VpnDownloadProfileIssueCause,
   VpnDownloadProfileIssueInput, VpnDownloadRangeState, VpnDownloadRangeTarget, VpnDownloadWorkerRef,
@@ -77,7 +77,7 @@ export interface VpnDownloadRuntime {
   showWorker(worker: VpnDownloadWorkerRef, url: string): Promise<void>;
   enqueueChapter(job: ChapterDownloadJob, worker: VpnDownloadWorkerRef, planId: string): TaskHandle<unknown>;
   /** Completes a server body before source access; false authorizes the existing source path. */
-  tryServerChapter?(job: ChapterDownloadJob, signal: AbortSignal): Promise<boolean>;
+  tryServerChapter?(job: ChapterDownloadJob, signal: AbortSignal, onPhase?: (phase: ChapterDownloadPhase) => void): Promise<boolean>;
   /** Reads the persisted failure before dispatch so reopening cannot retry a failed chapter. */
   loadChapterFailure(job: ChapterDownloadJob): Promise<VpnDownloadChapterFailure | undefined>;
   /** Persists a failed chapter attempt without scheduling another attempt. */
@@ -113,6 +113,15 @@ interface EnrolledChapter {
   cancellation?: Promise<void>;
 }
 
+interface RangeRun {
+  epoch: number;
+  mode: "server" | "vpn";
+  /** Holds one VPN dispatch budget unit between scheduling and slot allocation. */
+  dispatching: boolean;
+  /** True once tryServerChapter reports an active Content Server transfer in this run. */
+  serverDownloading: boolean;
+}
+
 interface RangeRuntime {
   planId: string;
   rangeId: string;
@@ -126,14 +135,14 @@ interface RangeRuntime {
   jobs: Map<number, ChapterDownloadJob> | null;
   worker?: WorkerLease;
   task?: EnrolledChapter;
-  run?: { epoch: number };
+  run?: RangeRun;
   serverCheck?: { abort: AbortController; settled: Promise<void> };
   serverMiss?: { chapterId: number; epoch: number };
+  /** The epoch whose latest server check succeeded without a VPN worker, so probes wait for serverBudget. */
+  serverBackedEpoch?: number;
   transition: Promise<void>;
   /** Leased candidates this range waits for; empty while it waits for discovery. */
   waitingProfiles?: string[];
-  /** Holds one dispatch budget unit between scheduling and slot allocation. */
-  dispatching?: boolean;
   awaitingDiscovery?: boolean;
   /** The epoch whose discovery already ran without yielding an eligible profile. */
   discoveredEpoch?: number;
@@ -1225,36 +1234,106 @@ export class VpnDownloadCoordinator {
     for (const chapterId of chapterIds) await this.runtime.clearChapterFailure(chapterId);
   }
 
+  private isVpnDispatching(range: RangeRuntime): boolean {
+    return range.run?.epoch === range.epoch && range.run.dispatching && !range.worker;
+  }
+
+  private isServerSyncing(range: RangeRuntime): boolean {
+    return range.run?.epoch === range.epoch && range.run.mode === "server" && !range.worker;
+  }
+
+  private isRangeServerBacked(range: RangeRuntime): boolean {
+    return range.serverBackedEpoch === range.epoch || (!range.worker && this.state(range).phase === "running");
+  }
+
+  private isConfirmedServerSyncing(range: RangeRuntime): boolean {
+    return this.isServerSyncing(range) && (range.run!.serverDownloading || this.isRangeServerBacked(range));
+  }
+
+  private activeServerRuns(): number {
+    let count = 0;
+    for (const range of this.ranges.values()) {
+      if (this.isServerSyncing(range)) count++;
+    }
+    return count;
+  }
+
+  private clearVpnDispatch(range: RangeRuntime, epoch: number): void {
+    if (range.run?.epoch === epoch) range.run.dispatching = false;
+  }
+
+  private canDispatchVpn(range: RangeRuntime, budget: number): boolean {
+    if (this.runtime.canSwitchProfile?.() === false) return false;
+    if (range.waitingProfiles?.every(id => this.profileReserved(range, id))) return false;
+    const plan = this.plans.get(range.planId);
+    if (plan && this.activeDiscovery?.emptyBatches.has(plan.batchId)) return false;
+    if (budget <= 0 || !this.availableSlot(range)) return false;
+    const cap = plan!.mode === "single" ? 1 : MAX_VPN_DOWNLOAD_WORKERS;
+    let planSlots = this.slots.filter(lease => lease?.owner.planId === range.planId).length;
+    for (const other of this.ranges.values()) {
+      if (other !== range && other.planId === range.planId && this.isVpnDispatching(other)) planSlots++;
+    }
+    return planSlots < cap;
+  }
+
+  private tryClaimVpnDispatch(range: RangeRuntime, run: RangeRun): boolean {
+    let dispatchingCount = 0;
+    for (const other of this.ranges.values()) {
+      if (this.isVpnDispatching(other)) dispatchingCount++;
+    }
+    const budget = this.freeSlots() - dispatchingCount;
+    if (!this.canDispatchVpn(range, budget)) return false;
+    run.mode = "vpn";
+    run.dispatching = true;
+    run.serverDownloading = false;
+    this.schedule();
+    return true;
+  }
+
   private schedule(): void {
     if (this.scheduled) return;
     this.scheduled = true;
     queueMicrotask(() => {
       this.scheduled = false;
       const ranges = [...this.ranges.values()];
-      let budget = this.freeSlots() - ranges.filter(range => range.dispatching).length;
-      let serverBudget = this.workerLimit - ranges.filter(range => range.run?.epoch === range.epoch && !range.worker).length;
+      let budget = this.freeSlots() - ranges.filter(range => this.isVpnDispatching(range)).length;
+      let serverBudget = this.workerLimit - ranges.filter(range => this.isServerSyncing(range)).length;
+      let unclassifiedServerRuns = ranges.filter(range => this.isServerSyncing(range) && !this.isConfirmedServerSyncing(range)).length;
       for (const range of this.dispatchOrder()) {
         if (!this.canWork(range, range.epoch) || range.run?.epoch === range.epoch) continue;
+        let run: RangeRun;
         if (!range.worker) {
           if (this.needsServerCheck(range)) {
-            if (serverBudget <= 0) continue;
-            serverBudget--;
+            if (serverBudget > 0) {
+              serverBudget--;
+              if (!this.isRangeServerBacked(range)) unclassifiedServerRuns++;
+              run = { epoch: range.epoch, mode: "server", dispatching: false, serverDownloading: false };
+            } else if (!this.isRangeServerBacked(range) && this.canDispatchVpn(range, budget - unclassifiedServerRuns)) {
+              budget--;
+              run = { epoch: range.epoch, mode: "vpn", dispatching: true, serverDownloading: false };
+            } else {
+              continue;
+            }
           } else {
-            if (this.runtime.canSwitchProfile?.() === false) continue;
-            if (range.waitingProfiles?.every(id => this.profileReserved(range, id))) continue;
-            const plan = this.plans.get(range.planId);
-            if (plan && this.activeDiscovery?.emptyBatches.has(plan.batchId)) continue;
-            if (budget <= 0 || !this.availableSlot(range)) continue;
+            if (!this.canDispatchVpn(range, budget)) continue;
+            budget--;
+            run = { epoch: range.epoch, mode: "vpn", dispatching: true, serverDownloading: false };
           }
-          budget--;
-          range.dispatching = true;
+        } else {
+          run = { epoch: range.epoch, mode: "vpn", dispatching: false, serverDownloading: false };
         }
-        const run = { epoch: range.epoch };
         range.run = run;
-        void this.drive(range, run.epoch)
+        void this.drive(range, run)
           .catch(error => this.fail(range, run.epoch, "runtime-error", error))
           .catch(error => this.notice(range, "runtime-error", error))
-          .finally(() => { range.dispatching = false; if (range.run === run) { range.run = undefined; this.schedule(); } });
+          .finally(() => {
+            run.dispatching = false;
+            run.serverDownloading = false;
+            if (range.run === run) {
+              range.run = undefined;
+              this.schedule();
+            }
+          });
       }
     });
   }
@@ -1570,46 +1649,106 @@ export class VpnDownloadCoordinator {
       (range.serverMiss?.chapterId !== chapterId || range.serverMiss.epoch !== range.epoch);
   }
 
-  private async tryServerChapter(range: RangeRuntime, epoch: number, job: ChapterDownloadJob): Promise<boolean> {
-    const state = this.state(range);
+  private async markServerRunning(range: RangeRuntime, epoch: number): Promise<void> {
+    if (!this.canWork(range, epoch) || range.worker) return;
+    const currentState = this.state(range);
+    const shouldClearProfile = !currentState.challenge &&
+      (currentState.profileId !== null || currentState.profileHash !== null || currentState.attemptProfileId !== null);
+    if (currentState.phase === "running" && currentState.pauseReason === null && !shouldClearProfile) return;
+    await this.updateRange(range, next => {
+      if (terminal(next) || range.worker) return;
+      next.phase = "running";
+      next.pauseReason = null;
+      if (!next.challenge) {
+        next.profileId = null;
+        next.profileHash = null;
+        next.attemptProfileId = null;
+      }
+    }, epoch);
+  }
+
+  private async clearServerRunningPhase(range: RangeRuntime, epoch: number): Promise<void> {
+    if (!this.canWork(range, epoch) || range.worker) return;
+    if (this.state(range).phase !== "running") return;
+    await this.updateRange(range, next => {
+      if (terminal(next) || range.worker) return;
+      next.phase = "paused";
+      next.pauseReason = null;
+    }, epoch);
+  }
+
+  private async tryServerChapter(range: RangeRuntime, run: RangeRun, job: ChapterDownloadJob): Promise<"downloaded" | "missed" | "halted"> {
+    const { epoch } = run;
     const abort = new AbortController();
-    const result = Promise.resolve().then(() => this.runtime.tryServerChapter!(clone(job), abort.signal));
-    const check = { abort, settled: result.then(() => undefined, () => undefined) };
+    let markRunning: Promise<void> | undefined;
+    const onPhase = (phase: ChapterDownloadPhase): void => {
+      if (phase !== "server-download" || markRunning || !this.canWork(range, epoch)) return;
+      if (!range.worker && run.mode === "server" && !run.serverDownloading) {
+        run.serverDownloading = true;
+        this.schedule();
+      }
+      markRunning = this.markServerRunning(range, epoch);
+      void markRunning.catch(() => undefined);
+    };
+    const result = Promise.resolve().then(() => this.runtime.tryServerChapter!(clone(job), abort.signal, onPhase));
+    const settled = result.then(() => undefined, () => undefined)
+      .then(() => markRunning?.then(() => undefined, () => undefined));
+    const check = { abort, settled };
     range.serverCheck = check;
     let downloaded: boolean;
     try {
       downloaded = await result;
     } catch (error) {
       if (range.serverCheck === check) range.serverCheck = undefined;
-      if (!this.canWork(range, epoch)) return true;
+      if (markRunning) await markRunning.catch(() => undefined);
+      if (!this.canWork(range, epoch)) return "halted";
       await this.recordChapterFailure(job, error);
       if (this.canWork(range, epoch)) await this.fail(range, epoch, "chapter-failed", error);
-      return true;
+      return "halted";
     } finally {
       if (range.serverCheck === check) range.serverCheck = undefined;
     }
-    if (!this.canWork(range, epoch)) return true;
+    if (!this.canWork(range, epoch)) {
+      if (markRunning) await markRunning.catch(() => undefined);
+      return "halted";
+    }
+    if (markRunning) {
+      await markRunning;
+      if (!this.canWork(range, epoch)) return "halted";
+    }
     if (!downloaded) {
       range.serverMiss = { chapterId: job.id, epoch };
-      return false;
+      if (range.serverBackedEpoch === epoch) range.serverBackedEpoch = undefined;
+      run.serverDownloading = false;
+      await this.clearServerRunningPhase(range, epoch);
+      return this.canWork(range, epoch) ? "missed" : "halted";
     }
     await this.runtime.clearChapterFailure(job.id);
-    let settled = false;
+    if (!this.canWork(range, epoch)) return "halted";
+    let settledChapter = false;
     await this.serialize(range.planId, async () => {
       if (!this.canWork(range, epoch)) return;
-      this.install(await this.runtime.settleChapter(range.planId, range.rangeId, job.id, state.generation));
+      this.install(await this.runtime.settleChapter(range.planId, range.rangeId, job.id, this.state(range).generation));
       range.jobs!.delete(job.id);
-      settled = true;
+      settledChapter = true;
     });
-    if (settled) this.runtime.forgetRecovery?.([job.id]);
-    if (this.isEpoch(range, epoch) && terminal(this.state(range))) {
+    if (settledChapter) this.runtime.forgetRecovery?.([job.id]);
+    if (!this.isEpoch(range, epoch)) return "halted";
+    if (terminal(this.state(range))) {
       range.intent = false;
       if (range.worker) await this.closeLease(range.worker);
+      return "downloaded";
     }
-    return true;
+    if (!range.worker) {
+      const newlyConfirmed = range.serverBackedEpoch !== epoch;
+      range.serverBackedEpoch = epoch;
+      if (newlyConfirmed && run.mode === "server") this.schedule();
+    }
+    return "downloaded";
   }
 
-  private async drive(range: RangeRuntime, epoch: number): Promise<void> {
+  private async drive(range: RangeRuntime, run: RangeRun): Promise<void> {
+    const { epoch } = run;
     await range.transition;
     if (!this.canWork(range, epoch)) return;
     if (!range.jobs) {
@@ -1625,8 +1764,30 @@ export class VpnDownloadCoordinator {
         if (!pendingJob || pendingJob.pluginId !== plan.pluginId || pendingJob.novelId !== plan.novelId) {
           throw new Error("VPN range is missing its next owned chapter job.");
         }
-        if (this.needsServerCheck(range) && await this.tryServerChapter(range, epoch, pendingJob)) continue;
-        if (!this.canWork(range, epoch)) return;
+        if (this.needsServerCheck(range)) {
+          const serverOutcome = await this.tryServerChapter(range, run, pendingJob);
+          if (serverOutcome === "halted" || !this.canWork(range, epoch)) return;
+          if (serverOutcome === "downloaded") {
+            if (!range.worker) {
+              if (run.dispatching) {
+                run.dispatching = false;
+                if (this.activeServerRuns() < this.workerLimit) {
+                  run.mode = "server";
+                  run.serverDownloading = true;
+                  this.schedule();
+                } else {
+                  await this.clearServerRunningPhase(range, epoch);
+                  return;
+                }
+              } else if (run.mode === "server" && this.activeServerRuns() > this.workerLimit) {
+                await this.clearServerRunningPhase(range, epoch);
+                return;
+              }
+              await this.markServerRunning(range, epoch);
+            }
+            continue;
+          }
+        }
       }
       if (pendingJob) {
         const failure = await this.runtime.loadChapterFailure(clone(pendingJob));
@@ -1635,6 +1796,10 @@ export class VpnDownloadCoordinator {
           await this.fail(range, epoch, "chapter-failed");
           return;
         }
+      }
+      if (!range.worker && run.mode === "server" && !this.tryClaimVpnDispatch(range, run)) {
+        await this.clearServerRunningPhase(range, epoch);
+        return;
       }
       const lease = range.worker?.connected ? range.worker : await this.connectRange(range, epoch);
       if (!lease || !this.owns(range, epoch, lease)) return;
@@ -1785,7 +1950,7 @@ export class VpnDownloadCoordinator {
         const batchPoolEmpty = profiles.every(profile => this.profileExcluded(range, profile));
         range.awaitingDiscovery = true;
         range.waitingProfiles = [];
-        range.dispatching = false;
+        this.clearVpnDispatch(range, epoch);
         await this.updateRange(range, next => { next.phase = "paused"; next.pauseReason = null; }, epoch);
         if (!this.canWork(range, epoch)) return;
         void this.requestDiscovery({ range, poolEmpty: true, batchPoolEmpty });
@@ -1795,7 +1960,7 @@ export class VpnDownloadCoordinator {
       if (!selected) {
         // Every eligible profile is leased; wait for a release while discovery looks for more servers.
         range.waitingProfiles = candidates.map(profile => profile.id);
-        range.dispatching = false;
+        this.clearVpnDispatch(range, epoch);
         await this.updateRange(range, next => { next.phase = "paused"; next.pauseReason = null; }, epoch);
         if (!this.canWork(range, epoch)) return;
         if (this.freeSlots() > 0) void this.requestDiscovery({ range, poolEmpty: false, batchPoolEmpty: false });
@@ -1809,7 +1974,7 @@ export class VpnDownloadCoordinator {
       const ref = Object.freeze({ rangeId: range.rangeId, slot, generation: ++this.generation });
       const lease: WorkerLease = { owner: range, ref, profile: clone(candidate), abort: new AbortController(), connected: false };
       range.worker = lease;
-      range.dispatching = false;
+      this.clearVpnDispatch(range, epoch);
       this.slots[slot] = lease;
       await this.updateRange(range, (next, plan) => {
         next.profileId = candidate.id;
