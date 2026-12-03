@@ -430,7 +430,7 @@ const adapter: VpnDownloadRuntime = {
     if (!session || session.closing) throw new Error("VPN chapter has no active connection session.");
     return enqueueVpnDownloadChapter(job, worker, async () => undefined, { id: session.profileId, hash: session.profileHash });
   },
-  tryServerChapter: (job, signal) => tryDownloadServerChapter(job, signal),
+  tryServerChapter: (job, signal, onPhase) => tryDownloadServerChapter(job, signal, onPhase),
   recordChapterFailure: async (job, error) => {
     const stored = await persistVpnDownload("saving a chapter failure", () => recordFailedChapterDownloadAttempt(job, error));
     return { failureClass: stored?.failureClass ?? "transient", nextRetryAt: stored?.nextRetryAt ?? null };

@@ -6,7 +6,7 @@ import { PluginVpnUnavailableError } from "../plugin-vpn/traffic";
 import { PluginVpnTransportError } from "../plugin-vpn/transport";
 import type { ChapterDownloadJob } from "./chapter-download";
 import type { SourceAccessBlock } from "./source-access-gate";
-import type { TaskHandle } from "./task-types";
+import type { ChapterDownloadPhase, TaskHandle } from "./task-types";
 import { TaskUserCancelledError } from "./task-errors";
 import { DownloadRecoveryHoldError, DownloadRecoveryNextProfileError, DownloadRecoveryReconnectError } from "./download-recovery";
 import type {
@@ -82,7 +82,7 @@ class Runtime implements VpnDownloadRuntime {
   resumeRecovery?: VpnDownloadRuntime["resumeRecovery"];
   forgetRecovery?: VpnDownloadRuntime["forgetRecovery"];
   networkRecovery?: VpnDownloadRuntime["networkRecovery"];
-  tryServerChapter?: (job: ChapterDownloadJob, signal: AbortSignal) => Promise<boolean>;
+  tryServerChapter?: (job: ChapterDownloadJob, signal: AbortSignal, onPhase?: (phase: ChapterDownloadPhase) => void) => Promise<boolean>;
   nativeGeneration = 0;
   holdCleanup = false;
   writesActive = 0;
@@ -3036,6 +3036,482 @@ describe("content server before VPN source access", () => {
       runtime.succeed("a");
       await until(() => expect(current(coordinator, "a").phase).toBe("completed"));
     } finally { await coordinator.cancelPlan("plan"); }
+  });
+
+  it("keeps all parallel VPN worker slots active while workerLimit content server ranges are syncing", async () => {
+    const runtime = new Runtime();
+    runtime.profiles = [profile("a"), profile("b"), profile("c"), profile("d")];
+    const serverGates = new Map<number, ReturnType<typeof deferred<boolean>>>();
+    const serverRanges = new Set(["s1", "s2", "s3", "s4"]);
+    runtime.tryServerChapter = vi.fn(async (job, _signal, onPhase) => {
+      if (!serverRanges.has(job.vpnRangeId!)) return false;
+      onPhase?.("server-download");
+      const gate = deferred<boolean>();
+      serverGates.set(job.id, gate);
+      return gate.promise;
+    });
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(4);
+    const serverPlan = {
+      ...plan([
+        { ...range("s1", "a", [101, 102]), profileId: null, profileHash: null },
+        { ...range("s2", "a", [103, 104]), profileId: null, profileHash: null },
+        { ...range("s3", "a", [105, 106]), profileId: null, profileHash: null },
+        { ...range("s4", "a", [107, 108]), profileId: null, profileHash: null },
+      ], "plan-server"),
+      createdAt: 1,
+      novelId: 101,
+    };
+    const vpnPlan = {
+      ...plan([
+        { ...range("v1", "a", [201]), profileId: null, profileHash: null },
+        { ...range("v2", "a", [202]), profileId: null, profileHash: null },
+        { ...range("v3", "a", [203]), profileId: null, profileHash: null },
+        { ...range("v4", "a", [204]), profileId: null, profileHash: null },
+      ], "plan-vpn"),
+      createdAt: 2,
+      novelId: 102,
+    };
+
+    try {
+      await coordinator.start(serverPlan, jobsFor(serverPlan));
+      await coordinator.start(vpnPlan, jobsFor(vpnPlan));
+
+      await until(() => {
+        expect(serverGates.size).toBe(4);
+        for (const id of ["s1", "s2", "s3", "s4"]) {
+          expect(current(coordinator, id)).toMatchObject({ phase: "running", pauseReason: null, profileId: null, generation: 0 });
+        }
+        for (const id of ["v1", "v2", "v3", "v4"]) {
+          expect(runtime.task(id)?.[1].job.id).toBeDefined();
+          expect(current(coordinator, id).phase).toBe("running");
+        }
+      });
+
+      expect(runtime.native.size).toBe(4);
+      expect(new Set(["v1", "v2", "v3", "v4"].map(id => current(coordinator, id).profileId))).toEqual(new Set(["a", "b", "c", "d"]));
+      expect(hasActiveVpnDownloads(coordinator.getPlans())).toBe(true);
+
+      for (const id of ["v1", "v2", "v3", "v4"]) runtime.succeed(id);
+      await until(() => {
+        for (const id of ["v1", "v2", "v3", "v4"]) expect(current(coordinator, id).phase).toBe("completed");
+      });
+      expect(runtime.native.size).toBe(0);
+
+      for (const id of [101, 103, 105, 107]) serverGates.get(id)!.resolve(true);
+      await until(() => {
+        for (const id of [102, 104, 106, 108]) expect(serverGates.has(id)).toBe(true);
+      });
+      for (const id of [102, 104, 106, 108]) serverGates.get(id)!.resolve(true);
+      await until(() => {
+        for (const id of ["s1", "s2", "s3", "s4"]) expect(current(coordinator, id).phase).toBe("completed");
+      });
+    } finally {
+      for (const gate of serverGates.values()) gate.resolve(true);
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("discovers fresh VPN ranges behind excess server-backed ranges without starving VPN slots or exceeding server concurrency", async () => {
+    const runtime = new Runtime();
+    runtime.profiles = [profile("a"), profile("b"), profile("c")];
+    const serverGates = new Map<number, ReturnType<typeof deferred<boolean>>>();
+    const serverRanges = new Set(["s1", "s2", "s3", "s4"]);
+    runtime.tryServerChapter = vi.fn(async (job, _signal, onPhase) => {
+      if (!serverRanges.has(job.vpnRangeId!)) return false;
+      onPhase?.("server-download");
+      if (job.vpnRangeId === "s4" && job.id === 107) return true;
+      const gate = deferred<boolean>();
+      serverGates.set(job.id, gate);
+      return gate.promise;
+    });
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(3);
+    const serverPlan = {
+      ...plan([
+        { ...range("s1", "a", [101, 102]), profileId: null, profileHash: null },
+        { ...range("s2", "a", [103, 104]), profileId: null, profileHash: null },
+        { ...range("s3", "a", [105, 106]), profileId: null, profileHash: null },
+        { ...range("s4", "a", [107, 108]), profileId: null, profileHash: null },
+      ], "plan-server"),
+      createdAt: 1,
+      novelId: 201,
+    };
+    const vpnPlan = {
+      ...plan([
+        { ...range("v1", "a", [201]), profileId: null, profileHash: null },
+        { ...range("v2", "a", [202]), profileId: null, profileHash: null },
+        { ...range("v3", "a", [203]), profileId: null, profileHash: null },
+      ], "plan-vpn"),
+      createdAt: 2,
+      novelId: 202,
+    };
+
+    try {
+      await coordinator.start(serverPlan, jobsFor(serverPlan));
+      await coordinator.start(vpnPlan, jobsFor(vpnPlan));
+
+      await until(() => {
+        for (const id of ["v1", "v2", "v3"]) expect(runtime.task(id)?.[1].job.id).toBeDefined();
+      });
+
+      // s4 probed one chapter, reverted to waiting (paused) because serverBudget is full, and did not block v1..v3.
+      expect(current(coordinator, "s4")).toMatchObject({ checkpoint: 1, phase: "paused", pauseReason: null });
+      expect(serverGates.has(108)).toBe(false);
+      expect(runtime.native.size).toBe(3);
+
+      // Once s1 completes, s4 claims the freed serverBudget slot and finishes chapter 108.
+      serverGates.get(101)!.resolve(true);
+      await until(() => expect(serverGates.has(102)).toBe(true));
+      serverGates.get(102)!.resolve(true);
+      await until(() => {
+        expect(current(coordinator, "s1").phase).toBe("completed");
+        expect(serverGates.has(108)).toBe(true);
+        expect(current(coordinator, "s4").phase).toBe("running");
+      });
+
+      serverGates.get(108)!.resolve(true);
+      for (const id of [103, 105]) serverGates.get(id)!.resolve(true);
+      await until(() => {
+        expect(serverGates.has(104)).toBe(true);
+        expect(serverGates.has(106)).toBe(true);
+      });
+      serverGates.get(104)!.resolve(true);
+      serverGates.get(106)!.resolve(true);
+      for (const id of ["v1", "v2", "v3"]) runtime.succeed(id);
+      await until(() => {
+        for (const id of ["s1", "s2", "s3", "s4", "v1", "v2", "v3"]) {
+          expect(current(coordinator, id).phase).toBe("completed");
+        }
+      });
+    } finally {
+      for (const gate of serverGates.values()) gate.resolve(true);
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("respects workerLimit and single-plan slot cap when server misses transition to VPN downloads", async () => {
+    const runtime = new Runtime();
+    runtime.profiles = [profile("a"), profile("b"), profile("c"), profile("d")];
+    let peakNative = 0;
+    const origConnect = runtime.connectWorker.bind(runtime);
+    runtime.connectWorker = async (worker, value, signal) => {
+      const outcome = await origConnect(worker, value, signal);
+      peakNative = Math.max(peakNative, runtime.native.size);
+      return outcome;
+    };
+    runtime.tryServerChapter = vi.fn(async () => false);
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(2);
+    const singlePlan = {
+      ...plan([
+        { ...range("p1-a", "a", [1]), profileId: null, profileHash: null },
+        { ...range("p1-b", "a", [2]), profileId: null, profileHash: null },
+      ], "plan-single"),
+      mode: "single" as const,
+      createdAt: 1,
+      novelId: 301,
+    };
+    const otherPlan = {
+      ...plan([
+        { ...range("p2-a", "a", [3]), profileId: null, profileHash: null },
+        { ...range("p2-b", "a", [4]), profileId: null, profileHash: null },
+      ], "plan-other"),
+      mode: "parallel" as const,
+      createdAt: 2,
+      novelId: 302,
+    };
+
+    try {
+      await coordinator.start(singlePlan, jobsFor(singlePlan));
+      await coordinator.start(otherPlan, jobsFor(otherPlan));
+
+      await until(() => {
+        expect(runtime.task("p1-a")?.[1].job.id).toBe(1);
+        expect(runtime.task("p2-a")?.[1].job.id).toBe(3);
+      });
+      expect(runtime.native.size).toBe(2);
+      expect(peakNative).toBeLessThanOrEqual(2);
+      expect(runtime.task("p1-b")).toBeUndefined();
+      expect(current(coordinator, "p1-b")).toMatchObject({ phase: "paused", pauseReason: null });
+      expect(current(coordinator, "p2-b")).toMatchObject({ phase: "paused", pauseReason: null });
+
+      runtime.succeed("p1-a");
+      await until(() => {
+        expect(current(coordinator, "p1-a").phase).toBe("completed");
+        expect(runtime.task("p1-b")?.[1].job.id).toBe(2);
+      });
+      expect(runtime.native.size).toBe(2);
+
+      runtime.succeed("p2-a");
+      await until(() => {
+        expect(current(coordinator, "p2-a").phase).toBe("completed");
+        expect(runtime.task("p2-b")?.[1].job.id).toBe(4);
+      });
+      runtime.succeed("p1-b");
+      runtime.succeed("p2-b");
+      await until(() => {
+        expect(current(coordinator, "p1-b").phase).toBe("completed");
+        expect(current(coordinator, "p2-b").phase).toBe("completed");
+      });
+      expect(peakNative).toBe(2);
+    } finally {
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("reverts running phase on server-download fallback miss while foreground browser blocks VPN switching", async () => {
+    const runtime = new Runtime();
+    runtime.switchAllowed = false;
+    const transfer = deferred<boolean>();
+    runtime.tryServerChapter = vi.fn(async (_job, _signal, onPhase) => {
+      onPhase?.("server-lookup");
+      onPhase?.("server-download");
+      return transfer.promise;
+    });
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    const value = plan([{ ...range("a", "a", [9]), profileId: "a", profileHash: "hash-a" }]);
+    try {
+      await coordinator.start(value, jobsFor(value));
+      await until(() => expect(current(coordinator, "a")).toMatchObject({
+        phase: "running", pauseReason: null, profileId: null, profileHash: null,
+      }));
+      expect(hasActiveVpnDownloads(coordinator.getPlans())).toBe(true);
+
+      // Simulate a recoverable transfer fallback to source while foreground browser owns the shared route.
+      transfer.resolve(false);
+      await until(() => expect(current(coordinator, "a")).toMatchObject({ phase: "paused", pauseReason: null }));
+      expect(hasActiveVpnDownloads(coordinator.getPlans())).toBe(false);
+      expect(runtime.tasks.size).toBe(0);
+      expect(runtime.native.size).toBe(0);
+
+      runtime.switchAllowed = true;
+      coordinator.browserActivityChanged();
+      await until(() => expect(runtime.task("a")?.[1].job.id).toBe(9));
+      expect(runtime.tryServerChapter).toHaveBeenCalledOnce();
+      runtime.succeed("a");
+      await until(() => expect(current(coordinator, "a").phase).toBe("completed"));
+    } finally {
+      transfer.resolve(false);
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("surfaces running phase during server sync, handles pause and restore recovery, and honors lowered workerLimit", async () => {
+    const runtime = new Runtime();
+    const gates = new Map<number, ReturnType<typeof deferred<boolean>>>();
+    runtime.tryServerChapter = vi.fn(async (job, signal, onPhase) => {
+      onPhase?.("server-download");
+      const gate = deferred<boolean>();
+      gates.set(job.id, gate);
+      signal.addEventListener("abort", () => gate.reject(new DOMException("Cancelled", "AbortError")), { once: true });
+      return gate.promise;
+    });
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(2);
+    const value = plan([
+      { ...range("s1", "a", [1, 2, 3]), profileId: null, profileHash: null },
+      { ...range("s2", "a", [4, 5]), profileId: null, profileHash: null },
+    ]);
+
+    let crashedSnapshot!: VpnDownloadPlan;
+    try {
+      await coordinator.start(value, jobsFor(value));
+      await until(() => {
+        expect(current(coordinator, "s1")).toMatchObject({ phase: "running", pauseReason: null, profileId: null });
+        expect(current(coordinator, "s2")).toMatchObject({ phase: "running", pauseReason: null, profileId: null });
+      });
+      expect(hasActiveVpnDownloads(coordinator.getPlans())).toBe(true);
+
+      // Lower workerLimit to 1 while both server sync ranges are active; s2 yields to paused after settling ch 4.
+      coordinator.setWorkerLimit(1);
+      gates.get(4)!.resolve(true);
+      await until(() => expect(current(coordinator, "s2")).toMatchObject({ checkpoint: 1, phase: "paused", pauseReason: null }));
+      expect(gates.has(5)).toBe(false);
+      expect(current(coordinator, "s1").phase).toBe("running");
+
+      // Advance s1 chapter 1 so DB records checkpoint 1 with phase "running", then pause s2 explicitly and snapshot crash state.
+      gates.get(1)!.resolve(true);
+      await until(() => expect(gates.has(2)).toBe(true));
+      expect(runtime.stored.get("plan")!.ranges[0]).toMatchObject({ checkpoint: 1, phase: "running", profileId: null, generation: 0 });
+      await coordinator.pauseRange("plan", "s2");
+      expect(current(coordinator, "s2")).toMatchObject({ phase: "paused", userPaused: true, pauseReason: "user-paused" });
+      crashedSnapshot = copy(runtime.stored.get("plan")!);
+    } finally {
+      await coordinator.stopAutomatic();
+    }
+
+    // Simulate process restart from persisted state without emitting onPhase.
+    const restoredRuntime = new Runtime();
+    const restoredGates = new Map<number, ReturnType<typeof deferred<boolean>>>();
+    restoredRuntime.tryServerChapter = vi.fn(async (job, signal) => {
+      const gate = deferred<boolean>();
+      restoredGates.set(job.id, gate);
+      signal.addEventListener("abort", () => gate.reject(new DOMException("Cancelled", "AbortError")), { once: true });
+      return gate.promise;
+    });
+    restoredRuntime.seed(crashedSnapshot);
+
+    const restored = new VpnDownloadCoordinator(restoredRuntime);
+    restored.setWorkerLimit(2);
+    try {
+      await restored.restore();
+      expect(current(restored, "s1")).toMatchObject({ checkpoint: 1, phase: "paused", pauseReason: "interrupted", userPaused: false });
+      expect(current(restored, "s2")).toMatchObject({ checkpoint: 1, phase: "paused", pauseReason: "user-paused", userPaused: true });
+      expect(hasActiveVpnDownloads(restored.getPlans())).toBe(false);
+
+      // Even when a runtime does not emit onPhase, settling chapter 2 marks s1 running for chapter 3.
+      await restored.resumeRange("plan", "s1");
+      await until(() => expect(restoredGates.has(2)).toBe(true));
+      restoredGates.get(2)!.resolve(true);
+      await until(() => {
+        expect(restoredGates.has(3)).toBe(true);
+        expect(current(restored, "s1")).toMatchObject({ checkpoint: 2, phase: "running", pauseReason: null });
+      });
+      restoredGates.get(3)!.resolve(true);
+      await until(() => expect(current(restored, "s1").phase).toBe("completed"));
+    } finally {
+      await restored.stopAutomatic();
+    }
+  });
+
+  it("dispatches already-missed VPN ranges immediately while server ranges hold all serverBudget slots without onPhase", async () => {
+    const runtime = new Runtime();
+    runtime.profiles = [profile("a"), profile("b")];
+    runtime.switchAllowed = false;
+    const serverGates = new Map<number, ReturnType<typeof deferred<boolean>>>();
+    runtime.tryServerChapter = vi.fn(async job => {
+      if (job.vpnRangeId!.startsWith("v")) return false;
+      const gate = deferred<boolean>();
+      serverGates.set(job.id, gate);
+      return gate.promise;
+    });
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(2);
+    const vpnPlan = {
+      ...plan([
+        { ...range("v1", "a", [10]), profileId: null, profileHash: null },
+        { ...range("v2", "a", [11]), profileId: null, profileHash: null },
+      ], "plan-vpn-first"),
+      createdAt: 1,
+      novelId: 401,
+    };
+    const serverPlan = {
+      ...plan([
+        { ...range("s1", "a", [20]), profileId: null, profileHash: null },
+        { ...range("s2", "a", [21]), profileId: null, profileHash: null },
+      ], "plan-server-second"),
+      createdAt: 2,
+      novelId: 402,
+    };
+
+    try {
+      await coordinator.start(vpnPlan, jobsFor(vpnPlan));
+      await until(() => expect(runtime.tryServerChapter).toHaveBeenCalledTimes(2));
+      expect(runtime.tasks.size).toBe(0);
+
+      // Start workerLimit server ranges that stay in-flight without emitting onPhase.
+      await coordinator.start(serverPlan, jobsFor(serverPlan));
+      await until(() => expect(serverGates.size).toBe(2));
+
+      // Releasing the foreground browser immediately dispatches both already-missed VPN ranges.
+      runtime.switchAllowed = true;
+      coordinator.browserActivityChanged();
+      await until(() => {
+        expect(runtime.task("v1")?.[1].job.id).toBe(10);
+        expect(runtime.task("v2")?.[1].job.id).toBe(11);
+      });
+      expect(runtime.native.size).toBe(2);
+
+      runtime.succeed("v1");
+      runtime.succeed("v2");
+      serverGates.get(20)!.resolve(true);
+      serverGates.get(21)!.resolve(true);
+      await until(() => {
+        for (const id of ["v1", "v2", "s1", "s2"]) expect(current(coordinator, id).phase).toBe("completed");
+      });
+    } finally {
+      for (const gate of serverGates.values()) gate.resolve(true);
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("defers server-missed ranges in an empty discovery batch without stalling unaffected batches", async () => {
+    const runtime = new Runtime();
+    runtime.profiles = [profile("a")];
+    const probeGate = deferred<boolean>();
+    runtime.findProfileCandidates = async () => [{ candidateId: "cand-1", ip: "203.0.113.40", score: 5 }];
+    runtime.test = async () => probeGate.promise;
+    const listProfiles = vi.spyOn(runtime, "listProfiles");
+    const serverCheckGate = deferred<boolean>();
+    runtime.tryServerChapter = vi.fn(async job => {
+      if (job.vpnRangeId === "b1-miss") return serverCheckGate.promise;
+      return false;
+    });
+
+    const batch1 = {
+      ...plan([
+        { ...range("b1-first", "a", [1]), profileId: null, profileHash: null },
+        { ...range("b1-miss", "a", [2]), profileId: null, profileHash: null },
+      ], "plan-b1"),
+      batchId: "batch-empty",
+      createdAt: 1,
+      novelId: 501,
+    };
+    const batch2 = {
+      ...plan([{ ...range("b2-ok", "a", [3]), profileId: null, profileHash: null }], "plan-b2"),
+      batchId: "batch-healthy",
+      createdAt: 2,
+      novelId: 502,
+    };
+    runtime.issues.push({
+      batchId: "batch-empty",
+      ip: profile("a").ip,
+      profileId: "a",
+      profileHash: profile("a").hash,
+      planId: "plan-b1",
+      rangeId: "b1-first",
+      generation: 1,
+      cause: "captcha",
+      recordedAt: 100,
+      excluded: true,
+      revision: 1,
+    });
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    coordinator.setWorkerLimit(2);
+    try {
+      await coordinator.start(batch1, jobsFor(batch1));
+      await until(() => expect(runtime.tested).toEqual(["cand-1"]));
+      const callsBeforeMiss = listProfiles.mock.calls.length;
+
+      // b1-miss hits a server miss while batch-empty is in activeDiscovery.emptyBatches: must not call listProfiles.
+      serverCheckGate.resolve(false);
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect(listProfiles.mock.calls.length).toBe(callsBeforeMiss);
+
+      // An unaffected batch can still use profile("a") on the remaining VPN slot concurrently with discovery.
+      await coordinator.start(batch2, jobsFor(batch2));
+      await until(() => expect(runtime.task("b2-ok")?.[1].job.id).toBe(3));
+      runtime.succeed("b2-ok");
+      await until(() => expect(current(coordinator, "b2-ok").phase).toBe("completed"));
+
+      probeGate.resolve(false);
+      await until(() => {
+        expect(current(coordinator, "b1-first").pauseReason).toBe("profiles-exhausted");
+        expect(current(coordinator, "b1-miss").pauseReason).toBe("profiles-exhausted");
+      });
+    } finally {
+      serverCheckGate.resolve(false);
+      probeGate.resolve(false);
+      await coordinator.stopAutomatic();
+    }
   });
 });
 
