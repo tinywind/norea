@@ -1195,7 +1195,11 @@ async function canFallbackChapterDownloadToSource(
     );
   }
   if (ownerPluginId === LOCAL_PLUGIN_ID) return false;
-  const novel = await withChapterStorageOperation("Read chapter novel", () => getNovelById(chapter.novelId));
+  const novel = await withChapterStorageOperation(
+    "Read chapter novel",
+    () => getNovelById(chapter.novelId, "committed"),
+    { signal },
+  );
   if (!novel || novel.isLocal || novel.path.startsWith(RECOVERED_CHAPTER_PATH_PREFIX)) {
     return false;
   }
@@ -1277,14 +1281,18 @@ async function resolveRecoveredChapterSourcePath(
       if (recoveredSourceRefreshes.get(novel.id) === refresh) recoveredSourceRefreshes.delete(novel.id);
     }
   }
-  const chapter = await withChapterStorageOperation("Read chapter state", () => getChapterById(chapterId));
+  const chapter = await withChapterStorageOperation(
+    "Read chapter state",
+    () => getChapterById(chapterId, "committed"),
+    { signal },
+  );
   return chapter && !chapter.path.startsWith(RECOVERED_CHAPTER_PATH_PREFIX) ? chapter.path : null;
 }
 
 async function resolveChapterDownloadSourceAccessUrl(
   job: ChapterDownloadJob,
 ): Promise<string> {
-  const chapter = await withChapterStorageOperation("Read chapter state", () => getChapterById(job.id));
+  const chapter = await withChapterStorageOperation("Read chapter state", () => getChapterById(job.id, "committed"));
   if (!chapter) throw missingLocalChapterError(job);
   if (isTauriRuntime()) await pluginManager.loadInstalledFromDb();
   const sourceJob = chapterDownloadSourceJob(job, chapter);
@@ -1498,7 +1506,11 @@ function enqueueChapterDownloadForExecutor(
           executor ?? "immediate",
         );
         const chapterNovelId = chapter.novelId;
-        const novel = await withChapterStorageOperation("Read chapter novel", () => getNovelById(chapterNovelId));
+        const novel = await withChapterStorageOperation(
+          "Read chapter novel",
+          () => getNovelById(chapterNovelId, "committed"),
+          { signal },
+        );
         if (!novel) throw missingLocalChapterError(job);
         // The content is already stored; a missed record only keeps a server deletion in force.
         const recordSourceDownload = (stored: ChapterRow) => recordChapterSourceDownload(novel, stored).catch((error: unknown) => {
@@ -2059,7 +2071,7 @@ export function enqueueChapterMediaRepair(
       await waitForChapterStorageOperation(job.pluginId, signal);
       if (signal.aborted) throw abortReason(signal);
       const chapter = !serverAvailable && sourceChapter ? sourceChapter :
-        await withChapterStorageOperation("Read chapter state", () => getChapterById(job.id));
+        await withChapterStorageOperation("Read chapter state", () => getChapterById(job.id, "committed"), { signal });
       if (!chapter) {
         throw missingRepairChapterError(job);
       }
@@ -2100,7 +2112,11 @@ export function enqueueChapterMediaRepair(
       const repairHtml = restoreProtectedRemoteChapterMediaSources(content, baseUrl);
       const pending = await withChapterDownloadWrite(chapter.id, signal, () => markChapterMediaRepairPending(chapter.id));
       if (pending.rowsAffected <= 0) throw missingRepairChapterError(job);
-      const novel = await withChapterStorageOperation("Read chapter novel", () => getNovelById(chapter.novelId));
+      const novel = await withChapterStorageOperation(
+        "Read chapter novel",
+        () => getNovelById(chapter.novelId, "committed"),
+        { signal },
+      );
       if (novel?.name) recordedNovelName = novel.name;
       const storageContext = {
         chapterId: chapter.id,
@@ -2239,7 +2255,11 @@ export function enqueueChapterMediaRepair(
                 throw error;
               }
               await waitForChapterStorageOperation(job.pluginId, attemptContext.signal);
-              const fallbackChapter = await withChapterStorageOperation("Read chapter state", () => getChapterById(job.id));
+              const fallbackChapter = await withChapterStorageOperation(
+                "Read chapter state",
+                () => getChapterById(job.id, "committed"),
+                { signal: attemptContext.signal },
+              );
               if (!fallbackChapter) throw missingRepairChapterError(job);
               recordedChapter = fallbackChapter;
               if (!await canFallbackChapterDownloadToSource(fallbackChapter, job.pluginId, attemptContext.signal)) {
@@ -2257,7 +2277,11 @@ export function enqueueChapterMediaRepair(
             fetchServerMedia = Object.assign(async () => null, { hasServerChapter: async () => false });
           }
           await waitForChapterStorageOperation(job.pluginId, attemptContext.signal);
-          const chapter = await withChapterStorageOperation("Read chapter state", () => getChapterById(job.id));
+          const chapter = await withChapterStorageOperation(
+            "Read chapter state",
+            () => getChapterById(job.id, "committed"),
+            { signal: attemptContext.signal },
+          );
           if (!chapter) throw missingRepairChapterError(job);
           recordedChapter = chapter;
           sourceChapter = chapter;

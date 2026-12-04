@@ -3,6 +3,7 @@ import {
   isTransientMediaHttpStatus,
   isTransientMediaNetworkError,
 } from "../chapter-media/errors";
+import { isTransientDatabaseContentionError } from "../chapter-storage-error";
 import type { ChapterMediaFailure } from "../chapter-media/types";
 import type { CHAPTER_DOWNLOAD_FAILURE_CLASSES } from "../../db/schema";
 import { describeError } from "../errors";
@@ -222,6 +223,9 @@ export function classifyDownloadFailure(error: unknown): DownloadFailure {
   const failure = (failureClass: DownloadFailureClass, extra: Partial<DownloadFailure> = {}): DownloadFailure =>
     ({ failureClass, summary, retryAfterMs: 0, ...extra });
 
+  if (isTransientDatabaseContentionError(error)) {
+    return failure("transient");
+  }
   if (
     (errorCode(error) === "chapter-storage-failed" || errorCode(error) === "chapter-media-finalization-failed") &&
     isChapterMediaVerificationFailure(error)

@@ -106,7 +106,12 @@ it("records cover fetch timestamps, lists candidates, maps source counts, and qu
   expect(invokeMock).toHaveBeenNthCalledWith(
     2,
     "db_novel_freshness_list_candidates",
-    { activeSince: 40, mode: "queued" },
+    { activeSince: 40, mode: "committed" },
+  );
+  expect(invokeMock).toHaveBeenNthCalledWith(
+    3,
+    "db_novel_freshness_count_recent_by_source",
+    { sinceSeconds: 500, mode: "committed" },
   );
   expect(candidates).toHaveLength(1);
   expect(recent).toEqual(
@@ -116,4 +121,20 @@ it("records cover fetch timestamps, lists candidates, maps source counts, and qu
     ]),
   );
   expect(latest).toBe(900);
+});
+
+it("forwards explicit queued read mode when requested for freshness checks", async () => {
+  invokeMock.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+  await listCheckCandidates(null, "queued");
+  await countRecentChecksBySource(100, "queued");
+  expect(invokeMock).toHaveBeenNthCalledWith(
+    1,
+    "db_novel_freshness_list_candidates",
+    { activeSince: null, mode: "queued" },
+  );
+  expect(invokeMock).toHaveBeenNthCalledWith(
+    2,
+    "db_novel_freshness_count_recent_by_source",
+    { sinceSeconds: 100, mode: "queued" },
+  );
 });

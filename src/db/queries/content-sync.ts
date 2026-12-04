@@ -1,4 +1,4 @@
-import { invokeDbMutation, invokeDbQuery } from "../ipc";
+import { invokeDbMutation, invokeDbQuery, type DbReadMode } from "../ipc";
 import type { ChapterContentType } from "../../lib/chapter-content";
 import { isChapterPayloadInventory, type ChapterPayloadInventory } from "../../lib/chapter-content/inventory";
 import {
@@ -73,10 +73,11 @@ export async function cacheServerChapters(
 
 export async function readContentCatalogCache(
   serverUrl: string,
+  readMode: DbReadMode = "committed",
 ): Promise<ContentCatalogCache | null> {
   return invokeDbQuery<ContentCatalogCache | null>(
     "db_content_sync_read_catalog_cache",
-    { serverUrl, readMode: "queued" },
+    { serverUrl, readMode },
   );
 }
 
@@ -92,10 +93,11 @@ export async function writeContentCatalogCache(
 
 export async function readWorkSyncCache(
   serverUrl: string,
+  readMode: DbReadMode = "committed",
 ): Promise<WorkSyncCache | null> {
   return invokeDbQuery<WorkSyncCache | null>(
     "db_content_sync_read_work_cache",
-    { serverUrl, readMode: "queued" },
+    { serverUrl, readMode },
   );
 }
 
@@ -111,10 +113,11 @@ export async function writeWorkSyncCache(
 
 export async function readWorkOverrideSyncCache(
   serverUrl: string,
+  readMode: DbReadMode = "committed",
 ): Promise<WorkOverrideSyncCache | null> {
   return invokeDbQuery<WorkOverrideSyncCache | null>(
     "db_content_sync_read_override_cache",
-    { serverUrl, readMode: "queued" },
+    { serverUrl, readMode },
   );
 }
 
@@ -130,10 +133,11 @@ export async function writeWorkOverrideSyncCache(
 
 export async function readWorkDeletionExclusionsCache(
   serverUrl: string,
+  readMode: DbReadMode = "committed",
 ): Promise<Record<string, number | null> | null> {
   return invokeDbQuery<Record<string, number | null> | null>(
     "db_content_sync_read_work_deletion_exclusions",
-    { serverUrl, readMode: "queued" },
+    { serverUrl, readMode },
   );
 }
 
@@ -149,10 +153,11 @@ export async function writeWorkDeletionExclusionsCache(
 
 export async function readChapterDeletionExclusionsCache(
   serverUrl: string,
+  readMode: DbReadMode = "committed",
 ): Promise<string[] | null> {
   return invokeDbQuery<string[] | null>(
     "db_content_sync_read_chapter_deletion_exclusions",
-    { serverUrl, readMode: "queued" },
+    { serverUrl, readMode },
   );
 }
 
@@ -168,10 +173,11 @@ export async function writeChapterDeletionExclusionsCache(
 
 export async function readServerNovelSourceCache(
   novelId: number,
+  readMode: DbReadMode = "committed",
 ): Promise<ServerNovelSourceCache | null> {
   return invokeDbQuery<ServerNovelSourceCache | null>(
     "db_content_sync_read_novel_source",
-    { novelId, readMode: "queued" },
+    { novelId, readMode },
   );
 }
 
@@ -188,10 +194,11 @@ export async function writeServerNovelSourceCache(
 export async function readCompletedMigrationReconciliationCache(
   serverUrl: string,
   operationId: string,
+  readMode: DbReadMode = "committed",
 ): Promise<CompletedNovelMigrationReconciliation | null> {
   return invokeDbQuery<CompletedNovelMigrationReconciliation | null>(
     "db_content_sync_read_completed_migration_reconciliation",
-    { serverUrl, operationId, readMode: "queued" },
+    { serverUrl, operationId, readMode },
   );
 }
 
@@ -208,10 +215,11 @@ export async function writeCompletedMigrationReconciliationCache(
 
 export async function readIncomingCoverRepairCache(
   serverUrl: string,
+  readMode: DbReadMode = "committed",
 ): Promise<IncomingCoverRepairCache | null> {
   return invokeDbQuery<IncomingCoverRepairCache | null>(
     "db_content_sync_read_incoming_cover_repair_cache",
-    { serverUrl, readMode: "queued" },
+    { serverUrl, readMode },
   );
 }
 
@@ -225,12 +233,14 @@ export async function writeIncomingCoverRepairCache(
   });
 }
 
-export async function listPendingServerChapterRenumberJobs(): Promise<
+export async function listPendingServerChapterRenumberJobs(
+  readMode: DbReadMode = "committed",
+): Promise<
   ServerChapterRenumberJob[]
 > {
   return invokeDbQuery<ServerChapterRenumberJob[]>(
     "db_content_sync_list_pending_renumber_reconciliations",
-    { readMode: "queued" },
+    { readMode },
   );
 }
 
@@ -340,14 +350,14 @@ async function selectContentSyncChapters(
     identities: identities ?? null,
     downloadedOnly,
     matchWorks,
-    readMode: "queued",
+    readMode: "committed",
   });
 }
 
 export async function canUploadContentChapter(chapterId: number): Promise<boolean> {
   return invokeDbQuery<boolean>("db_content_sync_can_upload_chapter", {
     chapterId,
-    readMode: "queued",
+    readMode: "committed",
   });
 }
 
@@ -390,20 +400,21 @@ export interface ContentJournalEntry {
   key: string;
 }
 
-export async function contentJournalHead(): Promise<number> {
+export async function contentJournalHead(readMode: DbReadMode = "committed"): Promise<number> {
   return invokeDbQuery<number>("db_content_sync_journal_head", {
-    readMode: "queued",
+    readMode,
   });
 }
 
 export async function readContentJournal(
   after: number,
   through: number,
+  readMode: DbReadMode = "committed",
 ): Promise<ContentJournalEntry[]> {
   return invokeDbQuery<ContentJournalEntry[]>("db_content_sync_read_journal", {
     after,
     through,
-    readMode: "queued",
+    readMode,
   });
 }
 
@@ -500,6 +511,7 @@ export async function recordPendingNovelMerge(
 export async function listNovelMigrations(
   serverUrl: string,
   includeCompleted = false,
+  readMode: DbReadMode = "committed",
 ): Promise<PendingNovelMigration[]> {
   if (!serverUrl.trim()) return [];
   const normalizedServerUrl = normalizeContentServerUrl(serverUrl);
@@ -508,7 +520,7 @@ export async function listNovelMigrations(
     {
       serverUrl: normalizedServerUrl,
       includeCompleted,
-      readMode: "queued",
+      readMode,
     },
   );
   return rows
@@ -534,11 +546,12 @@ export async function saveNovelMigration(
 export async function isNovelMigrationSourceHeld(
   serverUrl: string,
   identity: MigrationWorkIdentity,
+  readMode: DbReadMode = "committed",
 ): Promise<boolean> {
   if (!serverUrl.trim()) return false;
   return invokeDbQuery<boolean>("db_content_sync_is_migration_source_held", {
     serverUrl,
     identity,
-    readMode: "queued",
+    readMode,
   });
 }

@@ -98,6 +98,36 @@ describe("download error stop policy", () => {
     expect(scheduler.getSnapshot().sourceQueuesPaused).toBe(false);
     expect(scheduler.getDownloadFailureStops().globalError).toBeUndefined();
   });
+
+  it("does not trigger a global storage stop for transient SQLite pool timeout errors", async () => {
+    vi.useFakeTimers();
+    const scheduler = new TaskScheduler(); schedulers.push(scheduler);
+    const poolTimeout = new ChapterStorageError(
+      "Read chapter novel",
+      new Error("db novel: acquire connection: pool timed out while waiting for an open connection"),
+    );
+    const vpnFailed = scheduler.enqueueSource({
+      kind: "chapter.download",
+      title: "VPN chapter",
+      source,
+      vpnWorker: { rangeId: "range-1", slot: 0, generation: 1 },
+      run: async () => { throw poolTimeout; },
+    });
+    void vpnFailed.promise.catch(() => undefined);
+    const otherRun = vi.fn(async () => "other-ok");
+    const other = scheduler.enqueueSource({
+      kind: "chapter.download",
+      title: "Other chapter",
+      source: { id: "source-b", name: "Source B" },
+      run: otherRun,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(other.promise).resolves.toBe("other-ok");
+    expect(otherRun).toHaveBeenCalledOnce();
+    expect(scheduler.getSnapshot().sourceQueuesPaused).toBe(false);
+    expect(scheduler.getDownloadFailureStops().globalError).toBeUndefined();
+    expect(scheduler.getDownloadFailureStops().sourceErrors).toEqual({});
+  });
   it("skips only a missing404 chapter and lets the next one proceed", async()=> {
     const scheduler=new TaskScheduler();schedulers.push(scheduler);
     const failed=scheduler.enqueueSource({kind:"chapter.download",title:"Missing",source,run:async()=>{throw new Error("HTTP 404 Not Found");}});

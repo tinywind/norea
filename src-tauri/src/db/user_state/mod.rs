@@ -352,6 +352,8 @@ pub async fn db_user_state_acknowledge_operations(
     .await
 }
 
+const USER_STATE_PRUNE_RECLAIM_MAX_PAGES: u32 = 1024;
+
 #[tauri::command]
 pub async fn db_user_state_prune_operations(
     db: State<'_, AppDatabase>,
@@ -370,7 +372,7 @@ pub async fn db_user_state_prune_operations(
     )
     .await?;
     if envelope.value > 0 {
-        if let Err(err) = db.reclaim_space(None).await {
+        if let Err(err) = db.reclaim_space(Some(USER_STATE_PRUNE_RECLAIM_MAX_PAGES)).await {
             log::warn!("[user-state] space reclaim after operation pruning failed: {err}");
         }
     }

@@ -4153,7 +4153,7 @@ pub async fn db_chapter_get_by_id(
     read_mode: Option<ReadMode>,
 ) -> Result<Option<ChapterRowDto>, String> {
     let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
+        .pool_for(read_mode.unwrap_or(ReadMode::Committed))
         .acquire()
         .await
         .map_err(|err| format!("db chapter: acquire connection: {err}"))?;

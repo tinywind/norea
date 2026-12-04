@@ -144,14 +144,14 @@ export async function tryDownloadServerChapter(
   options: { sourceFallback?: boolean } = {},
 ): Promise<boolean> {
   signal?.throwIfAborted();
-  const chapter = await withChapterStorageOperation("load server chapter", () => getChapterById(job.id));
+  const chapter = await withChapterStorageOperation("load server chapter", () => getChapterById(job.id, "committed"), { signal });
   const novelId = chapter?.novelId ?? job.novelId;
   if (!novelId) return false;
   const source = await readServerNovelSource(novelId);
   const settings = useContentSyncStore.getState();
   const serverUrl = source?.serverUrl ?? settings.serverUrl;
   if (!serverUrl) return false;
-  const novel = await withChapterStorageOperation("load server work", () => getNovelById(novelId));
+  const novel = await withChapterStorageOperation("load server work", () => getNovelById(novelId, "committed"), { signal });
   if (!chapter || !novel) throw new Error("Content server chapter no longer exists locally.");
   if (novel.pluginId !== job.pluginId || chapter.path !== job.chapterPath) {
     throw new Error("Content server download identity does not match the local chapter.");

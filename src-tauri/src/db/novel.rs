@@ -2919,7 +2919,7 @@ pub async fn db_novel_get_by_id(
     mode: Option<ReadMode>,
 ) -> Result<Option<NovelDetailRecordDto>, String> {
     let mut conn = db
-        .pool_for(mode.unwrap_or_default())
+        .pool_for(mode.unwrap_or(ReadMode::Committed))
         .acquire()
         .await
         .map_err(|err| format!("db novel: acquire connection: {err}"))?;
@@ -3868,5 +3868,42 @@ mod tests {
         assert!(normalize_cursor_param(&int_cursor, &date_spec).is_ok());
         assert!(normalize_cursor_param(&int_cursor, &name_spec).is_err());
         assert!(normalize_cursor_param(&str_cursor, &date_spec).is_err());
+    }
+
+    #[tokio::test]
+    async fn committed_novel_get_by_id_does_not_block_behind_active_writer_transaction() {
+        let harness = open_test_db().await;
+        sqlx::query(
+            "INSERT INTO novel (id, plugin_id, source_novel_id, path, name, in_library, is_local) \
+             VALUES (77, 'src', 's77', '/s77', 'Committed Read Novel', 1, 0)",
+        )
+        .execute(harness.db.writer())
+        .await
+        .unwrap();
+
+        let active_tx = harness
+            .db
+            .writer()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .unwrap();
+
+        let novel = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let mut reader = harness
+                .db
+                .pool_for(ReadMode::Committed)
+                .acquire()
+                .await
+                .unwrap();
+            get_novel_by_id_in_conn(&mut reader, 77).await.unwrap()
+        })
+        .await
+        .expect("committed novel lookup must not block behind an active writer transaction")
+        .expect("seeded novel");
+
+        assert_eq!(novel.id, 77);
+        assert_eq!(novel.name, "Committed Read Novel");
+
+        active_tx.rollback().await.unwrap();
     }
 }

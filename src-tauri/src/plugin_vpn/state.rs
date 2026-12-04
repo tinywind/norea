@@ -688,13 +688,17 @@ pub(crate) async fn saved_profile_database<R: tauri::Runtime>(app: &AppHandle<R>
     crate::db::vpn::vpn_verdict_pool(app)
 }
 
+pub(crate) async fn saved_profile_reader_database<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<sqlx::SqlitePool, String> {
+    crate::db::vpn::vpn_verdict_reader_pool(app)
+}
+
 #[tauri::command]
 pub(crate) async fn plugin_vpn_list_saved_profiles(
     app: AppHandle, state: State<'_, PluginVpnState>,
 ) -> Result<SavedVpnProfileVaultSnapshot, String> {
     ensure_supported()?;
     let _operation = state.shared.operation.lock().await;
-    let pool = saved_profile_database(&app).await?;
+    let pool = saved_profile_reader_database(&app).await?;
     state.saved_profiles()?.lock().await.snapshot(&pool).await
 }
 
@@ -704,7 +708,7 @@ pub(crate) async fn plugin_vpn_list_automatic_profiles(
 ) -> Result<Vec<AutomaticVpnProfile>, String> {
     ensure_supported()?;
     let _operation = state.shared.operation.lock().await;
-    let pool = saved_profile_database(&app).await?;
+    let pool = saved_profile_reader_database(&app).await?;
     state.saved_profiles()?.lock().await.automatic_profiles(&pool).await
 }
 
@@ -754,7 +758,7 @@ pub(crate) async fn plugin_vpn_test_automatic_candidate(
         if !cfg!(target_os = "android") { return Err("Automatic VPN servers are supported only on Android".to_string()); }
         if test.is_cancelled() { return Ok(false); }
         let (ip, score, bytes) = state.shared.finder.candidate_profile(&candidate_id)?;
-        let pool = saved_profile_database(&app).await?;
+        let pool = saved_profile_reader_database(&app).await?;
         {
             let _operation = state.shared.operation.lock().await;
             if state.saved_profiles()?.lock().await.automatic_candidate_known(&pool, &ip).await? { return Ok(false); }
@@ -831,7 +835,7 @@ pub(crate) async fn plugin_vpn_test_profile_url(
     let (bytes, vpn_gate) = match &profile {
         VpnUrlTestProfile::Finder { candidate_id } => (state.shared.finder.candidate_profile(candidate_id)?.2, true),
         VpnUrlTestProfile::Saved { id, expected_hash } => {
-            let pool = saved_profile_database(&app).await?;
+            let pool = saved_profile_reader_database(&app).await?;
             let _operation = state.shared.operation.lock().await;
             (state.saved_profiles()?.lock().await.read_retained(&pool, id, expected_hash).await?.1, true)
         }
@@ -969,7 +973,7 @@ pub(crate) async fn plugin_vpn_apply_saved_profile(
     ensure_supported()?;
     let _operation = state.shared.operation.lock().await;
     state.require_disabled("apply a saved profile")?;
-    let pool = saved_profile_database(&app).await?;
+    let pool = saved_profile_reader_database(&app).await?;
     let (_, bytes) = state.saved_profiles()?.lock().await.read_for_apply(&pool, &id, &expected_hash).await?;
     import_profile_bytes(state.inner(), bytes, "apply a saved profile", Some(SavedVpnProfileSelection { id, hash: expected_hash })).await
 }
