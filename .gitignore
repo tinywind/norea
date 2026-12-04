@@ -47,6 +47,7 @@ Thumbs.db
 .env.*.local
 
 # Local Claude
+/.claude/local
 .claude/settings.local.json
 .claude/settings.local.*.json
 .claude/**/settings.local.json
