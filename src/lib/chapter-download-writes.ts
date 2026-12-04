@@ -1,5 +1,9 @@
 import { isAbortError, throwIfAborted } from "./abort";
-import { ChapterStorageError, isChapterStorageError } from "./chapter-storage-error";
+import {
+  ChapterStorageError,
+  isChapterStorageError,
+  waitForTransientDatabaseRetry,
+} from "./chapter-storage-error";
 
 const activeWrites = new Map<number, Set<Promise<void>>>();
 const activeDeletions = new Map<number, Set<Promise<void>>>();
@@ -119,12 +123,19 @@ export async function withChapterDownloadWrite<T>(
   });
   writes.add(settled);
   try {
-    const result = await write();
-    throwIfAborted(signal, "Chapter download was cancelled.");
-    return result;
-  } catch (error) {
-    if (!wrapStorageError || isAbortError(error) || isChapterStorageError(error)) throw error;
-    throw new ChapterStorageError("Read or write chapter storage", error);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const result = await write();
+        throwIfAborted(signal, "Chapter download was cancelled.");
+        return result;
+      } catch (error) {
+        if (await waitForTransientDatabaseRetry(error, attempt, { signal })) {
+          continue;
+        }
+        if (!wrapStorageError || isAbortError(error) || isChapterStorageError(error)) throw error;
+        throw new ChapterStorageError("Read or write chapter storage", error);
+      }
+    }
   } finally {
     downloadRevisions.set(chapterId, ++downloadRevision);
     writes.delete(settled);

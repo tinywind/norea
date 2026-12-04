@@ -217,7 +217,7 @@ pub async fn db_novel_freshness_get(
     mode: Option<ReadMode>,
 ) -> Result<Option<NovelFreshnessDto>, String> {
     let mut conn = db
-        .pool_for(mode.unwrap_or_default())
+        .pool_for(mode.unwrap_or(ReadMode::Committed))
         .acquire()
         .await
         .map_err(|err| format!("db novel freshness: acquire connection: {err}"))?;
@@ -270,7 +270,7 @@ pub async fn db_novel_freshness_list_candidates(
     mode: Option<ReadMode>,
 ) -> Result<Vec<CheckCandidateDto>, String> {
     let mut conn = db
-        .pool_for(mode.unwrap_or_default())
+        .pool_for(mode.unwrap_or(ReadMode::Committed))
         .acquire()
         .await
         .map_err(|err| format!("db novel freshness: acquire connection: {err}"))?;
@@ -284,7 +284,7 @@ pub async fn db_novel_freshness_count_recent_by_source(
     mode: Option<ReadMode>,
 ) -> Result<Vec<SourceCheckCountDto>, String> {
     let mut conn = db
-        .pool_for(mode.unwrap_or_default())
+        .pool_for(mode.unwrap_or(ReadMode::Committed))
         .acquire()
         .await
         .map_err(|err| format!("db novel freshness: acquire connection: {err}"))?;
@@ -297,7 +297,7 @@ pub async fn db_novel_freshness_get_latest_library_check_at(
     mode: Option<ReadMode>,
 ) -> Result<Option<i64>, String> {
     let mut conn = db
-        .pool_for(mode.unwrap_or_default())
+        .pool_for(mode.unwrap_or(ReadMode::Committed))
         .acquire()
         .await
         .map_err(|err| format!("db novel freshness: acquire connection: {err}"))?;
@@ -368,5 +368,58 @@ mod tests {
                 count: 1,
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn committed_freshness_reads_do_not_block_behind_active_writer_transaction() {
+        let harness = open_test_db().await;
+        sqlx::query(
+            "INSERT INTO novel (id, plugin_id, source_novel_id, path, name, in_library, is_local, last_read_at) \
+             VALUES (51, 'src', 's51', '/s51', 'Source 51', 1, 0, 1000)",
+        )
+        .execute(harness.db.writer())
+        .await
+        .unwrap();
+        with_write_tx(harness.db.writer(), non_content_tx_options(), |conn, _ctx| {
+            Box::pin(async move { record_novel_check_in_tx(conn, 51, true, 1, 2000).await })
+        })
+        .await
+        .unwrap();
+
+        let active_tx = harness
+            .db
+            .writer()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .unwrap();
+
+        let read_result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let mut reader = harness
+                .db
+                .pool_for(ReadMode::Committed)
+                .acquire()
+                .await
+                .unwrap();
+            let freshness = get_novel_freshness_in_conn(&mut reader, 51).await.unwrap();
+            let candidates = list_check_candidates_in_conn(&mut reader, Some(900))
+                .await
+                .unwrap();
+            let counts = count_recent_checks_by_source_in_conn(&mut reader, 1500)
+                .await
+                .unwrap();
+            let latest = get_latest_library_check_at_in_conn(&mut reader)
+                .await
+                .unwrap();
+            (freshness, candidates, counts, latest)
+        })
+        .await
+        .expect("committed freshness reads must not block behind an active writer transaction");
+
+        assert_eq!(read_result.0.unwrap().last_checked_at, Some(2000));
+        assert_eq!(read_result.1.len(), 1);
+        assert_eq!(read_result.2.len(), 1);
+        assert_eq!(read_result.3, Some(2000));
+
+        active_tx.rollback().await.unwrap();
     }
 }

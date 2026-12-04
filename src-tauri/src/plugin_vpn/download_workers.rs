@@ -357,7 +357,7 @@ pub(crate) fn plugin_vpn_download_worker_status(worker: DownloadVpnWorkerRef, wo
 pub(crate) async fn plugin_vpn_download_worker_validate(worker: DownloadVpnWorkerRef, app: AppHandle, workers: State<'_, DownloadVpnWorkers>, state: State<'_, PluginVpnState>) -> Result<DownloadVpnWorkerStatus, DownloadVpnWorkerError> {
     let slot = workers.worker_slot(&worker)?;
     slot.snapshot(&worker)?;
-    let pool = super::state::saved_profile_database(&app).await?;
+    let pool = super::state::saved_profile_reader_database(&app).await?;
     let lease = state.saved_profile_lease(&pool, &worker.lease_owner()).await?;
     if !lease.as_ref().is_some_and(|lease| !lease.is_revoked()) { return Err("The retained VPN profile is no longer approved or available".into()); }
     let status = slot.snapshot(&worker)?;
@@ -440,7 +440,7 @@ async fn finish_connect(
 #[cfg(any(target_os = "android", target_os = "windows"))]
 async fn connect_locked(slot: &Arc<DownloadWorkerSlot>, worker: &DownloadVpnWorkerRef, id: &str, hash: &str, app: &AppHandle, state: &PluginVpnState, cancellation: tokio::sync::watch::Receiver<bool>) -> Result<(), DownloadVpnWorkerError> {
     crate::network::require_online()?;
-    let pool = super::state::saved_profile_database(app).await?;
+    let pool = super::state::saved_profile_reader_database(app).await?;
     let profile = prepare_connect(slot, worker, id, hash, &pool, state).await?;
     let connection = super::engine::connect(profile, super::engine::EngineCredentials { username: "vpn".into(), password: "vpn".into(), private_key_password: String::new(), challenge_response: String::new() }, cancellation).await;
     let super::engine::EngineConnection { connector, control, lifecycle, completion } = connection.map_err(|message| DownloadVpnWorkerError { code: "vpn-worker-connection-failed", message })?;

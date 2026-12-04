@@ -29,13 +29,13 @@ export function createServerChapterMediaFetcher(
   let lookup: Promise<ServerChapterMediaSource | null> | undefined;
   const resolveChapter = async (signal?: AbortSignal): Promise<ServerChapterMediaSource | null> => {
     signal?.throwIfAborted();
-    const chapter = await withChapterStorageOperation("load media repair chapter", () => getChapterById(job.id));
+    const chapter = await withChapterStorageOperation("load media repair chapter", () => getChapterById(job.id, "committed"), { signal });
     if (!chapter) throw new Error("Content server repair chapter no longer exists locally.");
     const source = await readServerNovelSource(chapter.novelId);
     const settings = useContentSyncStore.getState();
     const serverUrl = source?.serverUrl ?? settings.serverUrl;
     if (!serverUrl) return null;
-    const novel = await withChapterStorageOperation("load media repair work", () => getNovelById(chapter.novelId));
+    const novel = await withChapterStorageOperation("load media repair work", () => getNovelById(chapter.novelId, "committed"), { signal });
     if (!novel || novel.pluginId !== job.pluginId) throw new Error("Content server repair identity does not match the local work.");
     const number = chapter.chapterNumber ?? (chapter.position > 0 ? String(chapter.position) : undefined);
     const chapterNumber = number && /^\d+(?:\.\d+)?$/.test(number) ? number : undefined;

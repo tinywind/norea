@@ -2363,6 +2363,7 @@ fn completed_migration_cache_key(server_url: &str, operation_id: &str) -> Result
     Ok(format!("{COMPLETED_NOVEL_MIGRATION_PREFIX}{encoded}"))
 }
 
+#[cfg(test)]
 async fn read_cache_payload_in_conn(
     conn: &mut SqliteConnection,
     cache_key: &str,
@@ -2391,94 +2392,169 @@ async fn write_cache_payload_in_tx(
     Ok(())
 }
 
+async fn read_cache_payload_from_pool(
+    pool: &sqlx::SqlitePool,
+    cache_key: &str,
+) -> Result<Option<String>, String> {
+    sqlx::query_scalar("SELECT payload FROM content_sync_cache WHERE cache_key = ?1")
+        .bind(cache_key)
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| format!("db content sync: read cache: {err}"))
+}
+
+async fn write_cache_payload_in_pool(
+    db: &AppDatabase,
+    key: String,
+    payload: String,
+) -> Result<DbMutationEnvelope<()>, String> {
+    with_write_tx(
+        db.writer(),
+        TxOptions {
+            publish_metadata: false,
+            notify_content_sync: false,
+            ..TxOptions::default()
+        },
+        move |conn, _ctx| Box::pin(async move { write_cache_payload_in_tx(conn, &key, &payload).await }),
+    )
+    .await
+}
+
+fn catalog_cache_key(server_url: &str) -> Result<String, String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    Ok(format!("{CATALOG_CACHE_PREFIX}{normalized}"))
+}
+
+fn decode_catalog_cache(raw: &str) -> Result<ContentCatalogCacheDto, String> {
+    serde_json::from_str(raw)
+        .map_err(|err| format!("db content sync: invalid stored catalog cache: {err}"))
+}
+
+fn encode_catalog_cache(
+    server_url: &str,
+    cache: &ContentCatalogCacheDto,
+) -> Result<(String, String), String> {
+    let key = catalog_cache_key(server_url)?;
+    let payload = serde_json::to_string(cache)
+        .map_err(|err| format!("db content sync: encode catalog cache: {err}"))?;
+    Ok((key, payload))
+}
+
+#[cfg(test)]
 async fn read_catalog_cache_in_conn(
     conn: &mut SqliteConnection,
     server_url: &str,
 ) -> Result<Option<ContentCatalogCacheDto>, String> {
-    let normalized = normalize_content_server_url_strict(server_url, true)?;
-    let key = format!("{CATALOG_CACHE_PREFIX}{normalized}");
+    let key = catalog_cache_key(server_url)?;
     let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
         return Ok(None);
     };
-    let parsed: ContentCatalogCacheDto = serde_json::from_str(&raw)
-        .map_err(|err| format!("db content sync: invalid stored catalog cache: {err}"))?;
-    Ok(Some(parsed))
+    Ok(Some(decode_catalog_cache(&raw)?))
 }
 
+#[cfg(test)]
 async fn write_catalog_cache_in_tx(
     conn: &mut SqliteConnection,
     server_url: &str,
     cache: &ContentCatalogCacheDto,
 ) -> Result<(), String> {
-    let normalized = normalize_content_server_url_strict(server_url, true)?;
-    let key = format!("{CATALOG_CACHE_PREFIX}{normalized}");
-    let payload = serde_json::to_string(cache)
-        .map_err(|err| format!("db content sync: encode catalog cache: {err}"))?;
+    let (key, payload) = encode_catalog_cache(server_url, cache)?;
     write_cache_payload_in_tx(conn, &key, &payload).await
 }
 
+fn work_cache_key(server_url: &str) -> Result<String, String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    Ok(format!("{WORK_SYNC_CACHE_KEY_PREFIX}{normalized}"))
+}
+
+fn decode_work_cache(raw: &str) -> Result<WorkSyncCacheDto, String> {
+    serde_json::from_str(raw)
+        .map_err(|err| format!("db content sync: invalid stored work cache: {err}"))
+}
+
+fn encode_work_cache(
+    server_url: &str,
+    cache: &WorkSyncCacheDto,
+) -> Result<(String, String), String> {
+    let key = work_cache_key(server_url)?;
+    let payload = serde_json::to_string(cache)
+        .map_err(|err| format!("db content sync: encode work cache: {err}"))?;
+    Ok((key, payload))
+}
+
+#[cfg(test)]
 async fn read_work_cache_in_conn(
     conn: &mut SqliteConnection,
     server_url: &str,
 ) -> Result<Option<WorkSyncCacheDto>, String> {
-    let normalized = normalize_content_server_url_strict(server_url, true)?;
-    let key = format!("{WORK_SYNC_CACHE_KEY_PREFIX}{normalized}");
+    let key = work_cache_key(server_url)?;
     let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
         return Ok(None);
     };
-    let parsed: WorkSyncCacheDto = serde_json::from_str(&raw)
-        .map_err(|err| format!("db content sync: invalid stored work cache: {err}"))?;
-    Ok(Some(parsed))
+    Ok(Some(decode_work_cache(&raw)?))
 }
 
+#[cfg(test)]
 async fn write_work_cache_in_tx(
     conn: &mut SqliteConnection,
     server_url: &str,
     cache: &WorkSyncCacheDto,
 ) -> Result<(), String> {
-    let normalized = normalize_content_server_url_strict(server_url, true)?;
-    let key = format!("{WORK_SYNC_CACHE_KEY_PREFIX}{normalized}");
-    let payload = serde_json::to_string(cache)
-        .map_err(|err| format!("db content sync: encode work cache: {err}"))?;
+    let (key, payload) = encode_work_cache(server_url, cache)?;
     write_cache_payload_in_tx(conn, &key, &payload).await
 }
 
+fn override_cache_key(server_url: &str) -> Result<String, String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    Ok(format!("{WORK_OVERRIDE_CACHE_PREFIX}{normalized}"))
+}
+
+fn decode_override_cache(raw: &str) -> Result<WorkOverrideSyncCacheDto, String> {
+    serde_json::from_str(raw)
+        .map_err(|err| format!("db content sync: invalid stored override cache: {err}"))
+}
+
+fn encode_override_cache(
+    server_url: &str,
+    cache: &WorkOverrideSyncCacheDto,
+) -> Result<(String, String), String> {
+    let key = override_cache_key(server_url)?;
+    let payload = serde_json::to_string(cache)
+        .map_err(|err| format!("db content sync: encode override cache: {err}"))?;
+    Ok((key, payload))
+}
+
+#[cfg(test)]
 async fn read_override_cache_in_conn(
     conn: &mut SqliteConnection,
     server_url: &str,
 ) -> Result<Option<WorkOverrideSyncCacheDto>, String> {
-    let normalized = normalize_content_server_url_strict(server_url, true)?;
-    let key = format!("{WORK_OVERRIDE_CACHE_PREFIX}{normalized}");
+    let key = override_cache_key(server_url)?;
     let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
         return Ok(None);
     };
-    let parsed: WorkOverrideSyncCacheDto = serde_json::from_str(&raw)
-        .map_err(|err| format!("db content sync: invalid stored override cache: {err}"))?;
-    Ok(Some(parsed))
+    Ok(Some(decode_override_cache(&raw)?))
 }
 
+#[cfg(test)]
 async fn write_override_cache_in_tx(
     conn: &mut SqliteConnection,
     server_url: &str,
     cache: &WorkOverrideSyncCacheDto,
 ) -> Result<(), String> {
-    let normalized = normalize_content_server_url_strict(server_url, true)?;
-    let key = format!("{WORK_OVERRIDE_CACHE_PREFIX}{normalized}");
-    let payload = serde_json::to_string(cache)
-        .map_err(|err| format!("db content sync: encode override cache: {err}"))?;
+    let (key, payload) = encode_override_cache(server_url, cache)?;
     write_cache_payload_in_tx(conn, &key, &payload).await
 }
 
-async fn read_work_deletion_exclusions_in_conn(
-    conn: &mut SqliteConnection,
-    server_url: &str,
-) -> Result<Option<BTreeMap<String, Option<i64>>>, String> {
+fn work_deletion_exclusions_key(server_url: &str) -> Result<String, String> {
     let normalized = normalize_content_server_url_strict(server_url, true)?;
-    let key = format!("{WORK_DELETION_EXCLUSIONS_PREFIX}{normalized}");
-    let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
-        return Ok(None);
-    };
-    let parsed: StoredWorkDeletionExclusionsDto = serde_json::from_str(&raw)
+    Ok(format!("{WORK_DELETION_EXCLUSIONS_PREFIX}{normalized}"))
+}
+
+fn decode_work_deletion_exclusions(
+    raw: &str,
+) -> Result<BTreeMap<String, Option<i64>>, String> {
+    let parsed: StoredWorkDeletionExclusionsDto = serde_json::from_str(raw)
         .map_err(|err| format!("db content sync: invalid stored work deletion exclusions: {err}"))?;
     let mut map = BTreeMap::new();
     match parsed {
@@ -2497,74 +2573,102 @@ async fn read_work_deletion_exclusions_in_conn(
             }
         }
     }
-    Ok(Some(map))
+    Ok(map)
 }
 
+fn encode_work_deletion_exclusions(
+    server_url: &str,
+    exclusions: &BTreeMap<String, Option<i64>>,
+) -> Result<(String, String), String> {
+    let key = work_deletion_exclusions_key(server_url)?;
+    if exclusions.keys().any(|k| k.is_empty()) {
+        return Err("db content sync: work deletion exclusion key must not be empty".to_string());
+    }
+    let payload = serde_json::to_string(exclusions)
+        .map_err(|err| format!("db content sync: encode work deletion exclusions: {err}"))?;
+    Ok((key, payload))
+}
+
+#[cfg(test)]
+async fn read_work_deletion_exclusions_in_conn(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+) -> Result<Option<BTreeMap<String, Option<i64>>>, String> {
+    let key = work_deletion_exclusions_key(server_url)?;
+    let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
+        return Ok(None);
+    };
+    Ok(Some(decode_work_deletion_exclusions(&raw)?))
+}
+
+#[cfg(test)]
 async fn write_work_deletion_exclusions_in_tx(
     conn: &mut SqliteConnection,
     server_url: &str,
     exclusions: &BTreeMap<String, Option<i64>>,
 ) -> Result<(), String> {
-    let normalized = normalize_content_server_url_strict(server_url, true)?;
-    if exclusions.keys().any(|k| k.is_empty()) {
-        return Err("db content sync: work deletion exclusion key must not be empty".to_string());
-    }
-    let key = format!("{WORK_DELETION_EXCLUSIONS_PREFIX}{normalized}");
-    let payload = serde_json::to_string(exclusions)
-        .map_err(|err| format!("db content sync: encode work deletion exclusions: {err}"))?;
+    let (key, payload) = encode_work_deletion_exclusions(server_url, exclusions)?;
     write_cache_payload_in_tx(conn, &key, &payload).await
 }
 
+fn chapter_deletion_exclusions_key(server_url: &str) -> Result<String, String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    Ok(format!("{CHAPTER_DELETION_EXCLUSIONS_PREFIX}{normalized}"))
+}
+
+fn decode_chapter_deletion_exclusions(raw: &str) -> Result<Vec<String>, String> {
+    serde_json::from_str(raw).map_err(|err| {
+        format!("db content sync: invalid stored chapter deletion exclusions: {err}")
+    })
+}
+
+fn encode_chapter_deletion_exclusions(
+    server_url: &str,
+    exclusions: &[String],
+) -> Result<(String, String), String> {
+    let key = chapter_deletion_exclusions_key(server_url)?;
+    let payload = serde_json::to_string(exclusions)
+        .map_err(|err| format!("db content sync: encode chapter deletion exclusions: {err}"))?;
+    Ok((key, payload))
+}
+
+#[cfg(test)]
 async fn read_chapter_deletion_exclusions_in_conn(
     conn: &mut SqliteConnection,
     server_url: &str,
 ) -> Result<Option<Vec<String>>, String> {
-    let normalized = normalize_content_server_url_strict(server_url, true)?;
-    let key = format!("{CHAPTER_DELETION_EXCLUSIONS_PREFIX}{normalized}");
+    let key = chapter_deletion_exclusions_key(server_url)?;
     let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
         return Ok(None);
     };
-    let parsed: Vec<String> = serde_json::from_str(&raw).map_err(|err| {
-        format!("db content sync: invalid stored chapter deletion exclusions: {err}")
-    })?;
-    Ok(Some(parsed))
+    Ok(Some(decode_chapter_deletion_exclusions(&raw)?))
 }
 
+#[cfg(test)]
 async fn write_chapter_deletion_exclusions_in_tx(
     conn: &mut SqliteConnection,
     server_url: &str,
     exclusions: &[String],
 ) -> Result<(), String> {
-    let normalized = normalize_content_server_url_strict(server_url, true)?;
-    let key = format!("{CHAPTER_DELETION_EXCLUSIONS_PREFIX}{normalized}");
-    let payload = serde_json::to_string(exclusions)
-        .map_err(|err| format!("db content sync: encode chapter deletion exclusions: {err}"))?;
+    let (key, payload) = encode_chapter_deletion_exclusions(server_url, exclusions)?;
     write_cache_payload_in_tx(conn, &key, &payload).await
 }
 
-async fn read_novel_source_in_conn(
-    conn: &mut SqliteConnection,
-    novel_id: i64,
-) -> Result<Option<ServerNovelSourceDto>, String> {
-    let key = format!("{SERVER_NOVEL_SOURCE_PREFIX}{novel_id}");
-    let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
-        return Ok(None);
-    };
-    let mut parsed: ServerNovelSourceDto = serde_json::from_str(&raw)
+fn decode_novel_source(raw: &str) -> Result<ServerNovelSourceDto, String> {
+    let mut parsed: ServerNovelSourceDto = serde_json::from_str(raw)
         .map_err(|_| "Stored content server novel source is invalid.".to_string())?;
     if parsed.work_id.trim().is_empty() {
         return Err("Stored content server novel source is invalid.".to_string());
     }
     parsed.server_url = normalize_content_server_url_strict(&parsed.server_url, true)
         .map_err(|_| "Stored content server novel source is invalid.".to_string())?;
-    Ok(Some(parsed))
+    Ok(parsed)
 }
 
-async fn write_novel_source_in_tx(
-    conn: &mut SqliteConnection,
+fn encode_novel_source(
     novel_id: i64,
     source: &ServerNovelSourceDto,
-) -> Result<(), String> {
+) -> Result<(String, String), String> {
     if source.work_id.trim().is_empty() {
         return Err("Content server work ID is required.".to_string());
     }
@@ -2575,19 +2679,81 @@ async fn write_novel_source_in_tx(
     let key = format!("{SERVER_NOVEL_SOURCE_PREFIX}{novel_id}");
     let payload = serde_json::to_string(&normalized_source)
         .map_err(|err| format!("db content sync: encode novel source: {err}"))?;
+    Ok((key, payload))
+}
+
+#[cfg(test)]
+async fn read_novel_source_in_conn(
+    conn: &mut SqliteConnection,
+    novel_id: i64,
+) -> Result<Option<ServerNovelSourceDto>, String> {
+    let key = format!("{SERVER_NOVEL_SOURCE_PREFIX}{novel_id}");
+    let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
+        return Ok(None);
+    };
+    Ok(Some(decode_novel_source(&raw)?))
+}
+
+#[cfg(test)]
+async fn write_novel_source_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: i64,
+    source: &ServerNovelSourceDto,
+) -> Result<(), String> {
+    let (key, payload) = encode_novel_source(novel_id, source)?;
     write_cache_payload_in_tx(conn, &key, &payload).await
 }
 
+fn encode_download_proof(
+    proof: &ServerChapterDownloadProofDto,
+) -> Result<(String, String), String> {
+    let key = format!("{SERVER_CHAPTER_SOURCE_PREFIX}{}", proof.chapter_id);
+    let payload = serde_json::to_string(proof)
+        .map_err(|err| format!("db content sync: encode download proof: {err}"))?;
+    Ok((key, payload))
+}
+
+#[cfg(test)]
 async fn remember_download_proof_in_tx(
     conn: &mut SqliteConnection,
     proof: &ServerChapterDownloadProofDto,
 ) -> Result<(), String> {
-    let key = format!("{SERVER_CHAPTER_SOURCE_PREFIX}{}", proof.chapter_id);
-    let payload = serde_json::to_string(proof)
-        .map_err(|err| format!("db content sync: encode download proof: {err}"))?;
+    let (key, payload) = encode_download_proof(proof)?;
     write_cache_payload_in_tx(conn, &key, &payload).await
 }
 
+fn decode_novel_migrations(
+    payloads: Vec<String>,
+    normalized_server: &str,
+    include_completed: bool,
+) -> Result<Vec<PendingNovelMigrationDto>, String> {
+    let mut out = Vec::new();
+    for raw in payloads {
+        let job: PendingNovelMigrationDto = serde_json::from_str(&raw).map_err(|_| {
+            "Stored novel migration is invalid. The source work remains protected.".to_string()
+        })?;
+        let job_server = validate_pending_novel_migration(&job)?;
+        if job_server == normalized_server
+            && (include_completed || job.status != PendingNovelMigrationStatusDto::Completed)
+        {
+            out.push(job);
+        }
+    }
+    Ok(out)
+}
+
+fn encode_novel_migration(
+    mut job: PendingNovelMigrationDto,
+) -> Result<(String, String), String> {
+    let normalized = validate_pending_novel_migration(&job)?;
+    job.server_url = normalized;
+    let key = format!("{NOVEL_MIGRATION_CACHE_PREFIX}{}", job.operation_id);
+    let payload = serde_json::to_string(&job)
+        .map_err(|err| format!("db content sync: encode novel migration: {err}"))?;
+    Ok((key, payload))
+}
+
+#[cfg(test)]
 async fn list_novel_migrations_in_conn(
     conn: &mut SqliteConnection,
     server_url: &str,
@@ -2605,44 +2771,23 @@ async fn list_novel_migrations_in_conn(
     .fetch_all(&mut *conn)
     .await
     .map_err(|err| format!("db content sync: list novel migrations: {err}"))?;
-
-    let mut out = Vec::new();
-    for raw in payloads {
-        let job: PendingNovelMigrationDto = serde_json::from_str(&raw).map_err(|_| {
-            "Stored novel migration is invalid. The source work remains protected.".to_string()
-        })?;
-        let job_server = validate_pending_novel_migration(&job)?;
-        if job_server == normalized
-            && (include_completed || job.status != PendingNovelMigrationStatusDto::Completed)
-        {
-            out.push(job);
-        }
-    }
-    Ok(out)
+    decode_novel_migrations(payloads, &normalized, include_completed)
 }
 
+#[cfg(test)]
 async fn save_novel_migration_in_tx(
     conn: &mut SqliteConnection,
-    mut job: PendingNovelMigrationDto,
+    job: PendingNovelMigrationDto,
 ) -> Result<(), String> {
-    let normalized = validate_pending_novel_migration(&job)?;
-    job.server_url = normalized;
-    let key = format!("{NOVEL_MIGRATION_CACHE_PREFIX}{}", job.operation_id);
-    let payload = serde_json::to_string(&job)
-        .map_err(|err| format!("db content sync: encode novel migration: {err}"))?;
+    let (key, payload) = encode_novel_migration(job)?;
     write_cache_payload_in_tx(conn, &key, &payload).await
 }
 
-async fn read_completed_migration_reconciliation_in_conn(
-    conn: &mut SqliteConnection,
-    server_url: &str,
+fn decode_completed_migration_reconciliation(
+    raw: &str,
     operation_id: &str,
-) -> Result<Option<CompletedNovelMigrationReconciliationDto>, String> {
-    let key = completed_migration_cache_key(server_url, operation_id)?;
-    let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
-        return Ok(None);
-    };
-    let parsed: CompletedNovelMigrationReconciliationDto = serde_json::from_str(&raw)
+) -> Result<CompletedNovelMigrationReconciliationDto, String> {
+    let parsed: CompletedNovelMigrationReconciliationDto = serde_json::from_str(raw)
         .map_err(|_| "The retained work migration reconciliation is invalid.".to_string())?;
     if parsed.version != 1
         || parsed
@@ -2652,15 +2797,14 @@ async fn read_completed_migration_reconciliation_in_conn(
     {
         return Err("The retained work migration reconciliation is invalid.".to_string());
     }
-    Ok(Some(parsed))
+    Ok(parsed)
 }
 
-async fn write_completed_migration_reconciliation_in_tx(
-    conn: &mut SqliteConnection,
+fn encode_completed_migration_reconciliation(
     server_url: &str,
     operation_id: &str,
     record: &CompletedNovelMigrationReconciliationDto,
-) -> Result<(), String> {
+) -> Result<(String, String), String> {
     if record.version != 1
         || record
             .request
@@ -2673,54 +2817,89 @@ async fn write_completed_migration_reconciliation_in_tx(
     let payload = serde_json::to_string(record).map_err(|err| {
         format!("db content sync: encode completed migration reconciliation: {err}")
     })?;
+    Ok((key, payload))
+}
+
+#[cfg(test)]
+async fn read_completed_migration_reconciliation_in_conn(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+    operation_id: &str,
+) -> Result<Option<CompletedNovelMigrationReconciliationDto>, String> {
+    let key = completed_migration_cache_key(server_url, operation_id)?;
+    let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
+        return Ok(None);
+    };
+    Ok(Some(decode_completed_migration_reconciliation(
+        &raw,
+        operation_id,
+    )?))
+}
+
+#[cfg(test)]
+async fn write_completed_migration_reconciliation_in_tx(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+    operation_id: &str,
+    record: &CompletedNovelMigrationReconciliationDto,
+) -> Result<(), String> {
+    let (key, payload) =
+        encode_completed_migration_reconciliation(server_url, operation_id, record)?;
     write_cache_payload_in_tx(conn, &key, &payload).await
 }
 
+fn incoming_cover_repair_cache_key(server_url: &str) -> Result<String, String> {
+    let normalized = normalize_content_server_url_strict(server_url, true)?;
+    Ok(format!("{INCOMING_COVER_REPAIR_PREFIX}{normalized}"))
+}
+
+fn decode_incoming_cover_repair_cache(raw: &str) -> IncomingCoverRepairCacheDto {
+    match serde_json::from_str::<IncomingCoverRepairCacheDto>(raw) {
+        Ok(mut parsed) => {
+            parsed.checked.retain(|item| !item.is_empty());
+            parsed
+        }
+        Err(_) => IncomingCoverRepairCacheDto {
+            checked: Vec::new(),
+        },
+    }
+}
+
+fn encode_incoming_cover_repair_cache(
+    server_url: &str,
+    cache: &IncomingCoverRepairCacheDto,
+) -> Result<(String, String), String> {
+    let key = incoming_cover_repair_cache_key(server_url)?;
+    let payload = serde_json::to_string(cache)
+        .map_err(|err| format!("db content sync: encode incoming cover repair cache: {err}"))?;
+    Ok((key, payload))
+}
+
+#[cfg(test)]
 async fn read_incoming_cover_repair_cache_in_conn(
     conn: &mut SqliteConnection,
     server_url: &str,
 ) -> Result<Option<IncomingCoverRepairCacheDto>, String> {
-    let normalized = normalize_content_server_url_strict(server_url, true)?;
-    let key = format!("{INCOMING_COVER_REPAIR_PREFIX}{normalized}");
+    let key = incoming_cover_repair_cache_key(server_url)?;
     let Some(raw) = read_cache_payload_in_conn(conn, &key).await? else {
         return Ok(None);
     };
-    match serde_json::from_str::<IncomingCoverRepairCacheDto>(&raw) {
-        Ok(mut parsed) => {
-            parsed.checked.retain(|item| !item.is_empty());
-            Ok(Some(parsed))
-        }
-        Err(_) => Ok(Some(IncomingCoverRepairCacheDto {
-            checked: Vec::new(),
-        })),
-    }
+    Ok(Some(decode_incoming_cover_repair_cache(&raw)))
 }
 
+#[cfg(test)]
 async fn write_incoming_cover_repair_cache_in_tx(
     conn: &mut SqliteConnection,
     server_url: &str,
     cache: &IncomingCoverRepairCacheDto,
 ) -> Result<(), String> {
-    let normalized = normalize_content_server_url_strict(server_url, true)?;
-    let key = format!("{INCOMING_COVER_REPAIR_PREFIX}{normalized}");
-    let payload = serde_json::to_string(cache)
-        .map_err(|err| format!("db content sync: encode incoming cover repair cache: {err}"))?;
+    let (key, payload) = encode_incoming_cover_repair_cache(server_url, cache)?;
     write_cache_payload_in_tx(conn, &key, &payload).await
 }
 
-async fn list_pending_renumber_reconciliations_in_conn(
-    conn: &mut SqliteConnection,
+fn decode_pending_renumber_reconciliations(
+    payloads: Vec<String>,
 ) -> Result<Vec<ServerChapterRenumberJobDto>, String> {
-    let payloads: Vec<String> = sqlx::query_scalar(
-        "SELECT payload FROM content_sync_cache \
-         WHERE cache_key LIKE ?1 AND json_extract(payload, '$.status') = 'pending' \
-         ORDER BY json_extract(payload, '$.createdAt'), cache_key",
-    )
-    .bind(format!("{SERVER_CHAPTER_RENUMBER_PREFIX}%"))
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(|err| format!("db content sync: list pending renumber reconciliations: {err}"))?;
-
     let mut out = Vec::with_capacity(payloads.len());
     for raw in payloads {
         let job: ServerChapterRenumberJobDto = serde_json::from_str(&raw).map_err(|_| {
@@ -2733,14 +2912,38 @@ async fn list_pending_renumber_reconciliations_in_conn(
     Ok(out)
 }
 
-async fn save_renumber_reconciliation_in_tx(
-    conn: &mut SqliteConnection,
+fn encode_renumber_reconciliation(
     job: &ServerChapterRenumberJobDto,
-) -> Result<(), String> {
+) -> Result<(String, String), String> {
     validate_server_chapter_renumber_job(job)?;
     let key = format!("{SERVER_CHAPTER_RENUMBER_PREFIX}{}", job.operation_id);
     let payload = serde_json::to_string(job)
         .map_err(|err| format!("db content sync: encode renumber reconciliation: {err}"))?;
+    Ok((key, payload))
+}
+
+#[cfg(test)]
+async fn list_pending_renumber_reconciliations_in_conn(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<ServerChapterRenumberJobDto>, String> {
+    let payloads: Vec<String> = sqlx::query_scalar(
+        "SELECT payload FROM content_sync_cache \
+         WHERE cache_key LIKE ?1 AND json_extract(payload, '$.status') = 'pending' \
+         ORDER BY json_extract(payload, '$.createdAt'), cache_key",
+    )
+    .bind(format!("{SERVER_CHAPTER_RENUMBER_PREFIX}%"))
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|err| format!("db content sync: list pending renumber reconciliations: {err}"))?;
+    decode_pending_renumber_reconciliations(payloads)
+}
+
+#[cfg(test)]
+async fn save_renumber_reconciliation_in_tx(
+    conn: &mut SqliteConnection,
+    job: &ServerChapterRenumberJobDto,
+) -> Result<(), String> {
+    let (key, payload) = encode_renumber_reconciliation(job)?;
     write_cache_payload_in_tx(conn, &key, &payload).await
 }
 
@@ -2750,12 +2953,14 @@ pub async fn db_content_sync_read_catalog_cache(
     server_url: String,
     read_mode: Option<ReadMode>,
 ) -> Result<Option<ContentCatalogCacheDto>, String> {
-    let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
-        .acquire()
-        .await
-        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
-    read_catalog_cache_in_conn(&mut conn, &server_url).await
+    let key = catalog_cache_key(&server_url)?;
+    let Some(raw) =
+        read_cache_payload_from_pool(db.pool_for(read_mode.unwrap_or(ReadMode::Committed)), &key)
+            .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(decode_catalog_cache(&raw)?))
 }
 
 #[tauri::command]
@@ -2764,18 +2969,8 @@ pub async fn db_content_sync_write_catalog_cache(
     server_url: String,
     cache: ContentCatalogCacheDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    with_write_tx(
-        db.writer(),
-        TxOptions {
-            publish_metadata: false,
-            notify_content_sync: false,
-            ..TxOptions::default()
-        },
-        move |conn, _ctx| {
-            Box::pin(async move { write_catalog_cache_in_tx(conn, &server_url, &cache).await })
-        },
-    )
-    .await
+    let (key, payload) = encode_catalog_cache(&server_url, &cache)?;
+    write_cache_payload_in_pool(db.inner(), key, payload).await
 }
 
 #[tauri::command]
@@ -2784,12 +2979,14 @@ pub async fn db_content_sync_read_work_cache(
     server_url: String,
     read_mode: Option<ReadMode>,
 ) -> Result<Option<WorkSyncCacheDto>, String> {
-    let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
-        .acquire()
-        .await
-        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
-    read_work_cache_in_conn(&mut conn, &server_url).await
+    let key = work_cache_key(&server_url)?;
+    let Some(raw) =
+        read_cache_payload_from_pool(db.pool_for(read_mode.unwrap_or(ReadMode::Committed)), &key)
+            .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(decode_work_cache(&raw)?))
 }
 
 #[tauri::command]
@@ -2798,18 +2995,8 @@ pub async fn db_content_sync_write_work_cache(
     server_url: String,
     cache: WorkSyncCacheDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    with_write_tx(
-        db.writer(),
-        TxOptions {
-            publish_metadata: false,
-            notify_content_sync: false,
-            ..TxOptions::default()
-        },
-        move |conn, _ctx| {
-            Box::pin(async move { write_work_cache_in_tx(conn, &server_url, &cache).await })
-        },
-    )
-    .await
+    let (key, payload) = encode_work_cache(&server_url, &cache)?;
+    write_cache_payload_in_pool(db.inner(), key, payload).await
 }
 
 #[tauri::command]
@@ -2818,12 +3005,14 @@ pub async fn db_content_sync_read_override_cache(
     server_url: String,
     read_mode: Option<ReadMode>,
 ) -> Result<Option<WorkOverrideSyncCacheDto>, String> {
-    let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
-        .acquire()
-        .await
-        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
-    read_override_cache_in_conn(&mut conn, &server_url).await
+    let key = override_cache_key(&server_url)?;
+    let Some(raw) =
+        read_cache_payload_from_pool(db.pool_for(read_mode.unwrap_or(ReadMode::Committed)), &key)
+            .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(decode_override_cache(&raw)?))
 }
 
 #[tauri::command]
@@ -2832,18 +3021,8 @@ pub async fn db_content_sync_write_override_cache(
     server_url: String,
     cache: WorkOverrideSyncCacheDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    with_write_tx(
-        db.writer(),
-        TxOptions {
-            publish_metadata: false,
-            notify_content_sync: false,
-            ..TxOptions::default()
-        },
-        move |conn, _ctx| {
-            Box::pin(async move { write_override_cache_in_tx(conn, &server_url, &cache).await })
-        },
-    )
-    .await
+    let (key, payload) = encode_override_cache(&server_url, &cache)?;
+    write_cache_payload_in_pool(db.inner(), key, payload).await
 }
 
 #[tauri::command]
@@ -2852,12 +3031,14 @@ pub async fn db_content_sync_read_work_deletion_exclusions(
     server_url: String,
     read_mode: Option<ReadMode>,
 ) -> Result<Option<BTreeMap<String, Option<i64>>>, String> {
-    let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
-        .acquire()
-        .await
-        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
-    read_work_deletion_exclusions_in_conn(&mut conn, &server_url).await
+    let key = work_deletion_exclusions_key(&server_url)?;
+    let Some(raw) =
+        read_cache_payload_from_pool(db.pool_for(read_mode.unwrap_or(ReadMode::Committed)), &key)
+            .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(decode_work_deletion_exclusions(&raw)?))
 }
 
 #[tauri::command]
@@ -2866,20 +3047,8 @@ pub async fn db_content_sync_write_work_deletion_exclusions(
     server_url: String,
     exclusions: BTreeMap<String, Option<i64>>,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    with_write_tx(
-        db.writer(),
-        TxOptions {
-            publish_metadata: false,
-            notify_content_sync: false,
-            ..TxOptions::default()
-        },
-        move |conn, _ctx| {
-            Box::pin(async move {
-                write_work_deletion_exclusions_in_tx(conn, &server_url, &exclusions).await
-            })
-        },
-    )
-    .await
+    let (key, payload) = encode_work_deletion_exclusions(&server_url, &exclusions)?;
+    write_cache_payload_in_pool(db.inner(), key, payload).await
 }
 
 #[tauri::command]
@@ -2888,12 +3057,14 @@ pub async fn db_content_sync_read_chapter_deletion_exclusions(
     server_url: String,
     read_mode: Option<ReadMode>,
 ) -> Result<Option<Vec<String>>, String> {
-    let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
-        .acquire()
-        .await
-        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
-    read_chapter_deletion_exclusions_in_conn(&mut conn, &server_url).await
+    let key = chapter_deletion_exclusions_key(&server_url)?;
+    let Some(raw) =
+        read_cache_payload_from_pool(db.pool_for(read_mode.unwrap_or(ReadMode::Committed)), &key)
+            .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(decode_chapter_deletion_exclusions(&raw)?))
 }
 
 #[tauri::command]
@@ -2902,20 +3073,8 @@ pub async fn db_content_sync_write_chapter_deletion_exclusions(
     server_url: String,
     exclusions: Vec<String>,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    with_write_tx(
-        db.writer(),
-        TxOptions {
-            publish_metadata: false,
-            notify_content_sync: false,
-            ..TxOptions::default()
-        },
-        move |conn, _ctx| {
-            Box::pin(async move {
-                write_chapter_deletion_exclusions_in_tx(conn, &server_url, &exclusions).await
-            })
-        },
-    )
-    .await
+    let (key, payload) = encode_chapter_deletion_exclusions(&server_url, &exclusions)?;
+    write_cache_payload_in_pool(db.inner(), key, payload).await
 }
 
 #[tauri::command]
@@ -2924,12 +3083,14 @@ pub async fn db_content_sync_read_novel_source(
     novel_id: i64,
     read_mode: Option<ReadMode>,
 ) -> Result<Option<ServerNovelSourceDto>, String> {
-    let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
-        .acquire()
-        .await
-        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
-    read_novel_source_in_conn(&mut conn, novel_id).await
+    let key = format!("{SERVER_NOVEL_SOURCE_PREFIX}{novel_id}");
+    let Some(raw) =
+        read_cache_payload_from_pool(db.pool_for(read_mode.unwrap_or(ReadMode::Committed)), &key)
+            .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(decode_novel_source(&raw)?))
 }
 
 #[tauri::command]
@@ -2938,18 +3099,8 @@ pub async fn db_content_sync_write_novel_source(
     novel_id: i64,
     source: ServerNovelSourceDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    with_write_tx(
-        db.writer(),
-        TxOptions {
-            publish_metadata: false,
-            notify_content_sync: false,
-            ..TxOptions::default()
-        },
-        move |conn, _ctx| {
-            Box::pin(async move { write_novel_source_in_tx(conn, novel_id, &source).await })
-        },
-    )
-    .await
+    let (key, payload) = encode_novel_source(novel_id, &source)?;
+    write_cache_payload_in_pool(db.inner(), key, payload).await
 }
 
 #[tauri::command]
@@ -2957,16 +3108,8 @@ pub async fn db_content_sync_remember_download_proof(
     db: State<'_, AppDatabase>,
     proof: ServerChapterDownloadProofDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    with_write_tx(
-        db.writer(),
-        TxOptions {
-            publish_metadata: false,
-            notify_content_sync: false,
-            ..TxOptions::default()
-        },
-        move |conn, _ctx| Box::pin(async move { remember_download_proof_in_tx(conn, &proof).await }),
-    )
-    .await
+    let (key, payload) = encode_download_proof(&proof)?;
+    write_cache_payload_in_pool(db.inner(), key, payload).await
 }
 
 #[tauri::command]
@@ -3002,12 +3145,19 @@ pub async fn db_content_sync_list_novel_migrations(
     include_completed: Option<bool>,
     read_mode: Option<ReadMode>,
 ) -> Result<Vec<PendingNovelMigrationDto>, String> {
-    let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
-        .acquire()
-        .await
-        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
-    list_novel_migrations_in_conn(&mut conn, &server_url, include_completed.unwrap_or(false)).await
+    if server_url.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let normalized = normalize_content_server_url_strict(&server_url, true)?;
+    let payloads: Vec<String> = sqlx::query_scalar(
+        "SELECT payload FROM content_sync_cache \
+         WHERE cache_key LIKE ?1 ORDER BY cache_key",
+    )
+    .bind(format!("{NOVEL_MIGRATION_CACHE_PREFIX}%"))
+    .fetch_all(db.pool_for(read_mode.unwrap_or(ReadMode::Committed)))
+    .await
+    .map_err(|err| format!("db content sync: list novel migrations: {err}"))?;
+    decode_novel_migrations(payloads, &normalized, include_completed.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -3015,16 +3165,8 @@ pub async fn db_content_sync_save_novel_migration(
     db: State<'_, AppDatabase>,
     job: PendingNovelMigrationDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    with_write_tx(
-        db.writer(),
-        TxOptions {
-            publish_metadata: false,
-            notify_content_sync: false,
-            ..TxOptions::default()
-        },
-        move |conn, _ctx| Box::pin(async move { save_novel_migration_in_tx(conn, job).await }),
-    )
-    .await
+    let (key, payload) = encode_novel_migration(job)?;
+    write_cache_payload_in_pool(db.inner(), key, payload).await
 }
 
 #[tauri::command]
@@ -3034,12 +3176,17 @@ pub async fn db_content_sync_read_completed_migration_reconciliation(
     operation_id: String,
     read_mode: Option<ReadMode>,
 ) -> Result<Option<CompletedNovelMigrationReconciliationDto>, String> {
-    let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
-        .acquire()
-        .await
-        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
-    read_completed_migration_reconciliation_in_conn(&mut conn, &server_url, &operation_id).await
+    let key = completed_migration_cache_key(&server_url, &operation_id)?;
+    let Some(raw) =
+        read_cache_payload_from_pool(db.pool_for(read_mode.unwrap_or(ReadMode::Committed)), &key)
+            .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(decode_completed_migration_reconciliation(
+        &raw,
+        &operation_id,
+    )?))
 }
 
 #[tauri::command]
@@ -3049,26 +3196,9 @@ pub async fn db_content_sync_write_completed_migration_reconciliation(
     operation_id: String,
     record: CompletedNovelMigrationReconciliationDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    with_write_tx(
-        db.writer(),
-        TxOptions {
-            publish_metadata: false,
-            notify_content_sync: false,
-            ..TxOptions::default()
-        },
-        move |conn, _ctx| {
-            Box::pin(async move {
-                write_completed_migration_reconciliation_in_tx(
-                    conn,
-                    &server_url,
-                    &operation_id,
-                    &record,
-                )
-                .await
-            })
-        },
-    )
-    .await
+    let (key, payload) =
+        encode_completed_migration_reconciliation(&server_url, &operation_id, &record)?;
+    write_cache_payload_in_pool(db.inner(), key, payload).await
 }
 
 #[tauri::command]
@@ -3077,12 +3207,14 @@ pub async fn db_content_sync_read_incoming_cover_repair_cache(
     server_url: String,
     read_mode: Option<ReadMode>,
 ) -> Result<Option<IncomingCoverRepairCacheDto>, String> {
-    let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
-        .acquire()
-        .await
-        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
-    read_incoming_cover_repair_cache_in_conn(&mut conn, &server_url).await
+    let key = incoming_cover_repair_cache_key(&server_url)?;
+    let Some(raw) =
+        read_cache_payload_from_pool(db.pool_for(read_mode.unwrap_or(ReadMode::Committed)), &key)
+            .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(decode_incoming_cover_repair_cache(&raw)))
 }
 
 #[tauri::command]
@@ -3091,20 +3223,8 @@ pub async fn db_content_sync_write_incoming_cover_repair_cache(
     server_url: String,
     cache: IncomingCoverRepairCacheDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    with_write_tx(
-        db.writer(),
-        TxOptions {
-            publish_metadata: false,
-            notify_content_sync: false,
-            ..TxOptions::default()
-        },
-        move |conn, _ctx| {
-            Box::pin(async move {
-                write_incoming_cover_repair_cache_in_tx(conn, &server_url, &cache).await
-            })
-        },
-    )
-    .await
+    let (key, payload) = encode_incoming_cover_repair_cache(&server_url, &cache)?;
+    write_cache_payload_in_pool(db.inner(), key, payload).await
 }
 
 #[tauri::command]
@@ -3112,12 +3232,16 @@ pub async fn db_content_sync_list_pending_renumber_reconciliations(
     db: State<'_, AppDatabase>,
     read_mode: Option<ReadMode>,
 ) -> Result<Vec<ServerChapterRenumberJobDto>, String> {
-    let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
-        .acquire()
-        .await
-        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
-    list_pending_renumber_reconciliations_in_conn(&mut conn).await
+    let payloads: Vec<String> = sqlx::query_scalar(
+        "SELECT payload FROM content_sync_cache \
+         WHERE cache_key LIKE ?1 AND json_extract(payload, '$.status') = 'pending' \
+         ORDER BY json_extract(payload, '$.createdAt'), cache_key",
+    )
+    .bind(format!("{SERVER_CHAPTER_RENUMBER_PREFIX}%"))
+    .fetch_all(db.pool_for(read_mode.unwrap_or(ReadMode::Committed)))
+    .await
+    .map_err(|err| format!("db content sync: list pending renumber reconciliations: {err}"))?;
+    decode_pending_renumber_reconciliations(payloads)
 }
 
 #[tauri::command]
@@ -3125,18 +3249,8 @@ pub async fn db_content_sync_save_renumber_reconciliation(
     db: State<'_, AppDatabase>,
     job: ServerChapterRenumberJobDto,
 ) -> Result<DbMutationEnvelope<()>, String> {
-    with_write_tx(
-        db.writer(),
-        TxOptions {
-            publish_metadata: false,
-            notify_content_sync: false,
-            ..TxOptions::default()
-        },
-        move |conn, _ctx| {
-            Box::pin(async move { save_renumber_reconciliation_in_tx(conn, &job).await })
-        },
-    )
-    .await
+    let (key, payload) = encode_renumber_reconciliation(&job)?;
+    write_cache_payload_in_pool(db.inner(), key, payload).await
 }
 
 #[tauri::command]
@@ -3148,7 +3262,7 @@ pub async fn db_content_sync_list_chapters(
     read_mode: Option<ReadMode>,
 ) -> Result<Vec<ContentSyncChapterDto>, String> {
     let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
+        .pool_for(read_mode.unwrap_or(ReadMode::Committed))
         .acquire()
         .await
         .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
@@ -3217,7 +3331,7 @@ pub async fn db_content_sync_can_upload_chapter(
          ) AS ready",
     )
     .bind(chapter_id)
-    .fetch_one(db.pool_for(read_mode.unwrap_or_default()))
+    .fetch_one(db.pool_for(read_mode.unwrap_or(ReadMode::Committed)))
     .await
     .map_err(|err| format!("db content sync: check can upload chapter: {err}"))?;
 
@@ -3304,7 +3418,7 @@ pub async fn db_content_sync_journal_head(
     read_mode: Option<ReadMode>,
 ) -> Result<i64, String> {
     sqlx::query_scalar("SELECT COALESCE(MAX(sequence), 0) AS sequence FROM content_sync_journal")
-        .fetch_one(db.pool_for(read_mode.unwrap_or_default()))
+        .fetch_one(db.pool_for(read_mode.unwrap_or(ReadMode::Committed)))
         .await
         .map_err(|err| format!("db content sync: read journal head: {err}"))
 }
@@ -3329,7 +3443,7 @@ pub async fn db_content_sync_read_journal(
     )
     .bind(after)
     .bind(through)
-    .fetch_all(db.pool_for(read_mode.unwrap_or_default()))
+    .fetch_all(db.pool_for(read_mode.unwrap_or(ReadMode::Committed)))
     .await
     .map_err(|err| format!("db content sync: read journal entries: {err}"))?;
 
@@ -3383,7 +3497,7 @@ pub async fn db_content_sync_is_migration_source_held(
     read_mode: Option<ReadMode>,
 ) -> Result<bool, String> {
     let mut conn = db
-        .pool_for(read_mode.unwrap_or_default())
+        .pool_for(read_mode.unwrap_or(ReadMode::Committed))
         .acquire()
         .await
         .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
@@ -4857,5 +4971,50 @@ mod tests {
                 .unwrap(),
             vec![renumber_job]
         );
+    }
+
+    #[tokio::test]
+    async fn committed_catalog_cache_reads_do_not_block_behind_active_writer_transaction() {
+        let test = open_test_db().await;
+        let server = "https://content.example";
+        let catalog = ContentCatalogCacheDto {
+            cursor: 9,
+            tombstones: BTreeMap::new(),
+            uploaded: BTreeMap::from([(
+                "[\"src\",\"/book\",\"/ch/1\"]".to_string(),
+                "a".repeat(64),
+            )]),
+            downloads: BTreeMap::from([("[\"src\",\"/book\",\"/ch/1\"]".to_string(), true)]),
+            excluded: vec![],
+            pending_uploads: vec![],
+            local_cursor: Some(4),
+            upload_conflict_policy: Some(UploadConflictPolicyDto::PreferComplete),
+            includes_incomplete_chapters: Some(true),
+            local_discovery_version: Some(1),
+        };
+        let (key, payload) = encode_catalog_cache(server, &catalog).unwrap();
+        write_cache_payload_in_pool(&test.db, key.clone(), payload)
+            .await
+            .unwrap();
+
+        let active_tx = test
+            .db
+            .writer()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .unwrap();
+
+        let raw = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            read_cache_payload_from_pool(test.db.pool_for(ReadMode::Committed), &key),
+        )
+        .await
+        .expect("committed catalog cache read must not block behind active writer transaction")
+        .unwrap()
+        .expect("stored catalog cache payload");
+        let decoded = decode_catalog_cache(&raw).unwrap();
+        assert_eq!(decoded, catalog);
+
+        active_tx.rollback().await.unwrap();
     }
 }

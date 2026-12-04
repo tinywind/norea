@@ -61,22 +61,24 @@ export interface CheckCandidate {
 
 export async function listCheckCandidates(
   activeSince: number | null = null,
+  readMode: DbReadMode = "committed",
 ): Promise<CheckCandidate[]> {
   return invokeDbQuery<CheckCandidate[]>("db_novel_freshness_list_candidates", {
     activeSince,
-    mode: "queued",
+    mode: readMode,
   });
 }
 
 /** Checks each source started since `sinceSeconds`, for the per-source hourly budget. */
 export async function countRecentChecksBySource(
   sinceSeconds: number,
+  readMode: DbReadMode = "committed",
 ): Promise<Map<string, number>> {
   const rows = await invokeDbQuery<Array<{ pluginId: string; count: number }>>(
     "db_novel_freshness_count_recent_by_source",
     {
       sinceSeconds,
-      mode: "queued",
+      mode: readMode,
     },
   );
   return new Map(rows.map((row) => [row.pluginId, row.count]));

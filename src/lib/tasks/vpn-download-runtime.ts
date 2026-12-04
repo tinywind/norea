@@ -20,7 +20,7 @@ import { downloadRecovery, downloadRecoveryKey, type DownloadRecoveryJob } from 
 import { androidCloseVpnDownloadWorker, androidConfigureVpnDownloadWorker, androidShowVpnDownloadWorker } from "../android-scraper";
 import { describeError } from "../errors";
 import { isAbortError } from "../abort";
-import { ChapterStorageError } from "../chapter-storage-error";
+import { ChapterStorageError, waitForTransientDatabaseRetry } from "../chapter-storage-error";
 import { tryDownloadServerChapter } from "../content-sync/novel-source";
 import { getChapterDownloadFailure } from "../../db/queries/chapter-download-failure";
 import { pluginManager } from "../plugins/manager";
@@ -284,13 +284,16 @@ async function disconnectWorker(worker: VpnDownloadWorkerRef): Promise<void> {
 }
 
 async function persistVpnDownload<T>(operation: string, run: () => Promise<T>): Promise<T> {
-  try { return await run(); }
-  catch (error) {
-    if (isAbortError(error)) throw error;
-    const failure = new ChapterStorageError(operation, error);
-    taskScheduler.reportDownloadFailure(failure);
-    holdVpnDownloadsForStorageFailure();
-    throw failure;
+  for (let attempt = 0; ; attempt += 1) {
+    try { return await run(); }
+    catch (error) {
+      if (await waitForTransientDatabaseRetry(error, attempt)) continue;
+      if (isAbortError(error)) throw error;
+      const failure = new ChapterStorageError(operation, error);
+      taskScheduler.reportDownloadFailure(failure);
+      holdVpnDownloadsForStorageFailure();
+      throw failure;
+    }
   }
 }
 

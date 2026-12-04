@@ -88,12 +88,12 @@ export async function checkNovelIfStale(
   options: { nowMs?: number; onStart?: () => void } = {},
 ): Promise<boolean> {
   const nowMs = options.nowMs ?? Date.now();
-  const novel = await getNovelById(novelId);
+  const novel = await getNovelById(novelId, "committed");
   if (!novel || novel.isLocal || novel.path.startsWith("norea-folder:") || !isNetworkOnline()) return false;
   if (useLibraryStore.getState().skipCompletedChecks && isNovelCompleted(novel)) return false;
   if (!novel.inLibrary && !await readServerNovelSource(novelId)) return false;
   const nowSeconds = Math.floor(nowMs / 1000);
-  const lastCheckedAt = (await getNovelFreshness(novelId))?.lastCheckedAt ?? null;
+  const lastCheckedAt = (await getNovelFreshness(novelId, "committed"))?.lastCheckedAt ?? null;
   if (lastCheckedAt !== null && nowSeconds - lastCheckedAt < STALE_ON_OPEN_SECONDS) return false;
   if (((await countRecentChecksBySource(nowSeconds - HOUR_SECONDS)).get(novel.pluginId) ?? 0) >= SOURCE_CHECKS_PER_HOUR) return false;
   await pluginManager.loadInstalledFromDb();

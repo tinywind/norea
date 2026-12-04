@@ -82,9 +82,44 @@ describe("classifyDownloadFailure", () => {
   it.each([
     new Error("chapter_content_save: write failed: No space left on device (os error 28)"),
     new Error("error returned from database: (code: 13) database or disk is full"),
+    new ChapterStorageError("Read chapter novel", new Error("database disk image is malformed")),
+    new ChapterStorageError("Write chapter", new Error("Permission denied (os error 13)")),
+    new ChapterStorageError("Write chapter", new Error("SQLITE_IOERR: disk I/O error")),
+    new ChapterStorageError("Read chapter novel", new Error("pool timed out while disk is full")),
     new ChapterMediaFinalizationError(new Error("rename failed")),
   ])("treats %s as a storage failure", (error) => {
     expect(classifyDownloadFailure(error).failureClass).toBe("storage");
+  });
+
+  it.each([
+    [
+      "wrapped SQLite pool timeout",
+      new ChapterStorageError(
+        "Read chapter novel",
+        new Error("db novel: acquire connection: pool timed out while waiting for an open connection"),
+      ),
+    ],
+    [
+      "wrapped SQLITE_BUSY",
+      new ChapterStorageError(
+        "Read chapter state",
+        new Error("error returned from database: (code: 5) database is locked"),
+      ),
+    ],
+    [
+      "wrapped SQLITE_LOCKED",
+      new ChapterStorageError(
+        "Read chapter state",
+        new Error("error returned from database: (code: 6) database table is locked"),
+      ),
+    ],
+    [
+      "stringified ChapterStorageError pool timeout summary",
+      "Chapter storage failed during Read chapter novel: db novel: acquire connection: pool timed out while waiting for an open connection",
+    ],
+  ])("classifies %s as transient instead of a global storage failure", (_, error) => {
+    expect(classifyDownloadFailure(error).failureClass).toBe("transient");
+    expect(isImmediateSourceStopFailure(error)).toBe(false);
   });
 
   it("keeps missing images that will not heal as incomplete media", () => {

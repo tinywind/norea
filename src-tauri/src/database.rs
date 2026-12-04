@@ -281,7 +281,7 @@ async fn open_sqlite_pools(path: &Path) -> Result<(SqlitePool, SqlitePool), sqlx
         .busy_timeout(Duration::from_millis(DB_BUSY_TIMEOUT_MS));
     let writer = sqlite_pool_options().connect_with(options.clone()).await?;
     let reader = SqlitePoolOptions::new()
-        .max_connections(2)
+        .max_connections(4)
         .connect_with(options.read_only(true))
         .await?;
     Ok((writer, reader))
@@ -534,7 +534,7 @@ pub async fn open_and_migrate_pools(path: &Path) -> Result<AppDatabase, String> 
         .journal_mode(SqliteJournalMode::Wal)
         .busy_timeout(Duration::from_millis(DB_BUSY_TIMEOUT_MS));
     let reader = match SqlitePoolOptions::new()
-        .max_connections(2)
+        .max_connections(4)
         .connect_with(reader_options)
         .await
     {

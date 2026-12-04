@@ -1144,6 +1144,12 @@ pub(crate) fn vpn_verdict_pool<R: Runtime>(app: &AppHandle<R>) -> Result<SqliteP
         .ok_or_else(|| "app database is not initialized for saved VPN profiles".to_string())
 }
 
+pub(crate) fn vpn_verdict_reader_pool<R: Runtime>(app: &AppHandle<R>) -> Result<SqlitePool, String> {
+    app.try_state::<AppDatabase>()
+        .map(|db| db.reader().clone())
+        .ok_or_else(|| "app database is not initialized for saved VPN profiles".to_string())
+}
+
 pub(crate) async fn get_vpn_gate_server_verdict(
     pool: &SqlitePool,
     ip: &str,

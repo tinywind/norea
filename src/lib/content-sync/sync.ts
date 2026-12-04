@@ -359,6 +359,7 @@ async function uploadLocalContent({
     cache.localDiscoveryVersion = LOCAL_CONTENT_DISCOVERY_VERSION;
     cache.tombstones = {};
     await saveCatalog(server, cache);
+    let catalogDirty = false;
     let processed = 0;
     let uploaded = 0;
     const total = pending.size;
@@ -388,6 +389,7 @@ async function uploadLocalContent({
           delete cache.downloads[id];
           if (row && isDeletedWork(row)) delete cache.uploaded[id];
           pending.delete(id);
+          catalogDirty = true;
           processed++;
           reportProgress();
           continue;
@@ -407,6 +409,7 @@ async function uploadLocalContent({
           if (lookup?.available && existing && (conflictPolicy === "keep-server" || (conflictPolicy === "prefer-complete" && existing.complete))) {
             cache.downloads[id] = true;
             pending.delete(id);
+            catalogDirty = true;
             continue;
           }
           if (!lookup && !sourceDownloads.has(id)) {
@@ -437,6 +440,7 @@ async function uploadLocalContent({
             uploaded++;
             cache.downloads[id] = true;
             pending.delete(id);
+            catalogDirty = true;
           });
         } catch (error) {
           if (signal?.aborted) throw error;
@@ -446,6 +450,7 @@ async function uploadLocalContent({
           assertDevice(server, token);
           if (isUnreadyPartialChapterSnapshotError(error)) {
             pending.delete(id);
+            catalogDirty = true;
             continue;
           }
           failures.push(`${row.novelName} / ${row.chapterName}: ${error instanceof Error ? error.message : String(error)}`);
@@ -456,18 +461,22 @@ async function uploadLocalContent({
             pending.delete(id);
             delete cache.downloads[id];
             delete cache.uploaded[id];
+            catalogDirty = true;
           }
           processed++;
           reportProgress();
-          if (processed % 25 === 0) {
+          if (catalogDirty && processed % 25 === 0) {
             cache.pendingUploads = [...pending];
             await saveCatalog(server, cache);
+            catalogDirty = false;
           }
         }
       }
     } finally {
-      cache.pendingUploads = [...pending];
-      await saveCatalog(server, cache);
+      if (catalogDirty) {
+        cache.pendingUploads = [...pending];
+        await saveCatalog(server, cache);
+      }
     }
     if (failures.length) throw new Error(failures.join("\n"));
   });
