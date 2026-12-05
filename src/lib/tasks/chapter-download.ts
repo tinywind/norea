@@ -25,6 +25,7 @@ import { withChapterDownloadWrite } from "../chapter-download-writes";
 import {
   ChapterStorageError,
   isChapterStorageError,
+  retryTransientDatabaseOperation,
   withChapterStorageOperation,
 } from "../chapter-storage-error";
 import { isHttpNotFoundError } from "../http/status-error";
@@ -1329,6 +1330,7 @@ function enqueueChapterDownloadForExecutor(
   }
   const sourceName = job.pluginName?.trim() || job.pluginId;
   let sourcePluginId = job.pluginId;
+  let latestChapterPath: string | undefined;
   const recoveryPolicy = options.recoveryPolicy ?? (options.persistBeforeStart !== false ? getDownloadRecoveryPolicy() : undefined);
   let recoveryProfile = options.recoveryProfile;
   const sourceCooldownKey = options.vpnWorker?.rangeId ?? job.pluginId;
@@ -1356,10 +1358,11 @@ function enqueueChapterDownloadForExecutor(
     kind: "chapter.download",
     ...(!options.vpnWorker ? {
       retryManually: () => {
-        downloadRecovery.resume(sourcePluginId, new Set([downloadRecoveryKey(job)]));
-        if (isTauriRuntime()) forgetFailures([job.id]);
+        const currentJob = latestChapterPath ? chapterDownloadStorageJob(job, latestChapterPath) : job;
+        downloadRecovery.resume(sourcePluginId, new Set([downloadRecoveryKey(currentJob)]));
+        if (isTauriRuntime()) forgetFailures([currentJob.id]);
         return enqueueChapterDownload(explicitChapterDownloadJob(withoutRetryTime(
-          serverChapterMissing ? { ...job, sourceFallback: true } : job,
+          serverChapterMissing ? { ...currentJob, sourceFallback: true } : currentJob,
         )));
       },
       ...(job.retryAt ? { notBefore: job.retryAt } : {}),
@@ -1431,6 +1434,7 @@ function enqueueChapterDownloadForExecutor(
           signal.throwIfAborted();
           if (!chapter) throw missingLocalChapterError(job);
           chapterForAttempt = chapter;
+          latestChapterPath = chapter.path;
           sourcePluginId = job.pluginId;
           const storageJob = chapterDownloadStorageJob(job, chapter.path);
           const downloadFromServer = async (): Promise<boolean> => {
@@ -1526,6 +1530,7 @@ function enqueueChapterDownloadForExecutor(
           const refreshed = await withChapterDownloadWrite(job.id, signal, () => getChapterById(job.id));
           if (!refreshed) throw missingLocalChapterError(job);
           chapter = refreshed;
+          latestChapterPath = refreshed.path;
         }
         const contentType = normalizeChapterContentType(
           (chapter.compositionSource ? sourceJob.contentType : undefined) ??
@@ -1829,7 +1834,8 @@ function enqueueChapterDownloadForExecutor(
       if (!options.vpnWorker && isTauriRuntime()) {
         if (isTaskUserCancelledError(error)) forgetFailures([job.id]);
         else if (!isAbortError(error)) {
-          settleFailedChapterDownload(job, queueOwnerId, error, sourcePluginId);
+          const currentJob = latestChapterPath ? chapterDownloadStorageJob(job, latestChapterPath) : job;
+          settleFailedChapterDownload(currentJob, queueOwnerId, error, sourcePluginId);
           return;
         }
       }
@@ -1946,13 +1952,100 @@ function failedChapterMediaRepairJob(jobJson: string): ChapterMediaRepairJob | n
   };
 }
 
-/** Manual "Retry all": clears the recorded failures and queues each chapter for an explicit attempt. */
+const RETRY_CATALOG_CONCURRENCY = 16;
+
+async function reconcileFailedChapterDownloadJobs(
+  candidates: readonly ChapterDownloadJob[],
+  loadNovel: (novelId: number) => Promise<Awaited<ReturnType<typeof getNovelById>>>,
+): Promise<ChapterDownloadJob[]> {
+  const reconciled: ChapterDownloadJob[] = [];
+  for (let index = 0; index < candidates.length; index += RETRY_CATALOG_CONCURRENCY) {
+    const chunk = candidates.slice(index, index + RETRY_CATALOG_CONCURRENCY);
+    const resolved = await Promise.all(
+      chunk.map(async (job): Promise<ChapterDownloadJob | null> => {
+        const chapter = await retryTransientDatabaseOperation(() =>
+          getChapterById(job.id, "committed"),
+        );
+        if (!chapter || chapter.isDownloaded) return null;
+        const novel = await loadNovel(chapter.novelId);
+        if (!novel) return null;
+        const samePlugin = novel.pluginId === job.pluginId;
+        const sameNovel = novel.id === job.novelId;
+        const pluginName = samePlugin
+          ? (novel.pluginName ?? job.pluginName)
+          : (novel.pluginName ?? undefined);
+        const novelName = sameNovel ? (job.novelName ?? novel.name) : novel.name;
+        const next: ChapterDownloadJob = {
+          ...job,
+          pluginId: novel.pluginId,
+          chapterPath: chapter.path,
+          chapterName: chapter.name || job.chapterName,
+          contentType: normalizeChapterContentType(
+            chapter.sourceContentType ?? chapter.contentType ?? job.contentType,
+          ),
+          novelId: novel.id,
+          novelName,
+          novelPath: novel.path,
+        };
+        if (pluginName) next.pluginName = pluginName;
+        else delete next.pluginName;
+        if (chapter.chapterNumber != null) next.chapterNumber = chapter.chapterNumber;
+        return next;
+      }),
+    );
+    for (const item of resolved) {
+      if (item) reconciled.push(item);
+    }
+  }
+  return reconciled;
+}
+
+async function reconcileFailedChapterMediaRepairJobs(
+  candidates: readonly ChapterMediaRepairJob[],
+  loadNovel: (novelId: number) => Promise<Awaited<ReturnType<typeof getNovelById>>>,
+): Promise<ChapterMediaRepairJob[]> {
+  const reconciled: ChapterMediaRepairJob[] = [];
+  for (let index = 0; index < candidates.length; index += RETRY_CATALOG_CONCURRENCY) {
+    const chunk = candidates.slice(index, index + RETRY_CATALOG_CONCURRENCY);
+    const resolved = await Promise.all(
+      chunk.map(async (job): Promise<ChapterMediaRepairJob | null> => {
+        const chapter = await retryTransientDatabaseOperation(() =>
+          getChapterById(job.id, "committed"),
+        );
+        if (!chapter) return null;
+        const novel = await loadNovel(chapter.novelId);
+        if (!novel) return null;
+        const samePlugin = novel.pluginId === job.pluginId;
+        const sameNovel = novel.id === job.novelId;
+        const pluginName = samePlugin
+          ? (novel.pluginName ?? job.pluginName)
+          : (novel.pluginName ?? undefined);
+        const novelName = sameNovel ? (job.novelName ?? novel.name) : novel.name;
+        const next: ChapterMediaRepairJob = {
+          ...job,
+          pluginId: novel.pluginId,
+          novelId: novel.id,
+          ...(novelName ? { novelName } : {}),
+        };
+        if (pluginName) next.pluginName = pluginName;
+        else delete next.pluginName;
+        return next;
+      }),
+    );
+    for (const item of resolved) {
+      if (item) reconciled.push(item);
+    }
+  }
+  return reconciled;
+}
+
+/** Manual "Retry all": reconciles failed jobs against the local catalog, clears recorded failures, and queues remaining attempts. */
 export async function retryFailedChapterDownloads(chapterIds: readonly number[]): Promise<number> {
   const wanted = new Set(chapterIds);
   const failures = getChapterDownloadFailureSnapshot().filter(
     (row) => wanted.has(row.chapterId) && !isServerChapterMissingWithoutSourceFailure(row.messageSummary),
   );
-  const jobs = failures
+  const parsedJobs = failures
     .map((row) => {
       const job = failedChapterDownloadJob(row.jobJson);
       return job && isServerChapterMissingFailure(row.messageSummary)
@@ -1960,12 +2053,26 @@ export async function retryFailedChapterDownloads(chapterIds: readonly number[])
         : job;
     })
     .filter((job): job is ChapterDownloadJob => job !== null);
-  const repairJobs = failures
+  const parsedRepairJobs = failures
     .map((row) => failedChapterMediaRepairJob(row.jobJson))
     .filter((job): job is ChapterMediaRepairJob => job !== null);
+  const clearedIds = [...parsedJobs.map((job) => job.id), ...parsedRepairJobs.map((job) => job.id)];
+  const novelsById = new Map<number, Promise<Awaited<ReturnType<typeof getNovelById>>>>();
+  const loadNovel = (novelId: number) => {
+    let pending = novelsById.get(novelId);
+    if (!pending) {
+      pending = retryTransientDatabaseOperation(() => getNovelById(novelId, "committed"));
+      novelsById.set(novelId, pending);
+    }
+    return pending;
+  };
+  const [jobs, repairJobs] = await Promise.all([
+    reconcileFailedChapterDownloadJobs(parsedJobs, loadNovel),
+    reconcileFailedChapterMediaRepairJobs(parsedRepairJobs, loadNovel),
+  ]);
   const retriedIds = [...jobs.map((job) => job.id), ...repairJobs.map((job) => job.id)];
   const storageRetry = getChapterDownloadFailureSnapshot().some(row => wanted.has(row.chapterId) && row.failureClass === "storage");
-  await forgetChapterDownloadFailures(retriedIds);
+  await forgetChapterDownloadFailures(clearedIds);
   if (retriedIds.length > 0) {
     downloadRecovery.resume(undefined, new Set([...jobs, ...repairJobs].map(downloadRecoveryKey)));
   }

@@ -20,7 +20,7 @@ import { downloadRecovery, downloadRecoveryKey, type DownloadRecoveryJob } from 
 import { androidCloseVpnDownloadWorker, androidConfigureVpnDownloadWorker, androidShowVpnDownloadWorker } from "../android-scraper";
 import { describeError } from "../errors";
 import { isAbortError } from "../abort";
-import { ChapterStorageError, waitForTransientDatabaseRetry } from "../chapter-storage-error";
+import { ChapterStorageError, isChapterStorageError, waitForTransientDatabaseRetry } from "../chapter-storage-error";
 import { tryDownloadServerChapter } from "../content-sync/novel-source";
 import { getChapterDownloadFailure } from "../../db/queries/chapter-download-failure";
 import { pluginManager } from "../plugins/manager";
@@ -283,12 +283,21 @@ async function disconnectWorker(worker: VpnDownloadWorkerRef): Promise<void> {
   }
 }
 
+const RECOVERED_CHAPTER_PATH_PREFIX = "norea-folder:";
+const VPN_PLAN_VALIDATION_ERROR =
+  /^(?:A selected chapter is missing from its source work catalog\.|A new VPN download plan must start at revision zero\.|A VPN download plan requires at least one selected chapter\.|Invalid VPN download |VPN (?:jobs (?:must cover|contain)|range (?:contains|must preserve|is reversed)|ranges are not in canonical catalog order|download (?:chapter \d+ source\/work path|source\/work identity|job belongs))|Download queue chapter \d+ ownership differs|Queued chapter \d+ (?:already has a download owner|is missing, stale or changed owners)|Pending (?:VPN )?chapter \d+ (?:is missing or was cancelled|content payload changed during VPN enrollment|changed owners)|Chapter \d+ (?:has a different pending download owner|already has another VPN owner|conflicts with an existing download owner|no longer has ordinary ownership))/;
+
+function isVpnPlanValidationError(error: unknown): boolean {
+  if (error == null || isAbortError(error) || isChapterStorageError(error)) return false;
+  return VPN_PLAN_VALIDATION_ERROR.test(describeError(error));
+}
+
 async function persistVpnDownload<T>(operation: string, run: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     try { return await run(); }
     catch (error) {
       if (await waitForTransientDatabaseRetry(error, attempt)) continue;
-      if (isAbortError(error)) throw error;
+      if (isAbortError(error) || isVpnPlanValidationError(error)) throw error;
       const failure = new ChapterStorageError(operation, error);
       taskScheduler.reportDownloadFailure(failure);
       holdVpnDownloadsForStorageFailure();
@@ -1156,16 +1165,32 @@ function prepareDraft(draft: PendingDraft): Promise<void> {
   draft.preparation ??= (async () => {
     const catalog = await persistVpnDownload("loading VPN chapters", () => listChaptersByNovel(draft.work.novelId));
     if (drafts.get(draft.work.id) !== draft || draft.cancelling) return;
+    const catalogById = new Map(catalog.map(chapter => [chapter.id, chapter]));
     const selected = new Set(draft.jobs.map(job => job.id));
     const selectedChapterIds = catalog.filter(chapter => selected.has(chapter.id)).map(chapter => chapter.id);
     if (selected.size !== selectedChapterIds.length) throw new Error("A selected chapter is missing from its source work catalog.");
+    draft.jobs = draft.jobs.map(job => {
+      const chapter = catalogById.get(job.id);
+      return chapter && typeof chapter.path === "string" && chapter.path !== "" &&
+        job.chapterPath !== chapter.path &&
+        job.chapterPath.startsWith(RECOVERED_CHAPTER_PATH_PREFIX) &&
+        !chapter.path.startsWith(RECOVERED_CHAPTER_PATH_PREFIX)
+        ? { ...job, chapterPath: chapter.path }
+        : job;
+    });
     draft.work = { ...draft.work, chapters: catalog.map(({ id, name, chapterNumber }) => ({ id, name, chapterNumber })), selectedChapterIds };
     publish();
   })().catch(error => {
     draft.preparation = undefined;
     if (drafts.get(draft.work.id) === draft && !draft.cancelling) {
-      draft.work = { ...draft.work, phase: "failed", error: describeError(error) };
-      publish();
+      if (isVpnPlanValidationError(error) && !draft.starting) {
+        void cancelVpnDownloadDraft(draft.work.id)
+          .catch(report)
+          .finally(() => { report(error); });
+      } else {
+        draft.work = { ...draft.work, phase: "failed", error: describeError(error) };
+        publish();
+      }
     }
     throw error;
   });
@@ -1239,6 +1264,13 @@ export async function startVpnDownloadDraft(draftId: string, assignments?: reado
     drafts.delete(draftId); batch.draftIds.delete(draftId);
     publish({ chapterLabels: { ...snapshot.chapterLabels, [id]: Object.fromEntries(draft.work.chapters.map(chapter => [chapter.id, chapter.name])) } });
     syncBatches();
+  } catch (error) {
+    if (isVpnPlanValidationError(error) && drafts.get(draftId) === draft && !draft.cancelling) {
+      draft.starting = false;
+      await cancelVpnDownloadDraft(draftId).catch(report);
+      report(error);
+    }
+    throw error;
   } finally {
     draft.starting = false;
   }

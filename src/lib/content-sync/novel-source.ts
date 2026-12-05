@@ -77,6 +77,7 @@ export async function listServerChapterAvailability(source: ServerNovelSource, s
  * while it waits, so its lookup gets the ordinary request time instead of the short lookup bound.
  */
 const DECIMAL_CHAPTER_NUMBER_PATTERN = /^\d+(?:\.\d+)?$/;
+const RECOVERED_CHAPTER_PATH_PREFIX = "norea-folder:";
 const BOUND_WORK_LOOKUP_SECONDS = 30;
 const SERVER_FAILURE_COOLDOWN_MS = 30_000;
 const unavailableServers = new Map<string, number>();
@@ -153,7 +154,15 @@ export async function tryDownloadServerChapter(
   if (!serverUrl) return false;
   const novel = await withChapterStorageOperation("load server work", () => getNovelById(novelId, "committed"), { signal });
   if (!chapter || !novel) throw new Error("Content server chapter no longer exists locally.");
-  if (novel.pluginId !== job.pluginId || chapter.path !== job.chapterPath) {
+  const chapterPathMatches =
+    chapter.path === job.chapterPath ||
+    (job.chapterPath.startsWith(RECOVERED_CHAPTER_PATH_PREFIX) &&
+      !chapter.path.startsWith(RECOVERED_CHAPTER_PATH_PREFIX));
+  if (
+    novel.pluginId !== job.pluginId ||
+    (job.novelId !== undefined && chapter.novelId !== job.novelId) ||
+    !chapterPathMatches
+  ) {
     throw new Error("Content server download identity does not match the local chapter.");
   }
   const allowSourceFallback = options.sourceFallback !== false;

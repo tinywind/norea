@@ -662,4 +662,76 @@ describe("server-first download boundaries", () => {
       target: entry.manifest.identity,
     });
   });
+
+  it("reconciles a persisted norea-folder job path when the same local chapter migrated to a source path", async () => {
+    settings.serverUrl = "http://configured";
+    const migratedJob = { id: 7, novelId: 3, pluginId: "source-a", chapterPath: "norea-folder:7" };
+    vi.mocked(getChapterById).mockResolvedValue({
+      id: 7,
+      novelId: 3,
+      path: "/chapter/7",
+      chapterNumber: "7",
+      position: 7,
+    } as never);
+    vi.mocked(getNovelById).mockResolvedValue({
+      id: 3,
+      pluginId: "source-a",
+      path: "/novel/a",
+      name: "A work",
+    } as never);
+
+    expect(await tryDownloadServerChapter(migratedJob)).toBe(true);
+    expect(contentServerRequest).toHaveBeenCalledWith(
+      "http://configured",
+      expect.stringContaining("chapterPath=%2Fchapter%2F7"),
+      { token: "device-key", signal: expect.any(AbortSignal) },
+    );
+    expect(downloadServerChapterFromServer).toHaveBeenCalledExactlyOnceWith(entry, "http://configured", {
+      token: "device-key",
+      target: entry.manifest.identity,
+    });
+  });
+
+  it.each([
+    [
+      "cross-plugin mismatch",
+      { id: 7, novelId: 3, pluginId: "source-other", chapterPath: "norea-folder:7" },
+      { id: 7, novelId: 3, path: "/chapter/7", chapterNumber: "7", position: 7 },
+      { id: 3, pluginId: "source-a", path: "/novel/a", name: "A work" },
+    ],
+    [
+      "cross-work mismatch",
+      { id: 7, novelId: 99, pluginId: "source-a", chapterPath: "norea-folder:7" },
+      { id: 7, novelId: 3, path: "/chapter/7", chapterNumber: "7", position: 7 },
+      { id: 3, pluginId: "source-a", path: "/novel/a", name: "A work" },
+    ],
+    [
+      "different source paths",
+      { id: 7, novelId: 3, pluginId: "source-a", chapterPath: "/chapter/old" },
+      { id: 7, novelId: 3, path: "/chapter/7", chapterNumber: "7", position: 7 },
+      { id: 3, pluginId: "source-a", path: "/novel/a", name: "A work" },
+    ],
+    [
+      "different folder aliases",
+      { id: 7, novelId: 3, pluginId: "source-a", chapterPath: "norea-folder:7" },
+      { id: 7, novelId: 3, path: "norea-folder:8", chapterNumber: "8", position: 8 },
+      { id: 3, pluginId: "source-a", path: "/novel/a", name: "A work" },
+    ],
+    [
+      "reverse source-to-folder transition",
+      { id: 7, novelId: 3, pluginId: "source-a", chapterPath: "/chapter/7" },
+      { id: 7, novelId: 3, path: "norea-folder:7", chapterNumber: "7", position: 7 },
+      { id: 3, pluginId: "source-a", path: "/novel/a", name: "A work" },
+    ],
+  ])("rejects local chapter identity mismatch for %s", async (_label, candidateJob, localChapter, localNovel) => {
+    settings.serverUrl = "http://configured";
+    vi.mocked(getChapterById).mockResolvedValue(localChapter as never);
+    vi.mocked(getNovelById).mockResolvedValue(localNovel as never);
+
+    await expect(tryDownloadServerChapter(candidateJob)).rejects.toThrow(
+      "Content server download identity does not match the local chapter.",
+    );
+    expect(contentServerRequest).not.toHaveBeenCalled();
+    expect(downloadServerChapterFromServer).not.toHaveBeenCalled();
+  });
 });
