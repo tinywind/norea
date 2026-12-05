@@ -23,6 +23,7 @@ import { isAbortError } from "../abort";
 import { ChapterStorageError, isChapterStorageError, waitForTransientDatabaseRetry } from "../chapter-storage-error";
 import { tryDownloadServerChapter } from "../content-sync/novel-source";
 import { getChapterDownloadFailure } from "../../db/queries/chapter-download-failure";
+import { excludeChaptersFromDownloadGoals } from "../../db/queries/novel-download-goal";
 import { pluginManager } from "../plugins/manager";
 import { releaseVpnDownloadPlanLocalWorkScans } from "./chapter-download";
 import { isNetworkOnline, useNetworkStore } from "../network";
@@ -449,6 +450,7 @@ const adapter: VpnDownloadRuntime = {
   },
   clearChapterFailure: chapterId => persistVpnDownload("clearing a chapter failure", () => forgetChapterDownloadFailures([chapterId])),
   clearChapterFailures: chapterIds => persistVpnDownload("clearing chapter failures", () => forgetChapterDownloadFailures(chapterIds)),
+  excludeFromDownloadGoals: chapterIds => persistVpnDownload("excluding skipped chapters from download goals", () => excludeChaptersFromDownloadGoals(chapterIds)),
   reportFailure: (error, sourceId, worker) => taskScheduler.reportDownloadFailure(error, sourceId, worker),
   loadChapterFailure: async job => {
     const failure = await persistVpnDownload("loading a chapter failure", () => getChapterDownloadFailure(job.id));

@@ -121,7 +121,7 @@ export async function listGoalNovelIdsForDownloadScope(
 }
 
 /**
- * Keeps chapters the user deleted or cancelled out of future automatic work, including after policy changes.
+ * Keeps chapters the user deleted, cancelled, or skipped out of future automatic work, including after policy changes.
  * Chapters that no longer exist are skipped.
  */
 export async function excludeChaptersFromDownloadGoals(
