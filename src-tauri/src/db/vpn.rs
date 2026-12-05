@@ -17,6 +17,11 @@ const MAX_CHAPTER_TITLE_BYTES: usize = 8 * 1024;
 const MAX_CHAPTER_URL_BYTES: usize = 32 * 1024;
 const MAX_ROUTE_QUERY_ROWS: usize = 500;
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+const RECOVERED_PATH_PREFIX: &str = "norea-folder:";
+
+fn is_migrated_recovered_path(stored: &str, catalog: &str) -> bool {
+    stored.starts_with(RECOVERED_PATH_PREFIX) && !catalog.starts_with(RECOVERED_PATH_PREFIX)
+}
 
 fn vpn_tx_options() -> TxOptions {
     TxOptions {
@@ -711,12 +716,17 @@ impl ChapterDownloadJobDto {
     }
 
     fn enrollment_contract_matches(&self, other: &Self) -> bool {
+        let novel_path_matches = self.novel_path == other.novel_path
+            || matches!(
+                (self.novel_path.as_deref(), other.novel_path.as_deref()),
+                (Some(stored), Some(catalog)) if is_migrated_recovered_path(stored, catalog)
+            );
         self.plugin_name == other.plugin_name
             && self.chapter_name == other.chapter_name
             && self.chapter_number == other.chapter_number
             && self.content_type == other.content_type
             && self.novel_name == other.novel_name
-            && self.novel_path == other.novel_path
+            && novel_path_matches
             && self.priority == other.priority
             && self.title == other.title
     }
@@ -1311,7 +1321,7 @@ pub async fn list_vpn_download_plans(
 pub async fn create_vpn_download_plan(
     db: &AppDatabase,
     plan: VpnDownloadPlanDto,
-    jobs: Vec<ChapterDownloadJobDto>,
+    mut jobs: Vec<ChapterDownloadJobDto>,
 ) -> Result<DbMutationEnvelope<()>, String> {
     let plan_payload = serialize_checked(&plan, "VPN download plan")?;
     if plan.revision != 0 {
@@ -1349,15 +1359,35 @@ pub async fn create_vpn_download_plan(
     with_write_tx(db.writer(), vpn_tx_options(), move |conn, _ctx| {
         Box::pin(async move {
             let (novel_path, chapters) = publication_catalog(conn, &plan).await?;
-            for job in &jobs {
+            for job in &mut jobs {
                 let catalog_chapter = &chapters[&job.id()];
-                if job.chapter_path() != catalog_chapter.path
-                    || job.novel_path().is_some_and(|path| path != novel_path)
-                {
-                    return Err(format!(
-                        "VPN download chapter {} source/work path does not match its catalog.",
-                        job.id()
-                    ));
+                let mut mutated = false;
+                if job.chapter_path() != catalog_chapter.path {
+                    if is_migrated_recovered_path(job.chapter_path(), &catalog_chapter.path) {
+                        job.chapter_path = catalog_chapter.path.clone();
+                        mutated = true;
+                    } else {
+                        return Err(format!(
+                            "VPN download chapter {} source/work path does not match its catalog.",
+                            job.id()
+                        ));
+                    }
+                }
+                if let Some(path) = job.novel_path() {
+                    if path != novel_path {
+                        if is_migrated_recovered_path(path, &novel_path) {
+                            job.novel_path = Some(novel_path.clone());
+                            mutated = true;
+                        } else {
+                            return Err(format!(
+                                "VPN download chapter {} source/work path does not match its catalog.",
+                                job.id()
+                            ));
+                        }
+                    }
+                }
+                if mutated {
+                    job.validate()?;
                 }
             }
 
@@ -1401,12 +1431,14 @@ pub async fn create_vpn_download_plan(
                     ));
                 };
                 let pending = parse_stored_chapter_download_job(row.chapter_id, &row.job_json)?;
+                let pending_chapter_path_matches = pending.chapter_path() == job.chapter_path()
+                    || is_migrated_recovered_path(pending.chapter_path(), job.chapter_path());
                 if pending.vpn_batch_id() != Some(plan.batch_id.as_str())
                     || pending.vpn_plan_id().is_some()
                     || pending.vpn_range_id().is_some()
                     || pending.plugin_id() != job.plugin_id()
                     || pending.novel_id() != job.novel_id()
-                    || pending.chapter_path() != job.chapter_path()
+                    || !pending_chapter_path_matches
                 {
                     return Err(format!(
                         "Chapter {} has a different pending download owner.",
@@ -1464,6 +1496,73 @@ pub async fn create_vpn_download_plan(
     .await
 }
 
+async fn reconcile_recovered_range_jobs_in_conn(
+    conn: &mut SqliteConnection,
+    plan: &VpnDownloadPlanDto,
+    jobs: &mut [ChapterDownloadJobDto],
+) -> Result<(), String> {
+    let Some(novel_path) = sqlx::query_scalar::<_, String>(
+        "SELECT path FROM novel WHERE id = ?1 AND plugin_id = ?2 AND is_local = 0",
+    )
+    .bind(plan.novel_id)
+    .bind(&plan.plugin_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|err| format!("read source novel: {err}"))?
+    else {
+        return Ok(());
+    };
+
+    let recovered_chapter_ids: Vec<i64> = jobs
+        .iter()
+        .filter(|job| job.chapter_path().starts_with(RECOVERED_PATH_PREFIX))
+        .map(ChapterDownloadJobDto::id)
+        .collect();
+
+    let mut chapter_paths: HashMap<i64, String> = HashMap::with_capacity(recovered_chapter_ids.len());
+    let chunk_size = MAX_ROUTE_QUERY_ROWS - 1;
+    for chunk in recovered_chapter_ids.chunks(chunk_size) {
+        let mut builder = QueryBuilder::<Sqlite>::new(
+            "SELECT id, path FROM chapter WHERE novel_id = ",
+        );
+        builder.push_bind(plan.novel_id);
+        builder.push(" AND id IN (");
+        let mut separated = builder.separated(",");
+        for &id in chunk {
+            separated.push_bind(id);
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<(i64, String)> = builder
+            .build_query_as()
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|err| format!("read catalog chapter paths: {err}"))?;
+        for (id, path) in rows {
+            chapter_paths.insert(id, path);
+        }
+    }
+
+    for job in jobs.iter_mut() {
+        let mut mutated = false;
+        if let Some(catalog_path) = chapter_paths.get(&job.id()) {
+            if is_migrated_recovered_path(job.chapter_path(), catalog_path) {
+                job.chapter_path = catalog_path.clone();
+                mutated = true;
+            }
+        }
+        if let Some(path) = job.novel_path() {
+            if is_migrated_recovered_path(path, &novel_path) {
+                job.novel_path = Some(novel_path.clone());
+                mutated = true;
+            }
+        }
+        if mutated {
+            job.validate()?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn get_vpn_download_range_jobs(
     db: &AppDatabase,
     plan_id: &str,
@@ -1498,6 +1597,15 @@ pub async fn get_vpn_download_range_jobs(
         let job = parse_stored_chapter_download_job(row.chapter_id, &row.job_json)?;
         assert_job_owner(&job, &plan, range)?;
         jobs.push(job);
+    }
+    let has_recovered_path = jobs.iter().any(|job| {
+        job.chapter_path().starts_with(RECOVERED_PATH_PREFIX)
+            || job
+                .novel_path()
+                .is_some_and(|path| path.starts_with(RECOVERED_PATH_PREFIX))
+    });
+    if has_recovered_path {
+        reconcile_recovered_range_jobs_in_conn(&mut tx, &plan, &mut jobs).await?;
     }
     Ok(jobs)
 }
@@ -2657,6 +2765,100 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(get_vpn_gate_server_verdict(pool, "vpn.example.test").await.unwrap(), None);
+
+        test_db.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn reconciles_migrated_norea_folder_paths_during_plan_creation_and_range_reads() {
+        let test_db = open_test_db().await;
+        let db = &test_db.db;
+        seed_catalog(db).await;
+
+        let plan = sample_plan();
+        // Pending queue rows saved before catalog migration still carry norea-folder:* paths.
+        let mut migrated_jobs = sample_jobs(&plan);
+        for job in &mut migrated_jobs {
+            job.vpn_batch_id = Some("batch-1".to_string());
+            let mut pending = job.clone();
+            pending.vpn_plan_id = None;
+            pending.vpn_range_id = None;
+            pending.chapter_path = format!("norea-folder:{}", job.id());
+            pending.novel_path = Some("norea-folder:work".to_string());
+            sqlx::query(
+                "INSERT INTO chapter_download_queue (chapter_id, job_json, created_at_ms, updated_at_ms, leased_at_ms, attempt_count)
+                 VALUES (?1, ?2, 10, 20, NULL, 0)",
+            )
+            .bind(job.id())
+            .bind(serde_json::to_string(&pending).unwrap())
+            .execute(db.writer())
+            .await
+            .unwrap();
+
+            // Simulate both un-upgraded and pre-upgraded caller payloads.
+            if job.id() == 31 || job.id() == 4 {
+                job.chapter_path = format!("norea-folder:{}", job.id());
+                job.novel_path = Some("norea-folder:work".to_string());
+            }
+        }
+
+        create_vpn_download_plan(db, plan.clone(), migrated_jobs)
+            .await
+            .unwrap();
+
+        let lane_a = get_vpn_download_range_jobs(db, "plan-1", "lane-a", ReadMode::Committed)
+            .await
+            .unwrap();
+        assert_eq!(lane_a[0].chapter_path(), "/31");
+        assert_eq!(lane_a[0].novel_path(), Some("/work"));
+        assert_eq!(lane_a[1].chapter_path(), "/22");
+        assert_eq!(lane_a[1].novel_path(), Some("/work"));
+
+        // Non-folder path mismatches are still rejected strictly.
+        let mut wrong_plan = sample_plan();
+        wrong_plan.id = "plan-wrong".to_string();
+        wrong_plan.batch_id = "batch-wrong".to_string();
+        wrong_plan.ranges = vec![VpnDownloadRangeStateDto {
+            id: "lane-wrong".to_string(),
+            profile_id: None,
+            profile_hash: None,
+            chapter_ids: vec![7],
+            selected_chapter_ids: vec![7],
+            start_chapter_id: 7,
+            end_chapter_id: 7,
+            checkpoint: 0,
+            phase: VpnDownloadRangePhaseDto::Paused,
+            user_paused: false,
+            pause_reason: None,
+            attempted_profile_ids: Vec::new(),
+            consumed_reallow_revisions: None,
+            attempt_profile_id: None,
+            generation: 0,
+            challenge: None,
+        }];
+        let mut wrong_jobs = sample_jobs(&wrong_plan);
+        wrong_jobs[0].chapter_path = "/wrong/7".to_string();
+        let err = create_vpn_download_plan(db, wrong_plan, wrong_jobs)
+            .await
+            .unwrap_err();
+        assert!(err.contains("source/work path does not match its catalog"));
+
+        // Existing persisted VPN plan whose queue job_json had norea-folder:* before chapter migration.
+        let mut stale_stored = lane_a[0].clone();
+        stale_stored.chapter_path = "norea-folder:31".to_string();
+        stale_stored.novel_path = Some("norea-folder:work".to_string());
+        sqlx::query("UPDATE chapter_download_queue SET job_json = ?1 WHERE chapter_id = 31")
+            .bind(serde_json::to_string(&stale_stored).unwrap())
+            .execute(db.writer())
+            .await
+            .unwrap();
+
+        let refreshed_lane_a =
+            get_vpn_download_range_jobs(db, "plan-1", "lane-a", ReadMode::Committed)
+                .await
+                .unwrap();
+        assert_eq!(refreshed_lane_a[0].chapter_path(), "/31");
+        assert_eq!(refreshed_lane_a[0].novel_path(), Some("/work"));
 
         test_db.db.close().await;
     }

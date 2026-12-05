@@ -3010,4 +3010,101 @@ describe("automatic VPN candidate discovery tracking", () => {
       await runtime.cancelVpnDownloadRun().catch(() => undefined);
     }
   });
+
+  it("contains deterministic db_vpn_plan_create catalog validation errors without global stop or Resume deadlock", async () => {
+    const runtime = await import("./vpn-download-runtime");
+    const goodCatalog = [101, 102].map(id => ({ id, name: `Good ${id}`, chapterNumber: `${id}`, path: `/good/${id}` }));
+    const staleCatalog = [201].map(id => ({ id, name: `Stale ${id}`, chapterNumber: `${id}`, path: `/stale/${id}` }));
+    boundary.catalog.mockImplementation(async (novelId: number) => (novelId === 10 ? goodCatalog : staleCatalog));
+    const defaultCreatePlan = boundary.createPlan.getMockImplementation()!;
+    let staleAttempts = 0;
+    boundary.createPlan.mockImplementation(async (plan: VpnDownloadPlan, planJobs: readonly ChapterDownloadJob[]) => {
+      if (plan.novelId === 20) {
+        staleAttempts += 1;
+        throw new Error("VPN download chapter 201 source/work path does not match its catalog.");
+      }
+      return defaultCreatePlan(plan, planJobs);
+    });
+
+    const goodJobs: ChapterDownloadJob[] = [
+      { id: 101, pluginId: "source-test", novelId: 10, novelName: "Good Work", novelPath: "/good", chapterPath: "/good/101", title: "Good 101" },
+    ];
+    const staleJobs: ChapterDownloadJob[] = [
+      { id: 201, pluginId: "source-test", novelId: 20, novelName: "Stale Work", novelPath: "/old", chapterPath: "/old/201", title: "Stale 201" },
+    ];
+
+    try {
+      await runtime.startVpnDownloadRun({ workerCount: 2, captchaPolicy: "pause", cloudflarePolicy: "pause" });
+      const goodBatch = interceptChapterDownloadBatch({ jobs: goodJobs, title: "Good Work" })!;
+      await goodBatch.materialized;
+      await vi.waitFor(() => expect(boundary.complete.has(101)).toBe(true));
+
+      const staleBatch = interceptChapterDownloadBatch({ jobs: staleJobs, title: "Stale Work" })!;
+      await staleBatch.materialized;
+      await vi.waitFor(() => expect(staleAttempts).toBe(1));
+      await vi.waitFor(() => expect(runtime.getVpnDownloadRuntimeSnapshot().drafts).toEqual([]));
+
+      // Deterministic catalog validation error must NOT escalate to ChapterStorageError / global stop.
+      expect(boundary.globalError).toBeUndefined();
+      expect(boundary.reportFailure).not.toHaveBeenCalled();
+      expect(runtime.getVpnDownloadRuntimeSnapshot().run?.status).toBe("running");
+      expect(runtime.getVpnDownloadRuntimeSnapshot().error).toContain("source/work path does not match its catalog");
+      // The active healthy work keeps running undisturbed.
+      expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]?.ranges[0]?.phase).toBe("running");
+      // Poison draft ownership and pending queue row are evicted cleanly.
+      expect(boundary.pendingJobs.has(201)).toBe(false);
+      expect(runtime.getVpnDownloadRuntimeSnapshot().ownedChapterIds).not.toContain(201);
+      await expect(staleBatch.promise).resolves.toMatchObject({ total: 1, succeeded: 0, cancelled: 1 });
+
+      // Pausing and clicking Resume downloads does not re-attempt the evicted poison draft or deadlock.
+      await runtime.pauseVpnDownloadRun();
+      await runtime.resumeVpnDownloadRun();
+      await tick();
+      expect(staleAttempts).toBe(1);
+      expect(boundary.globalError).toBeUndefined();
+      expect(runtime.getVpnDownloadRuntimeSnapshot().run?.status).toBe("running");
+    } finally {
+      await runtime.cancelVpnDownloadRun().catch(() => undefined);
+    }
+  });
+
+  it("evicts a draft whose selected chapter is missing from its catalog without global stop or Resume deadlock", async () => {
+    const runtime = await import("./vpn-download-runtime");
+    boundary.catalog.mockResolvedValue([{ id: 8, name: "Title 8", chapterNumber: "8", path: "/chapter/8" }]);
+    try {
+      await runtime.startVpnDownloadRun({ workerCount: 1, captchaPolicy: "pause", cloudflarePolicy: "pause" });
+      const batch = interceptChapterDownloadBatch({
+        jobs: [{ id: 999, pluginId: "source-test", novelId: 10, novelName: "Work", chapterPath: "/chapter/999", title: "Deleted 999" }],
+        title: "Missing chapter",
+      })!;
+      await batch.materialized;
+      await vi.waitFor(() => expect(runtime.getVpnDownloadRuntimeSnapshot().drafts).toEqual([]));
+      expect(boundary.globalError).toBeUndefined();
+      expect(boundary.reportFailure).not.toHaveBeenCalled();
+      expect(boundary.pendingJobs.has(999)).toBe(false);
+      await expect(batch.promise).resolves.toMatchObject({ total: 1, succeeded: 0, cancelled: 1 });
+    } finally {
+      await runtime.cancelVpnDownloadRun().catch(() => undefined);
+    }
+  });
+
+  it("reconciles migrated norea-folder chapter paths during VPN draft preparation before plan creation", async () => {
+    const runtime = await import("./vpn-download-runtime");
+    boundary.catalog.mockResolvedValue([
+      { id: 8, name: "Chapter 8", chapterNumber: "8", path: "/work/8/" },
+    ]);
+    try {
+      await runtime.startVpnDownloadRun({ workerCount: 1, captchaPolicy: "pause", cloudflarePolicy: "pause" });
+      const batch = interceptChapterDownloadBatch({
+        jobs: [{ id: 8, pluginId: "source-test", novelId: 10, novelName: "Work", chapterPath: "norea-folder:8", title: "Chapter 8" }],
+        title: "Migrated work",
+      })!;
+      await batch.materialized;
+      await vi.waitFor(() => expect(boundary.createPlan).toHaveBeenCalledOnce());
+      const [, createdJobs] = boundary.createPlan.mock.calls[0] as [VpnDownloadPlan, ChapterDownloadJob[]];
+      expect(createdJobs[0]?.chapterPath).toBe("/work/8/");
+    } finally {
+      await runtime.cancelVpnDownloadRun().catch(() => undefined);
+    }
+  });
 });

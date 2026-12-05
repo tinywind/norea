@@ -4782,4 +4782,239 @@ describe("composed chapter source routing", () => {
       await Promise.allSettled(handles.map(handle => handle.promise));
     }
   });
+
+  it("refreshes stale norea-folder jobJson from the local catalog on Retry all and skips downloaded or deleted chapters", async () => {
+    const interceptedJobs: ChapterDownloadJob[] = [];
+    const { installChapterDownloadBatchInterceptor: installInterceptor } = await import(
+      "./chapter-download-batch-interceptor"
+    );
+    installInterceptor({
+      enqueue: () => null,
+      enqueueChapter: (job) => {
+        interceptedJobs.push(job);
+        return { id: `vpn-${job.id}`, promise: Promise.resolve() };
+      },
+      cancel: () => false,
+    });
+    vi.mocked(getChapterById).mockImplementation(async (chapterId: number) => {
+      if (chapterId === 7) {
+        return {
+          id: 7,
+          novelId: 11,
+          path: "/work/7/",
+          name: "Chapter 7 Migrated",
+          chapterNumber: "7",
+          position: 7,
+          isDownloaded: false,
+          sourceContentType: "html",
+          contentType: "html",
+        } as never;
+      }
+      if (chapterId === 8) {
+        return {
+          id: 8,
+          novelId: 11,
+          path: "/work/8/",
+          name: "Chapter 8 Already Downloaded",
+          chapterNumber: "8",
+          position: 8,
+          isDownloaded: true,
+          sourceContentType: "html",
+          contentType: "html",
+        } as never;
+      }
+      if (chapterId === 9) return null;
+      return null;
+    });
+    vi.mocked(getNovelById).mockResolvedValue({
+      id: 11,
+      pluginId: "source-migrated",
+      pluginName: "Migrated Source",
+      sourceNovelId: "work-11",
+      path: "/work/",
+      name: "Migrated Work",
+      cover: null,
+      summary: null,
+      author: null,
+      artist: null,
+      status: null,
+      genres: null,
+      rating: null,
+      inLibrary: true,
+      isLocal: false,
+      createdAt: 1,
+      updatedAt: 1,
+      libraryAddedAt: 1,
+      lastReadAt: null,
+      statusOverride: null,
+    });
+    failureMocks.snapshot.mockReturnValue([
+      {
+        chapterId: 7,
+        pluginId: "source-a",
+        failureClass: "content",
+        messageSummary: "Old failure",
+        challengeUrl: null,
+        attempts: 1,
+        nextRetryAt: null,
+        updatedAt: 1,
+        jobJson: JSON.stringify({
+          id: 7,
+          pluginId: "source-a",
+          pluginName: "Source A",
+          novelId: 11,
+          novelName: "Work",
+          novelPath: "norea-folder:work",
+          chapterPath: "norea-folder:7",
+          chapterName: "Old 7",
+          title: "Chapter 7",
+        }),
+      },
+      {
+        chapterId: 8,
+        pluginId: "source-a",
+        failureClass: "content",
+        messageSummary: "Old failure",
+        challengeUrl: null,
+        attempts: 1,
+        nextRetryAt: null,
+        updatedAt: 1,
+        jobJson: JSON.stringify({
+          id: 8,
+          pluginId: "source-a",
+          novelId: 11,
+          novelPath: "norea-folder:work",
+          chapterPath: "norea-folder:8",
+          title: "Chapter 8",
+        }),
+      },
+      {
+        chapterId: 9,
+        pluginId: "source-a",
+        failureClass: "content",
+        messageSummary: "Old failure",
+        challengeUrl: null,
+        attempts: 1,
+        nextRetryAt: null,
+        updatedAt: 1,
+        jobJson: JSON.stringify({
+          id: 9,
+          pluginId: "source-a",
+          novelId: 11,
+          novelPath: "norea-folder:work",
+          chapterPath: "norea-folder:9",
+          title: "Chapter 9",
+        }),
+      },
+    ]);
+
+    const { retryFailedChapterDownloads } = await import("./chapter-download");
+    expect(await retryFailedChapterDownloads([7, 8, 9])).toBe(1);
+    expect(failureMocks.forget).toHaveBeenCalledWith([7, 8, 9]);
+    expect(interceptedJobs).toEqual([
+      expect.objectContaining({
+        id: 7,
+        pluginId: "source-migrated",
+        pluginName: "Migrated Source",
+        novelId: 11,
+        novelPath: "/work/",
+        chapterPath: "/work/7/",
+        chapterName: "Chapter 7 Migrated",
+        chapterNumber: "7",
+        contentType: "html",
+        priority: "user",
+      }),
+    ]);
+  });
+
+  it("drops deleted media repair chapters on Retry all while still clearing their failure rows", async () => {
+    vi.mocked(getChapterById).mockImplementation(async (chapterId: number) => {
+      if (chapterId === 12) {
+        return {
+          id: 12,
+          novelId: 11,
+          path: "/work/12/",
+          name: "Chapter 12",
+          chapterNumber: "12",
+          position: 12,
+          isDownloaded: true,
+          sourceContentType: "html",
+          contentType: "html",
+        } as never;
+      }
+      return null;
+    });
+    vi.mocked(getNovelById).mockResolvedValue({
+      id: 11,
+      pluginId: "source-b",
+      pluginName: "Source B",
+      sourceNovelId: "work-11",
+      path: "/work/",
+      name: "Work",
+      cover: null,
+      summary: null,
+      author: null,
+      artist: null,
+      status: null,
+      genres: null,
+      rating: null,
+      inLibrary: true,
+      isLocal: false,
+      createdAt: 1,
+      updatedAt: 1,
+      libraryAddedAt: 1,
+      lastReadAt: null,
+      statusOverride: null,
+    });
+    failureMocks.snapshot.mockReturnValue([
+      {
+        chapterId: 12,
+        pluginId: "source-a",
+        failureClass: "media-incomplete",
+        messageSummary: "Offline download is incomplete: 1 asset failed.",
+        challengeUrl: null,
+        attempts: 1,
+        nextRetryAt: null,
+        updatedAt: 1,
+        jobJson: JSON.stringify({
+          id: 12,
+          pluginId: "source-a",
+          novelId: 11,
+          novelName: "Work",
+          chapterPath: "norea-folder:12",
+          repairMedia: true,
+          title: "Repair Chapter 12",
+        }),
+      },
+      {
+        chapterId: 13,
+        pluginId: "source-a",
+        failureClass: "media-incomplete",
+        messageSummary: "Offline download is incomplete: 1 asset failed.",
+        challengeUrl: null,
+        attempts: 1,
+        nextRetryAt: null,
+        updatedAt: 1,
+        jobJson: JSON.stringify({
+          id: 13,
+          pluginId: "source-a",
+          novelId: 11,
+          novelName: "Work",
+          chapterPath: "norea-folder:13",
+          repairMedia: true,
+          title: "Repair Deleted Chapter 13",
+        }),
+      },
+    ]);
+
+    const { retryFailedChapterDownloads } = await import("./chapter-download");
+    const callsBefore = schedulerMocks.enqueueSource.mock.calls.length;
+    expect(await retryFailedChapterDownloads([12, 13])).toBe(1);
+    expect(failureMocks.forget).toHaveBeenCalledWith([12, 13]);
+    expect(schedulerMocks.enqueueSource.mock.calls.length).toBe(callsBefore + 1);
+    expect(schedulerMocks.enqueueSource.mock.calls[callsBefore]![0]).toMatchObject({
+      kind: "chapter.repairMedia",
+      subject: { chapterId: 12, novelId: 11, pluginId: "source-b" },
+    });
+  });
 });
