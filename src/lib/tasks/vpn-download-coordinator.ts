@@ -84,6 +84,8 @@ export interface VpnDownloadRuntime {
   recordChapterFailure(job: ChapterDownloadJob, error: unknown): Promise<VpnDownloadChapterFailure>;
   clearChapterFailure(chapterId: number): Promise<void>;
   clearChapterFailures?(chapterIds: readonly number[]): Promise<void>;
+  /** Persists download-goal exclusions for user-skipped chapters before clearing their failures. */
+  excludeFromDownloadGoals?(chapterIds: readonly number[]): Promise<void>;
   reportFailure(error: unknown, sourceId?: string, worker?: VpnDownloadWorkerRef): void;
   cancelTask(taskId: string): void | Promise<void>;
   waitForTask(taskId: string, worker: VpnDownloadWorkerRef): Promise<void>;
@@ -575,7 +577,7 @@ export class VpnDownloadCoordinator {
     if (firstError !== undefined) throw firstError;
   }
 
-  /** Settles the failing chapter at a chapter-failed range's checkpoint, clears its failure/recovery state, and resumes remaining chapters. */
+  /** Settles the failing chapter at a chapter-failed range's checkpoint, excludes it from automatic download goals, clears its failure/recovery state, and resumes remaining chapters. */
   skipFailedChapter(planId: string, rangeId: string): Promise<void> {
     return this.skipFailedChapters([{ planId, rangeId }]);
   }
@@ -760,9 +762,10 @@ export class VpnDownloadCoordinator {
         }
       }
     } finally {
-      if (settledChapterIds.length > 0) {
+      const uniqueSettledChapterIds = [...new Set(settledChapterIds)];
+      if (uniqueSettledChapterIds.length > 0) {
         try {
-          this.runtime.forgetRecovery?.(settledChapterIds);
+          this.runtime.forgetRecovery?.(uniqueSettledChapterIds);
         } catch (recoveryError) {
           recordError(recoveryError);
         }
@@ -774,11 +777,22 @@ export class VpnDownloadCoordinator {
           recordError(recoveryError);
         }
       }
-      if (settledChapterIds.length > 0) {
-        try {
-          await this.clearChapterFailures(settledChapterIds);
-        } catch (clearError) {
-          recordError(clearError);
+      if (uniqueSettledChapterIds.length > 0) {
+        let excluded = true;
+        if (this.runtime.excludeFromDownloadGoals) {
+          try {
+            await this.runtime.excludeFromDownloadGoals(uniqueSettledChapterIds);
+          } catch (excludeError) {
+            excluded = false;
+            recordError(excludeError);
+          }
+        }
+        if (excluded) {
+          try {
+            await this.clearChapterFailures(uniqueSettledChapterIds);
+          } catch (clearError) {
+            recordError(clearError);
+          }
         }
       }
       if (options.canContinue?.() !== false) {

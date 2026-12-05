@@ -110,6 +110,7 @@ class Runtime implements VpnDownloadRuntime {
 
   async clearChapterFailure(chapterId: number): Promise<void> { this.storedChapterFailures.delete(chapterId); }
   clearChapterFailures?: VpnDownloadRuntime["clearChapterFailures"];
+  excludeFromDownloadGoals?: VpnDownloadRuntime["excludeFromDownloadGoals"];
 
   async loadChapterFailure(job: ChapterDownloadJob): Promise<VpnDownloadChapterFailure | undefined> {
     return copy(this.storedChapterFailures.get(job.id));
@@ -4703,6 +4704,112 @@ describe("parallel multi-worker concurrency with recovery fixes", () => {
         expect(current(coordinator, "r1").phase).toBe("completed");
         expect(current(coordinator, "r2").phase).toBe("completed");
       });
+    } finally {
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("excludes skipped chapters before clearing failures and publishing, deduplicating across duplicate plans without affecting resume", async () => {
+    const runtime = new Runtime();
+    runtime.online = false;
+    const order: string[] = [];
+    const excludeGate = deferred<void>();
+    const excludeEntered = deferred<void>();
+    const excludeSpy = vi.fn(async (chapterIds: readonly number[]) => {
+      order.push(`exclude-start:${chapterIds.join(",")}`);
+      excludeEntered.resolve(undefined);
+      await excludeGate.promise;
+      order.push(`exclude-done:${chapterIds.join(",")}`);
+    });
+    const clearBatchSpy = vi.fn(async (chapterIds: readonly number[]) => {
+      order.push(`clear:${chapterIds.join(",")}`);
+      for (const id of chapterIds) runtime.storedChapterFailures.delete(id);
+    });
+    const forgetRecoverySpy = vi.fn((chapterIds: readonly number[]) => {
+      order.push(`forget-recovery:${chapterIds.join(",")}`);
+    });
+    runtime.excludeFromDownloadGoals = excludeSpy;
+    runtime.clearChapterFailures = clearBatchSpy;
+    runtime.forgetRecovery = forgetRecoverySpy;
+
+    const dupPlanOne = plan([{ ...range("dup-1", "a", [9, 2]), phase: "paused", pauseReason: "chapter-failed", generation: 1 }], "dup-plan-1");
+    const dupPlanTwo = plan([{ ...range("dup-2", "a", [9]), phase: "paused", pauseReason: "chapter-failed", generation: 1 }], "dup-plan-2");
+    const otherPlan = { ...plan([{ ...range("other-1", "a", [12]), phase: "paused", pauseReason: "chapter-failed", generation: 1 }], "other-plan"), novelId: 20 };
+    const resumePlan = { ...plan([{ ...range("res-1", "a", [15]), phase: "paused", pauseReason: "chapter-failed", generation: 1 }], "resume-plan"), novelId: 30 };
+    runtime.storedChapterFailures.set(9, { failureClass: "content", nextRetryAt: null });
+    runtime.storedChapterFailures.set(12, { failureClass: "content", nextRetryAt: null });
+    runtime.storedChapterFailures.set(15, { failureClass: "content", nextRetryAt: null });
+    runtime.seed(dupPlanOne);
+    runtime.seed(dupPlanTwo);
+    runtime.seed(otherPlan);
+    runtime.seed(resumePlan);
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    await coordinator.restore();
+    const unsubscribe = coordinator.subscribe(() => { order.push("publish"); });
+    try {
+      const skipPromise = coordinator.skipFailedChapters([
+        { planId: "dup-plan-1", rangeId: "dup-1" },
+        { planId: "dup-plan-2", rangeId: "dup-2" },
+        { planId: "other-plan", rangeId: "other-1" },
+      ]);
+      await excludeEntered.promise;
+      // Neither failure clearing nor snapshot publication may run before exclusions commit.
+      expect(clearBatchSpy).not.toHaveBeenCalled();
+      expect(runtime.storedChapterFailures.has(9)).toBe(true);
+      expect(runtime.storedChapterFailures.has(12)).toBe(true);
+      expect(order).not.toContain("publish");
+
+      excludeGate.resolve(undefined);
+      await skipPromise;
+
+      expect(excludeSpy).toHaveBeenCalledExactlyOnceWith([9, 12]);
+      expect(clearBatchSpy).toHaveBeenCalledExactlyOnceWith([9, 12]);
+      expect(forgetRecoverySpy).toHaveBeenCalledExactlyOnceWith([9, 12]);
+      expect(order).toEqual([
+        "forget-recovery:9,12",
+        "exclude-start:9,12",
+        "exclude-done:9,12",
+        "clear:9,12",
+        "publish",
+      ]);
+      expect(runtime.storedChapterFailures.has(9)).toBe(false);
+      expect(runtime.storedChapterFailures.has(12)).toBe(false);
+
+      // Resuming a failed range clears its failure to retry it without excluding it from download goals.
+      excludeSpy.mockClear();
+      await coordinator.resumeRange("resume-plan", "res-1");
+      expect(excludeSpy).not.toHaveBeenCalled();
+      expect(runtime.storedChapterFailures.has(15)).toBe(false);
+    } finally {
+      unsubscribe();
+      await coordinator.stopAutomatic();
+    }
+  });
+
+  it("preserves persisted chapter failures when download-goal exclusion persistence fails during skip", async () => {
+    const runtime = new Runtime();
+    runtime.online = false;
+    const clearBatchSpy = vi.fn(async (chapterIds: readonly number[]) => {
+      for (const id of chapterIds) runtime.storedChapterFailures.delete(id);
+    });
+    const excludeSpy = vi.fn(async () => {
+      throw new Error("SQLite disk full");
+    });
+    runtime.clearChapterFailures = clearBatchSpy;
+    runtime.excludeFromDownloadGoals = excludeSpy;
+
+    const value = plan([{ ...range("a", "a", [9, 2]), phase: "paused", pauseReason: "chapter-failed", generation: 1 }]);
+    runtime.storedChapterFailures.set(9, { failureClass: "content", nextRetryAt: null });
+    runtime.seed(value);
+
+    const coordinator = new VpnDownloadCoordinator(runtime);
+    await coordinator.restore();
+    try {
+      await expect(coordinator.skipFailedChapter(value.id, "a")).rejects.toThrow("SQLite disk full");
+      expect(excludeSpy).toHaveBeenCalledExactlyOnceWith([9]);
+      expect(clearBatchSpy).not.toHaveBeenCalled();
+      expect(runtime.storedChapterFailures.has(9)).toBe(true);
     } finally {
       await coordinator.stopAutomatic();
     }

@@ -13,6 +13,7 @@ const boundary = vi.hoisted(() => ({
   profiles: vi.fn(), status: vi.fn(), recoveryStopped: vi.fn(() => false), connect: vi.fn(), disconnect: vi.fn(),
   stop: vi.fn(), restart: vi.fn(), createPlan: vi.fn(), updatePlan: vi.fn(), cancelPlan: vi.fn(), cancelTask: vi.fn(),
   settleTask: vi.fn(), restoreEffects: [] as string[], reportFailure: vi.fn(), forgetFailures: vi.fn(),
+  excludeGoalChapters: vi.fn(), excludedGoalChapters: new Set<number>(),
   chapterFailures: new Map<number, { failureClass: "content"; nextRetryAt: null }>(), globalError: undefined as string | undefined,
   pendingJobs: new Map<number, ChapterDownloadJob>(), handover: vi.fn(), persistPending: vi.fn(), cancelOrdinary: vi.fn(), discardOrdinary: vi.fn(),
   requestEnqueue: vi.fn(), automatic: vi.fn(), finder: vi.fn(), testCandidate: vi.fn(), recordResult: vi.fn(),
@@ -45,6 +46,9 @@ vi.mock("./vpn-download-ranges", async importOriginal => ({
 }));
 vi.mock("../../db/queries/chapter", () => ({ listChaptersByNovel: boundary.catalog }));
 vi.mock("../../db/queries/chapter-download-failure", () => ({ getChapterDownloadFailure: vi.fn(async (id: number) => boundary.chapterFailures.get(id)) }));
+vi.mock("../../db/queries/novel-download-goal", () => ({
+  excludeChaptersFromDownloadGoals: (ids: readonly number[]) => boundary.excludeGoalChapters(ids),
+}));
 vi.mock("./chapter-download-failures", () => ({
   recordFailedChapterDownloadAttempt: async (job: ChapterDownloadJob) => {
     const failure = { failureClass: "content" as const, nextRetryAt: null }; boundary.chapterFailures.set(job.id, failure); return failure;
@@ -189,7 +193,7 @@ function installBackupFixture(): void {
 beforeEach(async () => {
   vi.restoreAllMocks();
   vi.resetModules(); vi.clearAllMocks(); boundary.plans.clear(); boundary.jobs = []; boundary.effects = []; boundary.complete.clear(); boundary.reject.clear();
-  boundary.chapterFailures.clear(); boundary.globalError = undefined;
+  boundary.chapterFailures.clear(); boundary.excludedGoalChapters.clear(); boundary.globalError = undefined;
   boundary.reportFailure.mockReset().mockImplementation((error: { code?: string; message?: string }) => {
     if (error.code !== "chapter-storage-failed") return;
     boundary.globalError = error.message;
@@ -239,7 +243,12 @@ beforeEach(async () => {
     return next;
   });
   boundary.forgetFailures.mockReset().mockImplementation(async (ids: readonly number[]) => {
+    boundary.effects.push(`forget-failures:${ids.join(",")}`);
     for (const id of ids) boundary.chapterFailures.delete(id);
+  });
+  boundary.excludeGoalChapters.mockReset().mockImplementation(async (ids: readonly number[]) => {
+    boundary.effects.push(`exclude-goals:${ids.join(",")}`);
+    for (const id of ids) boundary.excludedGoalChapters.add(id);
   });
   boundary.cancelPlan.mockImplementation(async (id: string) => {
     boundary.plans.delete(id); boundary.jobs = boundary.jobs.filter(job => job.vpnPlanId !== id);
@@ -2800,6 +2809,9 @@ describe("cancelled recovery cleanup", () => {
 
       await expect(batch.promise).resolves.toMatchObject({ total: 2, succeeded: 2, failed: 0, cancelled: 0 });
       expect(downloaded).toEqual([2]);
+      expect(boundary.excludedGoalChapters).toEqual(new Set([8]));
+      expect(boundary.effects.indexOf("exclude-goals:8")).toBeGreaterThan(-1);
+      expect(boundary.effects.indexOf("forget-failures:8")).toBeGreaterThan(boundary.effects.indexOf("exclude-goals:8"));
       expect(boundary.chapterFailures.has(8)).toBe(false);
       expect(recovery.getDownloadRecoverySnapshot()).toEqual([]);
       expect(runtime.getVpnDownloadRuntimeSnapshot().plans[0]?.ranges[0]).toMatchObject({
@@ -2815,6 +2827,86 @@ describe("cancelled recovery cleanup", () => {
       useVpnDownloadStore.getState().setMode("parallel");
       await runtime.cancelVpnDownloadRun().catch(() => undefined);
     }
+  });
+
+  it("bulk-skips failed ranges across duplicate plans, persisting deduplicated goal exclusions before clearing failures and holding on storage failure", async () => {
+    const runtime = await import("./vpn-download-runtime");
+    const planOne: VpnDownloadPlan = {
+      id: "plan-dup-1", batchId: "batch-dup", pluginId: "source-test", novelId: 10, title: "Work",
+      mode: "parallel", policies: { captcha: "pause", cloudflare: "pause" }, createdAt: 1, revision: 1,
+      ranges: [{
+        id: "plan-dup-1-0", startChapterId: 8, endChapterId: 2, chapterIds: [8, 2], selectedChapterIds: [8], checkpoint: 0,
+        phase: "paused", userPaused: false, pauseReason: "chapter-failed",
+        profileId: null, profileHash: null, attemptedProfileIds: [], attemptProfileId: null, generation: 1, challenge: null,
+      }],
+    };
+    const planTwo: VpnDownloadPlan = {
+      id: "plan-dup-2", batchId: "batch-dup", pluginId: "source-test", novelId: 10, title: "Work",
+      mode: "parallel", policies: { captcha: "pause", cloudflare: "pause" }, createdAt: 2, revision: 1,
+      ranges: [{
+        id: "plan-dup-2-0", startChapterId: 8, endChapterId: 9, chapterIds: [8, 9], selectedChapterIds: [8], checkpoint: 0,
+        phase: "paused", userPaused: false, pauseReason: "chapter-failed",
+        profileId: null, profileHash: null, attemptedProfileIds: [], attemptProfileId: null, generation: 1, challenge: null,
+      }],
+    };
+    const planThree: VpnDownloadPlan = {
+      id: "plan-other", batchId: "batch-dup", pluginId: "source-test", novelId: 11, title: "Work 2",
+      mode: "parallel", policies: { captcha: "pause", cloudflare: "pause" }, createdAt: 3, revision: 1,
+      ranges: [{
+        id: "plan-other-0", startChapterId: 9, endChapterId: 9, chapterIds: [9], selectedChapterIds: [9], checkpoint: 0,
+        phase: "paused", userPaused: false, pauseReason: "chapter-failed",
+        profileId: null, profileHash: null, attemptedProfileIds: [], attemptProfileId: null, generation: 1, challenge: null,
+      }],
+    };
+    boundary.plans.set(planOne.id, planOne);
+    boundary.plans.set(planTwo.id, planTwo);
+    boundary.plans.set(planThree.id, planThree);
+    boundary.chapterFailures.set(8, { failureClass: "content", nextRetryAt: null });
+    boundary.chapterFailures.set(9, { failureClass: "content", nextRetryAt: null });
+    boundary.jobs = [
+      { ...jobs[0]!, vpnBatchId: "batch-dup", vpnPlanId: planOne.id, vpnRangeId: "plan-dup-1-0" },
+      { ...jobs[0]!, vpnBatchId: "batch-dup", vpnPlanId: planTwo.id, vpnRangeId: "plan-dup-2-0" },
+      { ...jobs[2]!, novelId: 11, vpnBatchId: "batch-dup", vpnPlanId: planThree.id, vpnRangeId: "plan-other-0" },
+    ];
+
+    await runtime.initializeVpnDownloadRuntime();
+    boundary.effects = [];
+
+    await runtime.skipFailedVpnDownloadRanges([
+      { planId: planOne.id, rangeId: "plan-dup-1-0" },
+      { planId: planTwo.id, rangeId: "plan-dup-2-0" },
+      { planId: planThree.id, rangeId: "plan-other-0" },
+    ]);
+
+    expect(boundary.excludeGoalChapters).toHaveBeenCalledExactlyOnceWith([8, 9]);
+    expect(boundary.forgetFailures).toHaveBeenCalledExactlyOnceWith([8, 9]);
+    expect(boundary.excludedGoalChapters).toEqual(new Set([8, 9]));
+    expect(boundary.chapterFailures.size).toBe(0);
+    expect(boundary.effects.indexOf("exclude-goals:8,9")).toBeGreaterThan(-1);
+    expect(boundary.effects.indexOf("forget-failures:8,9")).toBeGreaterThan(boundary.effects.indexOf("exclude-goals:8,9"));
+  });
+
+  it("keeps chapter failures intact and reports a storage stop if persisting goal exclusions fails on skip", async () => {
+    const runtime = await import("./vpn-download-runtime");
+    const storedPlan: VpnDownloadPlan = {
+      id: "plan-fail-excl", batchId: "batch-excl", pluginId: "source-test", novelId: 10, title: "Work",
+      mode: "parallel", policies: { captcha: "pause", cloudflare: "pause" }, createdAt: 1, revision: 1,
+      ranges: [{
+        id: "plan-fail-excl-0", startChapterId: 8, endChapterId: 8, chapterIds: [8], selectedChapterIds: [8], checkpoint: 0,
+        phase: "paused", userPaused: false, pauseReason: "chapter-failed",
+        profileId: null, profileHash: null, attemptedProfileIds: [], attemptProfileId: null, generation: 1, challenge: null,
+      }],
+    };
+    boundary.plans.set(storedPlan.id, storedPlan);
+    boundary.chapterFailures.set(8, { failureClass: "content", nextRetryAt: null });
+    boundary.jobs = [{ ...jobs[0]!, vpnBatchId: "batch-excl", vpnPlanId: storedPlan.id, vpnRangeId: "plan-fail-excl-0" }];
+    boundary.excludeGoalChapters.mockRejectedValueOnce(new Error("database disk image is malformed"));
+
+    await runtime.initializeVpnDownloadRuntime();
+    await expect(runtime.skipFailedVpnDownloadRange(storedPlan.id, "plan-fail-excl-0")).rejects.toThrow(/excluding skipped chapters from download goals/i);
+    expect(boundary.forgetFailures).not.toHaveBeenCalled();
+    expect(boundary.chapterFailures.has(8)).toBe(true);
+    expect(boundary.reportFailure).toHaveBeenCalled();
   });
 
   it("prunes held content-not-found recovery episodes when cancelling a chapter-failed VPN range", async () => {
