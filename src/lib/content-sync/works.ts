@@ -298,6 +298,7 @@ async function performWorkMetadataSync({
   try {
     const local = await readWorkMetadataSyncFiles(rescan);
     const byIdentity = new Map(local.map(entry => [JSON.stringify([entry.pluginId, entry.path]), entry]));
+    const byDirectory = new Map(local.map(entry => [entry.directory.toLowerCase(), entry]));
     const latestById = new Map<string, WorkCatalogEntry>();
     let cursor = cache.cursor;
     let more = true;
@@ -327,24 +328,43 @@ async function performWorkMetadataSync({
         continue;
       }
       delete cache.deleted[entry.id];
-      const file = byIdentity.get(identity);
+      const exactFile = byIdentity.get(identity);
+      const directoryCandidate = exactFile ? undefined : byDirectory.get(directory.toLowerCase());
+      const directoryMatch =
+        directoryCandidate &&
+        directoryCandidate.pluginId === metadata.identity.pluginId &&
+        directoryCandidate.path !== metadata.identity.novelPath
+          ? directoryCandidate
+          : undefined;
+      const file = exactFile ?? directoryMatch;
       if (!file) continue;
-      const localUnchanged = cache.fileVersions[identity] === workMetadataFileVersion(file);
+      const isPathMigration = Boolean(directoryMatch);
+      const localIdentity = { pluginId: file.pluginId, novelPath: file.path };
+      const localIdentityKey = isPathMigration ? identityKey(localIdentity) : identity;
+      const localWorkId = isPathMigration ? await contentWorkId(localIdentity) : entry.id;
+      const localUnchanged = cache.fileVersions[localIdentityKey] === workMetadataFileVersion(file);
       const remoteFingerprint = await storedNovelMetadataFingerprint(metadata);
-      if (!localUnchanged && file.fingerprint === remoteFingerprint) continue;
-      if (localUnchanged && !entry.hasCover && file.fingerprint === remoteFingerprint) continue;
+      if (!isPathMigration && !localUnchanged && file.fingerprint === remoteFingerprint) continue;
+      if (!isPathMigration && localUnchanged && !entry.hasCover && file.fingerprint === remoteFingerprint) continue;
       const current = await readStoredNovelMetadata(file.directory);
       if (!current) continue;
+      if (
+        isPathMigration &&
+        (current.metadata.identity.pluginId !== metadata.identity.pluginId ||
+          current.metadata.identity.novelId.toLowerCase() !== metadata.identity.novelId.toLowerCase())
+      ) {
+        continue;
+      }
       const hasRemovedChapters = Object.keys(current.metadata.chapters).some(number => !Object.hasOwn(metadata.chapters, number));
       if (!localUnchanged && !hasRemovedChapters) continue;
       const localCover = await readStoredNovelCover(current.directory, current.metadata);
       const expectedFingerprint = await workMetadataFingerprint(current.metadata, localCover);
       if (localUnchanged) {
-        if (!matchesSyncedWork(cache, entry.id, file, expectedFingerprint)) continue;
+        if (!matchesSyncedWork(cache, localWorkId, file, expectedFingerprint)) continue;
       } else if (await storedNovelMetadataFingerprint(current.metadata) !== file.fingerprint) {
         continue;
       }
-      const reconciliation = hasRemovedChapters
+      const reconciliation = !isPathMigration && hasRemovedChapters
         ? await (await import("./incoming-chapter-number-reconciliation")).prepareIncomingChapterNumberReconciliation({
           server,
           token,
@@ -356,10 +376,11 @@ async function performWorkMetadataSync({
         : undefined;
       const beforeInstall = async (latest: StoredNovelMetadata | null) => {
         if (await isNovelMigrationSourceHeld(server, metadata.identity)) return false;
+        if (isPathMigration && await isNovelMigrationSourceHeld(server, current.metadata.identity)) return false;
         if (!isCurrent() || explicitDeletions.has(directory)) return false;
         const latestFingerprint = latest ? await workMetadataFingerprint(latest.metadata, await readStoredNovelCover(latest.directory, latest.metadata)) : null;
         if (!isCurrent() || latestFingerprint !== expectedFingerprint) return false;
-        const latestFile = await readWorkMetadataSyncFile(metadata.identity);
+        const latestFile = await readWorkMetadataSyncFile(localIdentity);
         if (!isCurrent() || explicitDeletions.has(directory) || workMetadataFileVersion(latestFile) !== workMetadataFileVersion(file)) return false;
       };
       if (!localUnchanged) {
@@ -368,10 +389,11 @@ async function performWorkMetadataSync({
         assertCurrent();
         if (!stored) continue;
         byIdentity.set(identity, stored.syncFile);
+        byDirectory.set(stored.syncFile.directory.toLowerCase(), stored.syncFile);
         installed = true;
         continue;
       }
-      const currentSyncFile = await readWorkMetadataSyncFile(metadata.identity);
+      const currentSyncFile = await readWorkMetadataSyncFile(localIdentity);
       if (workMetadataFileVersion(currentSyncFile) !== workMetadataFileVersion(file)) continue;
       let cover: Uint8Array | null = null;
       if (entry.hasCover) {
@@ -423,11 +445,21 @@ async function performWorkMetadataSync({
       };
       const nextCover = cover ?? localCover;
       if (!reconciliation && await workMetadataFingerprint(merged, nextCover) === expectedFingerprint) continue;
-      const install = reconciliation?.install ?? installStoredNovelMetadata;
-      const stored = await install(merged, cover ?? undefined, beforeInstall);
+      const stored = reconciliation
+        ? await reconciliation.install(merged, cover ?? undefined, beforeInstall)
+        : isPathMigration
+          ? await installStoredNovelMetadata(merged, cover ?? undefined, beforeInstall, { migrateFromPath: file.path })
+          : await installStoredNovelMetadata(merged, cover ?? undefined, beforeInstall);
       assertCurrent();
       if (!stored) continue;
+      if (isPathMigration) {
+        byIdentity.delete(localIdentityKey);
+        delete cache.fileVersions[localIdentityKey];
+        delete cache.fingerprints[localWorkId];
+        delete cache.deleted[localWorkId];
+      }
       byIdentity.set(identity, stored.syncFile);
+      byDirectory.set(stored.syncFile.directory.toLowerCase(), stored.syncFile);
       await rememberInstalledWork(cache, stored, cover !== null);
       installed = true;
     }

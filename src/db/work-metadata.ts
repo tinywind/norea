@@ -242,6 +242,7 @@ export interface WorkMetadataInstallStoredInput {
   authoritative: boolean;
   preserveLocalCover: boolean;
   reconciliation: StoredNovelNumberReconciliation | null;
+  migrateFromPath?: string | null;
 }
 
 export interface WorkMetadataInstallStoredResult {

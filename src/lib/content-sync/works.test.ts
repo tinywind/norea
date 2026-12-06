@@ -83,8 +83,9 @@ beforeEach(() => {
   });
   vi.mocked(readStoredNovelMetadata).mockImplementation(async directory => structuredClone(local.find(entry => entry.directory === directory) ?? null));
   vi.mocked(readStoredNovelCover).mockImplementation(async directory => localCovers.has(directory) ? localCovers.get(directory)! : new Uint8Array([1, 2, 3]));
-  vi.mocked(installStoredNovelMetadata).mockImplementation(async (value, cover, beforeInstall) => {
-    const current = local.find(entry => entry.metadata.identity.pluginId === value.identity.pluginId && entry.metadata.identity.novelPath === value.identity.novelPath);
+  vi.mocked(installStoredNovelMetadata).mockImplementation(async (value, cover, beforeInstall, options) => {
+    const lookupPath = options?.migrateFromPath ?? value.identity.novelPath;
+    const current = local.find(entry => entry.metadata.identity.pluginId === value.identity.pluginId && entry.metadata.identity.novelPath === lookupPath);
     if (await beforeInstall?.(current ?? null) === false) return null;
     const installed = { directory: current?.directory ?? `contents/${value.identity.pluginId}/${value.identity.novelId}`, metadata: structuredClone(value) };
     const coverBytes = cover ?? (current ? await readStoredNovelCover(current.directory, current.metadata) : null);
@@ -953,4 +954,49 @@ it("marks a local work deleted when its remote cover and work both return 404 du
   expect(deletedWorks.has(id)).toBe(true);
   expect(local[0]!.metadata.novel.name).toBe("Book");
   expect(JSON.parse(memory.get("norea-content-works:http://server")!)).toMatchObject({ cursor: nextSeq, deleted: { [id]: true } });
+});
+
+it("migrates an unchanged local work when the server changed novelPath for the same novelId without pushing the old path back", async () => {
+  const directory = "contents/example/book";
+  const initial = { ...metadata("Original Title"), chapters: { "1": "Episode 1" } };
+  local = [{ directory, metadata: initial }];
+  await syncWorkMetadata("http://server", "device", { upload: true });
+  expect(puts).toBe(1);
+
+  const migratedRemote: NovelMetadataV1 = {
+    ...initial,
+    identity: { ...initial.identity, novelPath: "/book-renamed" },
+    novel: { ...initial.novel, name: "Merged Title" },
+    chapters: { "1": "Episode 1", "2": "Episode 2" },
+  };
+  remote = migratedRemote;
+  sequence++;
+
+  await syncWorkMetadata("http://server", "device", { upload: true });
+
+  expect(puts).toBe(1);
+  expect(installStoredNovelMetadata).toHaveBeenCalledWith(
+    expect.objectContaining({
+      identity: { pluginId: "example", novelId: "book", novelPath: "/book-renamed" },
+      novel: expect.objectContaining({ name: "Merged Title" }),
+      chapters: { "1": "Episode 1", "2": "Episode 2" },
+    }),
+    new Uint8Array([1, 2, 3]),
+    expect.any(Function),
+    { migrateFromPath: "/book" },
+  );
+  expect(local).toHaveLength(1);
+  expect(local[0]!.metadata.identity.novelPath).toBe("/book-renamed");
+  expect(local[0]!.metadata.novel.name).toBe("Merged Title");
+  expect(local[0]!.metadata.chapters).toEqual({ "1": "Episode 1", "2": "Episode 2" });
+
+  const oldIdentityKey = JSON.stringify(["example", "/book"]);
+  const newIdentityKey = JSON.stringify(["example", "/book-renamed"]);
+  const oldWorkId = await contentWorkId({ pluginId: "example", novelPath: "/book" });
+  const newWorkId = await contentWorkId({ pluginId: "example", novelPath: "/book-renamed" });
+  const savedCache = JSON.parse(memory.get("norea-content-works:http://server")!);
+  expect(savedCache.fileVersions[oldIdentityKey]).toBeUndefined();
+  expect(savedCache.fileVersions[newIdentityKey]).toBeDefined();
+  expect(savedCache.fingerprints[oldWorkId]).toBeUndefined();
+  expect(savedCache.fingerprints[newWorkId]).toBeDefined();
 });

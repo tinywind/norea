@@ -3733,7 +3733,7 @@ pub fn refresh_chapter_composition(
     parse_chapter_composition(&encoded)
 }
 
-async fn migrate_work_metadata_tables_for_novel_path_in_tx(
+pub(super) async fn migrate_work_metadata_tables_for_novel_path_in_tx(
     metadata_root: &MetadataRoot,
     conn: &mut SqliteConnection,
     ctx: &mut TxContext,

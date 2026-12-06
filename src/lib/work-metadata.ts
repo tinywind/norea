@@ -193,12 +193,24 @@ export interface InstallStoredNovelMetadataOptions {
   /** A migration target snapshot owns every novel field, including explicit absence. */
   authoritative?: boolean;
   preserveLocalCover?: boolean;
+  /** Existing novel path to migrate from when the source changed novelPath for the same novelId. */
+  migrateFromPath?: string;
 }
 
 export async function installStoredNovelMetadata(input: NovelMetadataV1, coverBytes?: Uint8Array, beforeInstall?: (current: StoredNovelMetadata | null) => Promise<void | false>, options: InstallStoredNovelMetadataOptions = {}): Promise<InstalledNovelMetadata | null> {
   const metadata = parseNovelMetadata(input);
-  return runWorkContentStorageOperation(metadata.identity.pluginId, metadata.identity.novelPath,
-    () => installStoredNovelMetadataInWorkOperation(metadata, coverBytes, beforeInstall, undefined, options));
+  const run = () => installStoredNovelMetadataInWorkOperation(metadata, coverBytes, beforeInstall, undefined, options);
+  const migrateFromPath = options.migrateFromPath && options.migrateFromPath !== metadata.identity.novelPath
+    ? options.migrateFromPath
+    : undefined;
+  if (migrateFromPath) {
+    const [firstPath, secondPath] = migrateFromPath < metadata.identity.novelPath
+      ? [migrateFromPath, metadata.identity.novelPath]
+      : [metadata.identity.novelPath, migrateFromPath];
+    return runWorkContentStorageOperation(metadata.identity.pluginId, firstPath,
+      () => runWorkContentStorageOperation(metadata.identity.pluginId, secondPath, run));
+  }
+  return runWorkContentStorageOperation(metadata.identity.pluginId, metadata.identity.novelPath, run);
 }
 
 /** Called only inside withServerChapterNumberReconciliation, which owns the work storage lock. */
@@ -215,8 +227,14 @@ async function installStoredNovelMetadataInWorkOperation(input: NovelMetadataV1,
   const metadata = parseNovelMetadata(input);
   if (options.authoritative && !options.preserveLocalCover && metadata.cover && !coverBytes?.length) throw new Error("A migration target cover requires verified cover bytes.");
   const { inspectWorkMetadataInstall, installStoredWorkMetadata } = await import("../db/work-metadata");
+  const migrateFromPath = options.migrateFromPath && options.migrateFromPath !== metadata.identity.novelPath
+    ? options.migrateFromPath
+    : undefined;
   if (beforeInstall) {
-    const inspected = await inspectWorkMetadataInstall(metadata.identity, null);
+    const inspectIdentity = migrateFromPath
+      ? { ...metadata.identity, novelPath: migrateFromPath }
+      : metadata.identity;
+    const inspected = await inspectWorkMetadataInstall(inspectIdentity, null);
     const existing = inspected.existing
       ? {
           directory: inspected.existing.directory,
@@ -232,6 +250,7 @@ async function installStoredNovelMetadataInWorkOperation(input: NovelMetadataV1,
       authoritative: options.authoritative ?? false,
       preserveLocalCover: options.preserveLocalCover ?? false,
       reconciliation: reconciliation ?? null,
+      ...(migrateFromPath ? { migrateFromPath } : {}),
     });
     if (!installed) return null;
     return {

@@ -633,6 +633,8 @@ pub struct InstallStoredNovelMetadataInputDto {
     pub require_new_work_absent: bool,
     #[serde(default)]
     pub reconciliation: Option<StoredNovelNumberReconciliationDto>,
+    #[serde(default)]
+    pub migrate_from_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3436,26 +3438,81 @@ pub async fn install_stored_novel_metadata_at(
                     }
                 }
 
+                let migrate_from_path = input
+                    .migrate_from_path
+                    .as_deref()
+                    .filter(|old| !old.is_empty() && *old != metadata.identity.novel_path);
+
+                let migration_novel_id: Option<i64> = if let Some(old_path) = migrate_from_path {
+                    let existing_target: Option<i64> = sqlx::query_scalar(
+                        "SELECT id FROM novel WHERE plugin_id = ?1 AND path = ?2",
+                    )
+                    .bind(&metadata.identity.plugin_id)
+                    .bind(&metadata.identity.novel_path)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(|err| format!("db work metadata: check migration target novel: {err}"))?;
+                    if existing_target.is_some() {
+                        return Ok(None);
+                    }
+                    let old_row = sqlx::query(
+                        "SELECT id, source_novel_id FROM novel WHERE plugin_id = ?1 AND path = ?2",
+                    )
+                    .bind(&metadata.identity.plugin_id)
+                    .bind(old_path)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(|err| format!("db work metadata: check migration source novel: {err}"))?;
+                    match old_row {
+                        Some(row) => {
+                            let row_id: i64 = row.get("id");
+                            let row_source_id: Option<String> = row.get("source_novel_id");
+                            if !row_source_id
+                                .as_deref()
+                                .is_some_and(|sid| sid.eq_ignore_ascii_case(&metadata.identity.novel_id))
+                            {
+                                return Err(
+                                    "Local work identity does not match the server metadata."
+                                        .to_string(),
+                                );
+                            }
+                            if let Some(actual_sid) = row_source_id {
+                                metadata.identity.novel_id = actual_sid;
+                            }
+                            Some(row_id)
+                        }
+                        None => return Ok(None),
+                    }
+                } else {
+                    None
+                };
+
+                let lookup_path = migrate_from_path.unwrap_or(&metadata.identity.novel_path);
+
                 let cached_dir: Option<String> = sqlx::query_scalar(
                     "SELECT directory FROM work_metadata_file_cache \
                      WHERE plugin_id = ?1 AND path = ?2",
                 )
                 .bind(&metadata.identity.plugin_id)
-                .bind(&metadata.identity.novel_path)
+                .bind(lookup_path)
                 .fetch_optional(&mut *conn)
                 .await
                 .map_err(|err| format!("db work metadata: check install directory: {err}"))?;
 
                 let directory = match cached_dir {
                     Some(dir) => dir,
-                    None => available_novel_metadata_directory_at(&root, &metadata.identity)?,
+                    None => available_novel_metadata_directory_at_with_migration(
+                        &root,
+                        &metadata.identity,
+                        migrate_from_path,
+                    )?,
                 };
 
                 let mut existing = match read_novel_metadata_for_replacement_at(
                     &root,
                     &directory,
                     &metadata.identity,
-                    None,
+                    migrate_from_path,
                 )? {
                     Some((mut existing_meta, _)) => {
                         existing_meta.cover = discover_stored_novel_cover_at(
@@ -3489,13 +3546,102 @@ pub async fn install_stored_novel_metadata_at(
                     let current_file = read_work_metadata_sync_file_in_tx(
                         &mut *conn,
                         &metadata.identity.plugin_id,
-                        &metadata.identity.novel_path,
+                        lookup_path,
                     )
                     .await?;
                     let current_version = current_file
                         .map(|f| format!("{}:{}", f.directory, f.fingerprint));
                     if &current_version != expected_version {
                         return Ok(None);
+                    }
+                }
+
+                if let (Some(old_path), Some(novel_id)) = (migrate_from_path, migration_novel_id) {
+                    super::chapter::migrate_work_metadata_tables_for_novel_path_in_tx(
+                        &MetadataRoot::Path(root.clone()),
+                        &mut *conn,
+                        ctx,
+                        novel_id,
+                        &metadata.identity.plugin_id,
+                        old_path,
+                        &metadata.identity.novel_path,
+                    )
+                    .await?;
+
+                    sqlx::query(
+                        "UPDATE novel SET path = ?2, updated_at = unixepoch() WHERE id = ?1",
+                    )
+                    .bind(novel_id)
+                    .bind(&metadata.identity.novel_path)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|err| format!("db work metadata: migrate novel path: {err}"))?;
+
+                    let old_prefix = if old_path.ends_with('/') {
+                        old_path.to_string()
+                    } else {
+                        format!("{old_path}/")
+                    };
+                    let new_prefix = if metadata.identity.novel_path.ends_with('/') {
+                        metadata.identity.novel_path.clone()
+                    } else {
+                        format!("{}/", metadata.identity.novel_path)
+                    };
+                    let chapter_rows: Vec<(i64, String)> = sqlx::query_as(
+                        "SELECT id, path FROM chapter WHERE novel_id = ?1",
+                    )
+                    .bind(novel_id)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(|err| {
+                        format!("db work metadata: list chapters for path migration: {err}")
+                    })?;
+                    let existing_paths: HashSet<String> = chapter_rows
+                        .iter()
+                        .map(|(_, path)| path.clone())
+                        .collect();
+                    for (chapter_id, ch_path) in chapter_rows {
+                        let Some(suffix) = ch_path.strip_prefix(&old_prefix) else {
+                            continue;
+                        };
+                        let next_path = format!("{new_prefix}{suffix}");
+                        if next_path == ch_path || existing_paths.contains(&next_path) {
+                            continue;
+                        }
+                        sqlx::query("UPDATE chapter SET path = ?2 WHERE id = ?1")
+                            .bind(chapter_id)
+                            .bind(&next_path)
+                            .execute(&mut *conn)
+                            .await
+                            .map_err(|err| {
+                                format!("db work metadata: migrate chapter path: {err}")
+                            })?;
+                        sqlx::query(
+                            "UPDATE OR IGNORE work_metadata_reading_state \
+                             SET chapter_path = ?4 \
+                             WHERE plugin_id = ?1 AND novel_path = ?2 AND chapter_path = ?3",
+                        )
+                        .bind(&metadata.identity.plugin_id)
+                        .bind(&metadata.identity.novel_path)
+                        .bind(&ch_path)
+                        .bind(&next_path)
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(|err| {
+                            format!("db work metadata: migrate reading state chapter path: {err}")
+                        })?;
+                        sqlx::query(
+                            "DELETE FROM work_metadata_reading_state \
+                             WHERE plugin_id = ?1 AND novel_path = ?2 AND chapter_path = ?3",
+                        )
+                        .bind(&metadata.identity.plugin_id)
+                        .bind(&metadata.identity.novel_path)
+                        .bind(&ch_path)
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(|err| {
+                            format!("db work metadata: clean old reading state chapter path: {err}")
+                        })?;
                     }
                 }
 
@@ -3730,7 +3876,23 @@ pub async fn install_stored_novel_metadata_at(
                 metadata.novel.genres = cached_novel.get("genres");
                 metadata.novel.rating = cached_novel.get("rating");
 
-                write_stored_novel_metadata_in_tx(&root, ctx, &directory, &metadata, false)?;
+                write_stored_novel_metadata_in_tx_with_migration(
+                    &root,
+                    ctx,
+                    &directory,
+                    &metadata,
+                    false,
+                    migrate_from_path,
+                )?;
+                if let Some(old_path) = migrate_from_path {
+                    super::novel_override::sync_override_identity_on_path_migration_in_tx(
+                        &root,
+                        ctx,
+                        &directory,
+                        &metadata.identity,
+                        old_path,
+                    )?;
+                }
                 sqlx::query("DELETE FROM work_metadata_dirty WHERE plugin_id = ?1 AND path = ?2")
                     .bind(&metadata.identity.plugin_id)
                     .bind(&metadata.identity.novel_path)
@@ -4797,6 +4959,160 @@ mod tests {
                     .unwrap();
             assert!(shelved.upload_eligible);
         }
+
+        test_db.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn install_stored_metadata_migrates_existing_work_when_novel_path_changes() {
+        let test_db = open_test_db().await;
+        let temp_root = tempfile::tempdir().unwrap();
+        let root = temp_root.path().to_path_buf();
+        let pool = test_db.db.writer();
+
+        let dir = "contents/bookkor-novel/6393";
+        let abs_dir = root.join(dir);
+        std::fs::create_dir_all(&abs_dir).unwrap();
+        std::fs::write(
+            abs_dir.join("novel.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schemaVersion": 1,
+                "identity": {
+                    "pluginId": "bookkor-novel",
+                    "novelId": "6393",
+                    "novelPath": "/old-slug"
+                },
+                "novel": {
+                    "name": "Old Title",
+                    "author": "Author",
+                    "artist": null,
+                    "summary": "Summary",
+                    "status": "Completed",
+                    "genres": "Fantasy",
+                    "rating": null,
+                    "isLocal": false
+                },
+                "cover": null,
+                "chapters": { "1": "Episode 1", "2": "Episode 2" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            abs_dir.join("override.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schemaVersion": 1,
+                "identity": {
+                    "pluginId": "bookkor-novel",
+                    "novelId": "6393",
+                    "novelPath": "/old-slug"
+                },
+                "fields": {
+                    "name": { "value": "Custom Title", "updatedAt": 100 }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO novel(id, plugin_id, path, source_novel_id, name, in_library) \
+             VALUES (1, 'bookkor-novel', '/old-slug', '6393', 'Old Title', 1)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO chapter(id, novel_id, path, name, chapter_number, position, is_downloaded, progress, bookmark) VALUES \
+             (11, 1, '/old-slug/6393-ep-1', 'Episode 1', '1', 1, 1, 100, 1), \
+             (12, 1, '/old-slug/6393-ep-2', 'Episode 2', '2', 2, 1, 50, 0)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO work_metadata_file_cache(plugin_id, path, novel_id, directory, fingerprint) \
+             VALUES ('bookkor-novel', '/old-slug', 1, ?1, 'old-fp')",
+        )
+        .bind(dir)
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let input: InstallStoredNovelMetadataInputDto = serde_json::from_value(serde_json::json!({
+            "metadata": {
+                "schemaVersion": 1,
+                "identity": {
+                    "pluginId": "bookkor-novel",
+                    "novelId": "6393",
+                    "novelPath": "/new-slug"
+                },
+                "novel": {
+                    "name": "Merged Title",
+                    "author": "Author",
+                    "artist": null,
+                    "summary": "Summary",
+                    "status": "Completed",
+                    "genres": "Fantasy",
+                    "rating": null,
+                    "isLocal": false
+                },
+                "cover": null,
+                "chapters": { "1": "Episode 1", "2": "Episode 2", "3": "Episode 3" }
+            },
+            "migrateFromPath": "/old-slug"
+        }))
+        .unwrap();
+
+        let installed = install_stored_novel_metadata_at(pool, root.clone(), input)
+            .await
+            .unwrap()
+            .value
+            .expect("expected migrated metadata install");
+        assert_eq!(installed.novel_id, 1);
+        assert_eq!(installed.directory, dir);
+        assert_eq!(installed.metadata.identity.novel_path, "/new-slug");
+        assert_eq!(installed.sync_file.path, "/new-slug");
+
+        let novel_row: (String, String) =
+            sqlx::query_as("SELECT path, name FROM novel WHERE id = 1")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(novel_row, ("/new-slug".to_string(), "Merged Title".to_string()));
+
+        let chapters: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT path, is_downloaded, progress FROM chapter WHERE novel_id = 1 ORDER BY id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            chapters,
+            vec![
+                ("/new-slug/6393-ep-1".to_string(), 1, 100),
+                ("/new-slug/6393-ep-2".to_string(), 1, 50),
+                ("norea-folder:3".to_string(), 0, 0),
+            ]
+        );
+
+        let cache_paths: Vec<String> = sqlx::query_scalar(
+            "SELECT path FROM work_metadata_file_cache WHERE plugin_id = 'bookkor-novel'",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(cache_paths, vec!["/new-slug".to_string()]);
+
+        let disk_novel: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(abs_dir.join("novel.json")).unwrap())
+                .unwrap();
+        assert_eq!(disk_novel["identity"]["novelPath"], "/new-slug");
+
+        let disk_override: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(abs_dir.join("override.json")).unwrap())
+                .unwrap();
+        assert_eq!(disk_override["identity"]["novelPath"], "/new-slug");
 
         test_db.db.close().await;
     }

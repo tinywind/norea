@@ -70,13 +70,18 @@ export interface WorkMetadataIpcBridgeOptions {
 function hasWorkIdentity(
   value: unknown,
   expected: NovelMetadataV1["identity"],
+  allowPreviousNovelPath?: string,
 ): boolean {
   if (!value || typeof value !== "object" || !("identity" in value)) return false;
   const identity = (value as { identity?: Record<string, unknown> }).identity;
+  const matchesPath =
+    identity?.novelPath === expected.novelPath ||
+    (allowPreviousNovelPath !== undefined &&
+      identity?.novelPath === allowPreviousNovelPath);
   return Boolean(
     identity &&
       identity.pluginId === expected.pluginId &&
-      identity.novelPath === expected.novelPath &&
+      matchesPath &&
       identity.novelId === expected.novelId,
   );
 }
@@ -84,6 +89,7 @@ function hasWorkIdentity(
 async function readMetadataForReplacement(
   directory: string,
   expected: NovelMetadataV1["identity"],
+  allowPreviousNovelPath?: string,
 ): Promise<{ directory: string; metadata: NovelMetadataV1 } | null> {
   const { body } = await workMetadataOperation({
     operation: "read",
@@ -91,7 +97,7 @@ async function readMetadataForReplacement(
   });
   if (!body) return null;
   const raw: unknown = JSON.parse(new TextDecoder().decode(base64ToBytes(body)));
-  if (!hasWorkIdentity(raw, expected)) {
+  if (!hasWorkIdentity(raw, expected, allowPreviousNovelPath)) {
     throw new Error(
       "work metadata: replacement identity does not match the existing file",
     );
@@ -533,6 +539,7 @@ export function createWorkMetadataIpcHandler(
           authoritative?: boolean;
           preserveLocalCover?: boolean;
           reconciliation?: StoredNovelNumberReconciliation | null;
+          migrateFromPath?: string | null;
         };
         let metadata = parseNovelMetadata(input.metadata);
         const coverBytes = input.coverBytes?.length
@@ -541,6 +548,11 @@ export function createWorkMetadataIpcHandler(
         const authoritative = Boolean(input.authoritative);
         const preserveLocalCover = Boolean(input.preserveLocalCover);
         const reconciliation = input.reconciliation ?? undefined;
+        const migrateFromPath =
+          input.migrateFromPath &&
+          input.migrateFromPath !== metadata.identity.novelPath
+            ? input.migrateFromPath
+            : undefined;
         if (
           authoritative &&
           !preserveLocalCover &&
@@ -551,17 +563,66 @@ export function createWorkMetadataIpcHandler(
             "A migration target cover requires verified cover bytes.",
           );
         }
+        const lookupIdentity = migrateFromPath
+          ? { ...metadata.identity, novelPath: migrateFromPath }
+          : metadata.identity;
         const preferred =
-          knownNovelMetadataDirectory(metadata.identity) ??
-          (await availableNovelMetadataDirectory(metadata));
+          knownNovelMetadataDirectory(lookupIdentity) ??
+          (await availableNovelMetadataDirectory({
+            ...metadata,
+            identity: lookupIdentity,
+          }));
         const installed = await options.runTransaction(async (db) => {
+          if (migrateFromPath) {
+            const [existingTarget] = await db.select<Array<{ id: number }>>(
+              "SELECT id FROM novel WHERE plugin_id=$1 AND path=$2",
+              [metadata.identity.pluginId, metadata.identity.novelPath],
+            );
+            if (existingTarget) return null;
+            const [oldRow] = await db.select<
+              Array<{ id: number; sourceNovelId: string | null }>
+            >(
+              "SELECT id, source_novel_id AS sourceNovelId FROM novel WHERE plugin_id=$1 AND path=$2",
+              [metadata.identity.pluginId, migrateFromPath],
+            );
+            if (!oldRow) return null;
+            if (
+              !oldRow.sourceNovelId ||
+              oldRow.sourceNovelId.toLowerCase() !==
+                metadata.identity.novelId.toLowerCase()
+            ) {
+              throw new Error(
+                "Local work identity does not match the server metadata.",
+              );
+            }
+            metadata.identity.novelId = oldRow.sourceNovelId;
+          }
           const directory =
-            knownNovelMetadataDirectory(metadata.identity) ?? preferred;
+            knownNovelMetadataDirectory(lookupIdentity) ?? preferred;
           const existing = await readMetadataForReplacement(
             directory,
             metadata.identity,
+            migrateFromPath,
           );
           return withWorkMetadataRollback(async () => {
+            if (migrateFromPath) {
+              await db.execute(
+                "DELETE FROM work_metadata_dirty WHERE plugin_id=$1 AND path=$2",
+                [metadata.identity.pluginId, migrateFromPath],
+              );
+              await db.execute(
+                "UPDATE novel SET path=$3, updated_at=unixepoch() WHERE plugin_id=$1 AND path=$2",
+                [
+                  metadata.identity.pluginId,
+                  migrateFromPath,
+                  metadata.identity.novelPath,
+                ],
+              );
+              await db.execute(
+                "DELETE FROM work_metadata_file_cache WHERE plugin_id=$1 AND path=$2",
+                [metadata.identity.pluginId, migrateFromPath],
+              );
+            }
             let previous = existing?.metadata;
             if (reconciliation) {
               const renumber = await import("../lib/source-chapter-renumber");
@@ -713,7 +774,12 @@ export function createWorkMetadataIpcHandler(
               );
             }
             metadata.novel = { ...metadata.novel, ...cached };
-            await writeStoredNovelMetadata(directory, metadata, false);
+            await writeStoredNovelMetadata(
+              directory,
+              metadata,
+              false,
+              migrateFromPath,
+            );
             await db.execute(
               "DELETE FROM work_metadata_dirty WHERE plugin_id=$1 AND path=$2",
               [metadata.identity.pluginId, metadata.identity.novelPath],
