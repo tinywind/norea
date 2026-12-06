@@ -131,8 +131,9 @@ pub async fn inspect_source_renumber_work_in_conn(
     conn: &mut SqliteConnection,
     plugin_id: &str,
     path: &str,
+    source_novel_id: Option<&str>,
 ) -> Result<Option<SourceRenumberWorkInspectionDto>, String> {
-    let row = sqlx::query(
+    let mut row = sqlx::query(
         "SELECT id, plugin_id, source_novel_id, path FROM novel WHERE plugin_id = ?1 AND path = ?2",
     )
     .bind(plugin_id)
@@ -140,6 +141,20 @@ pub async fn inspect_source_renumber_work_in_conn(
     .fetch_optional(&mut *conn)
     .await
     .map_err(|err| format!("db source renumber: lookup work: {err}"))?;
+
+    if row.is_none() {
+        if let Some(sid) = source_novel_id.map(str::trim).filter(|s| !s.is_empty()) {
+            row = sqlx::query(
+                "SELECT id, plugin_id, source_novel_id, path FROM novel \
+                 WHERE plugin_id = ?1 AND lower(source_novel_id) = lower(?2)",
+            )
+            .bind(plugin_id)
+            .bind(sid)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|err| format!("db source renumber: lookup work by source id: {err}"))?;
+        }
+    }
 
     let Some(row) = row else {
         return Ok(None);
@@ -728,6 +743,7 @@ pub async fn db_source_renumber_inspect_work(
     db: State<'_, AppDatabase>,
     plugin_id: String,
     path: String,
+    source_novel_id: Option<String>,
     read_mode: Option<ReadMode>,
 ) -> Result<Option<SourceRenumberWorkInspectionDto>, String> {
     let mut conn = db
@@ -735,7 +751,8 @@ pub async fn db_source_renumber_inspect_work(
         .acquire()
         .await
         .map_err(|err| format!("db source renumber: acquire connection: {err}"))?;
-    inspect_source_renumber_work_in_conn(&mut conn, &plugin_id, &path).await
+    inspect_source_renumber_work_in_conn(&mut conn, &plugin_id, &path, source_novel_id.as_deref())
+        .await
 }
 
 #[tauri::command]
@@ -988,13 +1005,24 @@ mod tests {
         .unwrap();
 
         let mut conn = test_db.db.writer().acquire().await.unwrap();
-        let inspected = inspect_source_renumber_work_in_conn(&mut conn, "demo-plugin", "/book")
-            .await
-            .unwrap()
-            .unwrap();
+        let inspected =
+            inspect_source_renumber_work_in_conn(&mut conn, "demo-plugin", "/book", None)
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(inspected.work.id, 7);
         assert!(!inspected.has_composition);
         assert_eq!(inspected.stored_chapters.len(), 1);
+        let inspected_by_source_id = inspect_source_renumber_work_in_conn(
+            &mut conn,
+            "demo-plugin",
+            "/renamed-book",
+            Some("book"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(inspected_by_source_id.work.id, 7);
         drop(conn);
 
         let change = SourceChapterNumberChangeDto {

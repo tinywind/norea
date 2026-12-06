@@ -307,11 +307,16 @@ export function assertSourceChapterNumberChangesSupported(changes: readonly Pick
 export async function inspectSourceRenumberWork(
   pluginId: string,
   path: string,
-  readMode?: DbReadMode,
+  options?: { readMode?: DbReadMode; sourceNovelId?: string },
 ): Promise<SourceRenumberWorkInspection | null> {
   return invokeDbQuery<SourceRenumberWorkInspection | null>(
     "db_source_renumber_inspect_work",
-    { pluginId, path, ...(readMode ? { readMode } : {}) },
+    {
+      pluginId,
+      path,
+      ...(options?.sourceNovelId ? { sourceNovelId: options.sourceNovelId } : {}),
+      ...(options?.readMode ? { readMode: options.readMode } : {}),
+    },
   );
 }
 

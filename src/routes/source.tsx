@@ -1023,6 +1023,13 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
 
       <PageFrame className="norea-source-frame" size="wide">
         <SourceAccessNotice active sourceId={plugin.id} sourceName={plugin.name} />
+        {open.error && !isAbortError(open.error) ? (
+          <StateView
+            color="danger"
+            details={{ content: describeError(open.error), label: t("common.details") }}
+            title={t("common.openFailed")}
+          />
+        ) : null}
         {vpnNotice && accumulatedNovels.length > 0 ? renderVpnStateView(vpnNotice) : null}
         {vpnNotice && accumulatedNovels.length === 0 ? (
           renderVpnStateView(vpnNotice)
@@ -1140,14 +1147,6 @@ export function SourcePage({ pluginId, query }: SourcePageProps) {
             ) : null}
           </>
         )}
-
-        {open.error && !isAbortError(open.error) ? (
-          <StateView
-            color="danger"
-            details={{ content: describeError(open.error), label: t("common.details") }}
-            title={t("common.openFailed")}
-          />
-        ) : null}
       </PageFrame>
 
       <ResponsiveSheet

@@ -38,10 +38,10 @@ use super::user_state::{
     types::random_uuid_v4,
 };
 use super::work_metadata::{
-    flush_dirty_in_tx, mark_work_metadata_refreshed_in_tx, persist_work_chapter_directories_in_tx,
-    ChaptersMap, FetchedChapterCatalog,
+    flush_dirty_with_migration_in_tx, mark_work_metadata_refreshed_in_tx,
+    persist_work_chapter_directories_in_tx, ChaptersMap, FetchedChapterCatalog, MigratedNovelPath,
 };
-use super::{decode_sqlite_f64, DbMutationEnvelope, ReadMode};
+use super::{decode_sqlite_f64, DbMutationEnvelope, ReadMode, WorkDirectoryUpdateDto};
 
 const MAX_ROUTE_QUERY_ROWS: i64 = 500;
 const MAX_BACKFILL_ROWS: i64 = 200;
@@ -3733,6 +3733,116 @@ pub fn refresh_chapter_composition(
     parse_chapter_composition(&encoded)
 }
 
+async fn migrate_work_metadata_tables_for_novel_path_in_tx(
+    metadata_root: &MetadataRoot,
+    conn: &mut SqliteConnection,
+    ctx: &mut TxContext,
+    novel_id: i64,
+    plugin_id: &str,
+    old_path: &str,
+    new_path: &str,
+) -> Result<(), String> {
+    // Drop any queued dirty entry for the old path before changing novel.path so flush_dirty
+    // does not misclassify the migrated work as deleted and remove novel.json.
+    sqlx::query("DELETE FROM work_metadata_dirty WHERE plugin_id = ?1 AND path = ?2")
+        .bind(plugin_id)
+        .bind(old_path)
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| format!("db sync novel: clear old dirty metadata path: {err}"))?;
+
+    let cached_file: Option<(String, String)> = sqlx::query_as(
+        "SELECT directory, fingerprint FROM work_metadata_file_cache \
+         WHERE plugin_id = ?1 AND path = ?2",
+    )
+    .bind(plugin_id)
+    .bind(old_path)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|err| format!("db sync novel: read old metadata file cache: {err}"))?;
+
+    if let Some((directory, fingerprint)) = cached_file {
+        sqlx::query(
+            "INSERT INTO work_metadata_file_cache(plugin_id, path, novel_id, directory, fingerprint) \
+             SELECT plugin_id, ?3, novel_id, directory, fingerprint \
+             FROM work_metadata_file_cache WHERE plugin_id = ?1 AND path = ?2 \
+             ON CONFLICT(plugin_id, path) DO UPDATE SET \
+               novel_id = excluded.novel_id, \
+               directory = excluded.directory, \
+               fingerprint = excluded.fingerprint",
+        )
+        .bind(plugin_id)
+        .bind(old_path)
+        .bind(new_path)
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| format!("db sync novel: migrate metadata file cache: {err}"))?;
+
+        sqlx::query("DELETE FROM work_metadata_file_cache WHERE plugin_id = ?1 AND path = ?2")
+            .bind(plugin_id)
+            .bind(old_path)
+            .execute(&mut *conn)
+            .await
+            .map_err(|err| format!("db sync novel: delete old metadata file cache: {err}"))?;
+
+        ctx.record_work_directory(WorkDirectoryUpdateDto {
+            novel_id,
+            plugin_id: plugin_id.to_string(),
+            novel_path: old_path.to_string(),
+            directory: None,
+            fingerprint: None,
+        });
+        if matches!(metadata_root, MetadataRoot::None) {
+            ctx.record_work_directory(WorkDirectoryUpdateDto {
+                novel_id,
+                plugin_id: plugin_id.to_string(),
+                novel_path: new_path.to_string(),
+                directory: Some(directory),
+                fingerprint: Some(fingerprint),
+            });
+        }
+    }
+
+    sqlx::query(
+        "INSERT INTO work_metadata_sync_journal(plugin_id, path, revision) \
+         SELECT plugin_id, ?3, revision \
+         FROM work_metadata_sync_journal WHERE plugin_id = ?1 AND path = ?2 \
+         ON CONFLICT(plugin_id, path) DO UPDATE SET \
+           revision = MAX(work_metadata_sync_journal.revision, excluded.revision)",
+    )
+    .bind(plugin_id)
+    .bind(old_path)
+    .bind(new_path)
+    .execute(&mut *conn)
+    .await
+    .map_err(|err| format!("db sync novel: migrate metadata sync journal: {err}"))?;
+    sqlx::query("DELETE FROM work_metadata_sync_journal WHERE plugin_id = ?1 AND path = ?2")
+        .bind(plugin_id)
+        .bind(old_path)
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| format!("db sync novel: delete old metadata sync journal: {err}"))?;
+
+    sqlx::query(
+        "UPDATE OR IGNORE work_metadata_reading_state \
+         SET novel_path = ?3 WHERE plugin_id = ?1 AND novel_path = ?2",
+    )
+    .bind(plugin_id)
+    .bind(old_path)
+    .bind(new_path)
+    .execute(&mut *conn)
+    .await
+    .map_err(|err| format!("db sync novel: migrate metadata reading state: {err}"))?;
+    sqlx::query("DELETE FROM work_metadata_reading_state WHERE plugin_id = ?1 AND novel_path = ?2")
+        .bind(plugin_id)
+        .bind(old_path)
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| format!("db sync novel: delete old metadata reading state: {err}"))?;
+
+    Ok(())
+}
+
 pub async fn sync_novel_from_source_in_tx(
     metadata_root: &MetadataRoot,
     conn: &mut SqliteConnection,
@@ -3745,42 +3855,9 @@ pub async fn sync_novel_from_source_in_tx(
             input.plugin_id
         ));
     }
-    if let Some(expected_id) = input.expected_novel_id {
-        let current: Option<i64> = sqlx::query_scalar(
-            "SELECT id FROM novel WHERE id = ?1 AND plugin_id = ?2 AND path = ?3",
-        )
-        .bind(expected_id)
-        .bind(&input.plugin_id)
-        .bind(&input.novel_path)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(|err| format!("db sync novel: verify expected novel id: {err}"))?;
-        if current.is_none() {
-            return Err(
-                "Work no longer matches the source refresh; open it again before refreshing."
-                    .to_string(),
-            );
-        }
-    }
 
-    let imported_identities: Vec<ImportedChapterIdentityDto> = input
-        .chapters
-        .iter()
-        .map(|ch| ImportedChapterIdentityDto {
-            path: ch.path.clone(),
-            chapter_number: Some(format_f64_js(ch.chapter_number)),
-        })
-        .collect();
-    let reconciled = reconcile_imported_novel_identity_in_tx(
-        conn,
-        &input.plugin_id,
-        &input.novel_path,
-        &imported_identities,
-    )
-    .await?;
-
-    let stored_identity_row = sqlx::query(
-        "SELECT n.source_novel_id, n.cover AS previous_cover, f.cover_fetched_at \
+    let stored_by_path = sqlx::query(
+        "SELECT n.id, n.path, n.source_novel_id, n.cover AS previous_cover, f.cover_fetched_at \
          FROM novel n \
          LEFT JOIN novel_freshness f ON f.novel_id = n.id \
          WHERE n.plugin_id = ?1 AND n.path = ?2",
@@ -3791,21 +3868,84 @@ pub async fn sync_novel_from_source_in_tx(
     .await
     .map_err(|err| format!("db sync novel: load stored identity: {err}"))?;
 
+    let stored_by_source_id = sqlx::query(
+        "SELECT n.id, n.path, n.source_novel_id, n.cover AS previous_cover, f.cover_fetched_at \
+         FROM novel n \
+         LEFT JOIN novel_freshness f ON f.novel_id = n.id \
+         WHERE n.plugin_id = ?1 AND lower(n.source_novel_id) = lower(?2)",
+    )
+    .bind(&input.plugin_id)
+    .bind(&input.source_novel_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|err| format!("db sync novel: load stored source identity: {err}"))?;
+
     let mut previous_cover: Option<String> = None;
     let mut cover_fetched_at: Option<i64> = None;
-    if let Some(ref row) = stored_identity_row {
-        let existing_source_id: Option<String> = row.get("source_novel_id");
-        if let Some(ref prev_sid) = existing_source_id {
-            if prev_sid != &input.source_novel_id {
-                return Err(format!(
-                    "Plugin '{}' changed a stored novel ID.",
-                    input.plugin_id
-                ));
+    let mut migrated_from_path: Option<String> = None;
+    let mut effective_source_novel_id = input.source_novel_id.clone();
+
+    let migrate_target: Option<(i64, String)> = match (&stored_by_path, &stored_by_source_id) {
+        (Some(row), _) => {
+            let row_id: i64 = row.get("id");
+            if let Some(expected_id) = input.expected_novel_id {
+                if expected_id != row_id {
+                    return Err(
+                        "Work no longer matches the source refresh; open it again before refreshing."
+                            .to_string(),
+                    );
+                }
             }
+            let existing_source_id: Option<String> = row.get("source_novel_id");
+            if let Some(ref prev_sid) = existing_source_id {
+                if prev_sid != &input.source_novel_id {
+                    return Err(format!(
+                        "Plugin '{}' changed a stored novel ID.",
+                        input.plugin_id
+                    ));
+                }
+            } else if let Some(ref sid_row) = stored_by_source_id {
+                let sid_row_id: i64 = sid_row.get("id");
+                if sid_row_id != row_id {
+                    return Err(format!(
+                        "Plugin '{}' returned a novel ID that already belongs to another stored work.",
+                        input.plugin_id
+                    ));
+                }
+            }
+            previous_cover = row.get("previous_cover");
+            cover_fetched_at = row.get("cover_fetched_at");
+            None
         }
-        previous_cover = row.get("previous_cover");
-        cover_fetched_at = row.get("cover_fetched_at");
-    }
+        (None, Some(sid_row)) => {
+            let existing_id: i64 = sid_row.get("id");
+            if let Some(expected_id) = input.expected_novel_id {
+                if expected_id != existing_id {
+                    return Err(
+                        "Work no longer matches the source refresh; open it again before refreshing."
+                            .to_string(),
+                    );
+                }
+            }
+            let old_path: String = sid_row.get("path");
+            if let Some(existing_sid) = sid_row.get::<Option<String>, _>("source_novel_id") {
+                // Keep exact stored directory casing on case-sensitive filesystems.
+                effective_source_novel_id = existing_sid;
+            }
+            previous_cover = sid_row.get("previous_cover");
+            cover_fetched_at = sid_row.get("cover_fetched_at");
+            Some((existing_id, old_path))
+        }
+        (None, None) => {
+            if input.expected_novel_id.is_some() {
+                return Err(
+                    "Work no longer matches the source refresh; open it again before refreshing."
+                        .to_string(),
+                );
+            }
+            None
+        }
+    };
 
     let assign = |col: &str| -> String {
         if input.preserve_missing_metadata {
@@ -3822,51 +3962,125 @@ pub async fn sync_novel_from_source_in_tx(
         }
     };
 
-    let novel_upsert_sql = format!(
-        "INSERT INTO novel \
-           (plugin_id, path, name, cover, summary, author, artist, status, genres, rating, source_novel_id) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
-         ON CONFLICT(plugin_id, path) DO UPDATE SET \
-           name = excluded.name, \
-           source_novel_id = excluded.source_novel_id, \
-           {}, {}, {}, {}, {}, {}, {}, \
-           updated_at = unixepoch() \
-          WHERE \
-            source_novel_id IS NOT excluded.source_novel_id \
-            OR name IS NOT excluded.name \
-            OR {} OR {} OR {} OR {} OR {} OR {} OR {}",
-        assign("cover"),
-        assign("summary"),
-        assign("author"),
-        assign("artist"),
-        assign("status"),
-        assign("genres"),
-        assign("rating"),
-        changed("cover"),
-        changed("summary"),
-        changed("author"),
-        changed("artist"),
-        changed("status"),
-        changed("genres"),
-        changed("rating"),
-    );
-
     let cover_in = optional_trimmed_text(input.cover.as_deref());
-    let novel_result = sqlx::query(AssertSqlSafe(novel_upsert_sql))
-        .bind(&input.plugin_id)
-        .bind(&input.novel_path)
-        .bind(&input.novel_name)
-        .bind(&cover_in)
-        .bind(optional_trimmed_text(input.summary.as_deref()))
-        .bind(optional_trimmed_text(input.author.as_deref()))
-        .bind(optional_trimmed_text(input.artist.as_deref()))
-        .bind(optional_trimmed_text(input.status.as_deref()))
-        .bind(optional_trimmed_text(input.genres.as_deref()))
-        .bind(input.rating)
-        .bind(&input.source_novel_id)
-        .execute(&mut *conn)
-        .await
-        .map_err(|err| format!("db sync novel: upsert novel: {err}"))?;
+    let summary_in = optional_trimmed_text(input.summary.as_deref());
+    let author_in = optional_trimmed_text(input.author.as_deref());
+    let artist_in = optional_trimmed_text(input.artist.as_deref());
+    let status_in = optional_trimmed_text(input.status.as_deref());
+    let genres_in = optional_trimmed_text(input.genres.as_deref());
+
+    let novel_rows_affected: u64 = if let Some((existing_id, old_path)) = migrate_target {
+        migrate_work_metadata_tables_for_novel_path_in_tx(
+            metadata_root,
+            conn,
+            ctx,
+            existing_id,
+            &input.plugin_id,
+            &old_path,
+            &input.novel_path,
+        )
+        .await?;
+        let update_assign = |col: &str, param: &str| -> String {
+            if input.preserve_missing_metadata {
+                format!("{col} = COALESCE({param}, {col})")
+            } else {
+                format!("{col} = {param}")
+            }
+        };
+        let update_sql = format!(
+            "UPDATE novel SET \
+               path = ?2, \
+               name = ?3, \
+               {}, {}, {}, {}, {}, {}, {}, \
+               updated_at = unixepoch() \
+             WHERE id = ?1",
+            update_assign("cover", "?4"),
+            update_assign("summary", "?5"),
+            update_assign("author", "?6"),
+            update_assign("artist", "?7"),
+            update_assign("status", "?8"),
+            update_assign("genres", "?9"),
+            update_assign("rating", "?10"),
+        );
+        let result = sqlx::query(AssertSqlSafe(update_sql))
+            .bind(existing_id)
+            .bind(&input.novel_path)
+            .bind(&input.novel_name)
+            .bind(&cover_in)
+            .bind(&summary_in)
+            .bind(&author_in)
+            .bind(&artist_in)
+            .bind(&status_in)
+            .bind(&genres_in)
+            .bind(input.rating)
+            .execute(&mut *conn)
+            .await
+            .map_err(|err| format!("db sync novel: migrate novel path: {err}"))?;
+        migrated_from_path = Some(old_path);
+        result.rows_affected()
+    } else {
+        let novel_upsert_sql = format!(
+            "INSERT INTO novel \
+               (plugin_id, path, name, cover, summary, author, artist, status, genres, rating, source_novel_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+             ON CONFLICT(plugin_id, path) DO UPDATE SET \
+               name = excluded.name, \
+               source_novel_id = excluded.source_novel_id, \
+               {}, {}, {}, {}, {}, {}, {}, \
+               updated_at = unixepoch() \
+              WHERE \
+                source_novel_id IS NOT excluded.source_novel_id \
+                OR name IS NOT excluded.name \
+                OR {} OR {} OR {} OR {} OR {} OR {} OR {}",
+            assign("cover"),
+            assign("summary"),
+            assign("author"),
+            assign("artist"),
+            assign("status"),
+            assign("genres"),
+            assign("rating"),
+            changed("cover"),
+            changed("summary"),
+            changed("author"),
+            changed("artist"),
+            changed("status"),
+            changed("genres"),
+            changed("rating"),
+        );
+
+        sqlx::query(AssertSqlSafe(novel_upsert_sql))
+            .bind(&input.plugin_id)
+            .bind(&input.novel_path)
+            .bind(&input.novel_name)
+            .bind(&cover_in)
+            .bind(&summary_in)
+            .bind(&author_in)
+            .bind(&artist_in)
+            .bind(&status_in)
+            .bind(&genres_in)
+            .bind(input.rating)
+            .bind(&effective_source_novel_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|err| format!("db sync novel: upsert novel: {err}"))?
+            .rows_affected()
+    };
+
+    let imported_identities: Vec<ImportedChapterIdentityDto> = input
+        .chapters
+        .iter()
+        .map(|ch| ImportedChapterIdentityDto {
+            path: ch.path.clone(),
+            chapter_number: Some(format_f64_js(ch.chapter_number)),
+        })
+        .collect();
+    let reconciled = reconcile_imported_novel_identity_in_tx(
+        conn,
+        &input.plugin_id,
+        &input.novel_path,
+        &imported_identities,
+    )
+    .await?;
 
     let novel_row = sqlx::query(
         "SELECT id, cover, in_library FROM novel WHERE plugin_id = ?1 AND path = ?2",
@@ -3924,7 +4138,7 @@ pub async fn sync_novel_from_source_in_tx(
         let updated = refresh_chapter_composition(
             comp,
             &input.plugin_id,
-            &input.source_novel_id,
+            &effective_source_novel_id,
             &input.novel_path,
             &input.chapters,
             input.start_position,
@@ -3962,7 +4176,7 @@ pub async fn sync_novel_from_source_in_tx(
                 &RenumberWorkDto {
                     id: novel_id,
                     plugin_id: input.plugin_id.clone(),
-                    source_novel_id: input.source_novel_id.clone(),
+                    source_novel_id: effective_source_novel_id.clone(),
                     path: input.novel_path.clone(),
                 },
                 &stored_renumber,
@@ -4012,8 +4226,12 @@ pub async fn sync_novel_from_source_in_tx(
     };
 
     if !matches!(metadata_root, MetadataRoot::None) {
+        let migrated = migrated_from_path.as_deref().map(|previous_path| MigratedNovelPath {
+            novel_id,
+            previous_path,
+        });
         if composition.is_some() {
-            flush_dirty_in_tx(metadata_root, conn, ctx, None).await?;
+            flush_dirty_with_migration_in_tx(metadata_root, conn, ctx, None, migrated).await?;
         } else {
             let mut chapters_map = ChaptersMap::default();
             for ch in &input.chapters {
@@ -4024,12 +4242,13 @@ pub async fn sync_novel_from_source_in_tx(
                 chapters: chapters_map,
                 replaced_chapter_numbers,
             };
-            flush_dirty_in_tx(metadata_root, conn, ctx, Some(&fetched)).await?;
+            flush_dirty_with_migration_in_tx(metadata_root, conn, ctx, Some(&fetched), migrated)
+                .await?;
         }
     }
 
     let reconciled_changed = reconciled.as_ref().is_some_and(|r| r.changed);
-    let novel_changed = novel_result.rows_affected() > 0 || reconciled_changed;
+    let novel_changed = novel_rows_affected > 0 || reconciled_changed;
     let stored = novel_changed || changed_chapters > 0;
     let republish = stored || !input.mark_found_by_check;
     if republish {
@@ -5583,5 +5802,314 @@ mod tests {
         assert_eq!(remaining_last_read, 0);
         assert_eq!(ch11.progress, 50.0);
         assert!(ch10.bookmark);
+    }
+
+    #[tokio::test]
+    async fn sync_novel_from_source_migrates_novel_path_when_source_novel_id_matches() {
+        let test_db = open_test_db().await;
+        let media_dir = test_db.dir.path().join("media");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        let meta_root = MetadataRoot::Path(media_dir.clone());
+        let tx_opts = TxOptions {
+            metadata_root: meta_root.clone(),
+            ..TxOptions::default()
+        };
+
+        // Initial sync under the old slug.
+        let meta_init = meta_root.clone();
+        let initial = with_write_tx(test_db.db.writer(), tx_opts.clone(), move |conn, ctx| {
+            Box::pin(async move {
+                sync_novel_from_source_in_tx(
+                    &meta_init,
+                    conn,
+                    ctx,
+                    &SyncNovelFromSourceInputDto {
+                        plugin_id: "bookkor-novel".to_string(),
+                        novel_path: "/old-slug".to_string(),
+                        item_name: "Tower Guide (Old)".to_string(),
+                        novel_name: "Tower Guide (Old)".to_string(),
+                        source_novel_id: "6393".to_string(),
+                        cover: Some("https://example.com/old.jpg".to_string()),
+                        summary: Some("Old summary".to_string()),
+                        author: Some("Author".to_string()),
+                        artist: None,
+                        status: Some("Completed".to_string()),
+                        genres: Some("Fantasy".to_string()),
+                        rating: Some(4.5),
+                        preserve_missing_metadata: true,
+                        mark_found_by_check: false,
+                        start_position: 1,
+                        expected_novel_id: None,
+                        chapters: vec![
+                            SyncSourceChapterItemDto {
+                                path: "/old-slug/ep-1".to_string(),
+                                name: "Episode 1".to_string(),
+                                chapter_number: 1.0,
+                                source_chapter_id: Some("101".to_string()),
+                                page: None,
+                                release_time: None,
+                                content_type: None,
+                            },
+                            SyncSourceChapterItemDto {
+                                path: "/old-slug/ep-2".to_string(),
+                                name: "Episode 2".to_string(),
+                                chapter_number: 2.0,
+                                source_chapter_id: Some("102".to_string()),
+                                page: None,
+                                release_time: None,
+                                content_type: None,
+                            },
+                        ],
+                        renumber: None,
+                    },
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap()
+        .value;
+
+        // Put the work in library with reading state, an override file, reading state archive,
+        // and a stale dirty row for the old path so we verify none of them are lost or deleted.
+        let pool = test_db.db.writer();
+        sqlx::query("UPDATE novel SET in_library = 1 WHERE id = ?1")
+            .bind(initial.novel_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE chapter SET progress = 75, bookmark = 1, is_downloaded = 1 \
+             WHERE novel_id = ?1 AND path = '/old-slug/ep-1'",
+        )
+        .bind(initial.novel_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO work_metadata_reading_state \
+               (plugin_id, novel_path, chapter_path, progress, bookmark, read_at) \
+             VALUES ('bookkor-novel', '/old-slug', '/old-slug/ep-archived', 50, 0, 1700000000)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT OR IGNORE INTO work_metadata_dirty(plugin_id, path) \
+             VALUES ('bookkor-novel', '/old-slug')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let override_path = media_dir.join("contents/bookkor-novel/6393/override.json");
+        std::fs::write(
+            &override_path,
+            serde_json::to_vec_pretty(&json!({
+                "schemaVersion": 1,
+                "identity": {
+                    "pluginId": "bookkor-novel",
+                    "novelId": "6393",
+                    "novelPath": "/old-slug"
+                },
+                "fields": {
+                    "name": { "value": "My Custom Title", "updatedAt": 1700000000 }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let original_ep1_id: i64 = sqlx::query_scalar(
+            "SELECT id FROM chapter WHERE novel_id = ?1 AND path = '/old-slug/ep-1'",
+        )
+        .bind(initial.novel_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        // Now the source renames the work's slug while keeping source_novel_id = "6393".
+        let meta_migrated = meta_root.clone();
+        let migrated_env = with_write_tx(pool, tx_opts.clone(), move |conn, ctx| {
+            Box::pin(async move {
+                sync_novel_from_source_in_tx(
+                    &meta_migrated,
+                    conn,
+                    ctx,
+                    &SyncNovelFromSourceInputDto {
+                        plugin_id: "bookkor-novel".to_string(),
+                        novel_path: "/new-slug".to_string(),
+                        item_name: "Tower Guide".to_string(),
+                        novel_name: "Tower Guide".to_string(),
+                        source_novel_id: "6393".to_string(),
+                        cover: Some("https://example.com/new.jpg".to_string()),
+                        summary: Some("New summary".to_string()),
+                        author: Some("Author".to_string()),
+                        artist: None,
+                        status: Some("Completed".to_string()),
+                        genres: Some("Fantasy".to_string()),
+                        rating: Some(4.8),
+                        preserve_missing_metadata: true,
+                        mark_found_by_check: false,
+                        start_position: 1,
+                        expected_novel_id: None,
+                        chapters: vec![
+                            SyncSourceChapterItemDto {
+                                path: "/new-slug/ep-1".to_string(),
+                                name: "Episode 1".to_string(),
+                                chapter_number: 1.0,
+                                source_chapter_id: Some("101".to_string()),
+                                page: None,
+                                release_time: None,
+                                content_type: None,
+                            },
+                            SyncSourceChapterItemDto {
+                                path: "/new-slug/ep-2".to_string(),
+                                name: "Episode 2".to_string(),
+                                chapter_number: 2.0,
+                                source_chapter_id: Some("102".to_string()),
+                                page: None,
+                                release_time: None,
+                                content_type: None,
+                            },
+                            SyncSourceChapterItemDto {
+                                path: "/new-slug/ep-3".to_string(),
+                                name: "Episode 3".to_string(),
+                                chapter_number: 3.0,
+                                source_chapter_id: Some("103".to_string()),
+                                page: None,
+                                release_time: None,
+                                content_type: None,
+                            },
+                        ],
+                        renumber: None,
+                    },
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap();
+
+        let migrated = migrated_env.value;
+        assert_eq!(migrated.novel_id, initial.novel_id);
+        assert!(migrated.in_library);
+        assert!(migrated.novel_changed);
+        assert!(migrated.cover_changed);
+
+        // Exactly one novel row, with updated path and preserved library flag.
+        let novels: Vec<(i64, String, String, String, i64)> = sqlx::query_as(
+            "SELECT id, path, source_novel_id, name, in_library FROM novel ORDER BY id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            novels,
+            vec![(
+                initial.novel_id,
+                "/new-slug".to_string(),
+                "6393".to_string(),
+                "Tower Guide".to_string(),
+                1,
+            )]
+        );
+
+        // Chapter 1 kept its row ID, reading progress, bookmark, and download flag under the new path.
+        let ep1: (i64, String, i64, i64, i64) = sqlx::query_as(
+            "SELECT id, path, progress, bookmark, is_downloaded FROM chapter WHERE id = ?1",
+        )
+        .bind(original_ep1_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(ep1, (original_ep1_id, "/new-slug/ep-1".to_string(), 75, 1, 1));
+
+        // Work metadata cache, journal, and reading state migrated cleanly with no stale old-path rows.
+        let cache_paths: Vec<(String, i64, String)> = sqlx::query_as(
+            "SELECT path, novel_id, directory FROM work_metadata_file_cache WHERE plugin_id = 'bookkor-novel'",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            cache_paths,
+            vec![(
+                "/new-slug".to_string(),
+                initial.novel_id,
+                "contents/bookkor-novel/6393".to_string(),
+            )]
+        );
+
+        let reading_state_paths: Vec<String> = sqlx::query_scalar(
+            "SELECT novel_path FROM work_metadata_reading_state WHERE plugin_id = 'bookkor-novel'",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(reading_state_paths, vec!["/new-slug".to_string()]);
+
+        // Disk novel.json and override.json exist and carry the new novelPath.
+        let novel_json: JsonValue = serde_json::from_slice(
+            &std::fs::read(media_dir.join("contents/bookkor-novel/6393/novel.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(novel_json["identity"]["novelPath"], "/new-slug");
+        assert_eq!(novel_json["identity"]["novelId"], "6393");
+        assert_eq!(novel_json["chapters"]["3"], "Episode 3");
+
+        let override_json: JsonValue =
+            serde_json::from_slice(&std::fs::read(&override_path).unwrap()).unwrap();
+        assert_eq!(override_json["identity"]["novelPath"], "/new-slug");
+        assert_eq!(override_json["fields"]["name"]["value"], "My Custom Title");
+
+        // Frontend effects forget old path and remember new path.
+        assert!(migrated_env
+            .effects
+            .work_directories
+            .iter()
+            .any(|d| d.novel_path == "/old-slug" && d.directory.is_none()));
+        assert!(migrated_env.effects.work_directories.iter().any(|d| {
+            d.novel_path == "/new-slug"
+                && d.directory.as_deref() == Some("contents/bookkor-novel/6393")
+        }));
+
+        // Changing source_novel_id for an existing path is still rejected.
+        let meta_reject = meta_root.clone();
+        let err = with_write_tx(pool, tx_opts, move |conn, ctx| {
+            Box::pin(async move {
+                sync_novel_from_source_in_tx(
+                    &meta_reject,
+                    conn,
+                    ctx,
+                    &SyncNovelFromSourceInputDto {
+                        plugin_id: "bookkor-novel".to_string(),
+                        novel_path: "/new-slug".to_string(),
+                        item_name: "Tower Guide".to_string(),
+                        novel_name: "Tower Guide".to_string(),
+                        source_novel_id: "9999".to_string(),
+                        cover: None,
+                        summary: None,
+                        author: None,
+                        artist: None,
+                        status: Some("Completed".to_string()),
+                        genres: None,
+                        rating: None,
+                        preserve_missing_metadata: true,
+                        mark_found_by_check: false,
+                        start_position: 1,
+                        expected_novel_id: None,
+                        chapters: vec![],
+                        renumber: None,
+                    },
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("changed a stored novel ID"), "unexpected error: {err}");
+
+        test_db.db.close().await;
     }
 }

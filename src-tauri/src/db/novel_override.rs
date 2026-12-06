@@ -912,6 +912,33 @@ pub(super) async fn publish_missing_override_file_in_tx(
     Ok(())
 }
 
+/// Updates an existing `override.json`'s `identity.novelPath` when a source work's route changes.
+pub(super) fn sync_override_identity_on_path_migration_in_tx(
+    root: &Path,
+    ctx: &mut TxContext,
+    directory: &str,
+    identity: &WorkMetadataIdentityDto,
+    previous_novel_path: &str,
+) -> Result<(), String> {
+    let relative = format!("{directory}/{OVERRIDE_FILE_NAME}");
+    let Some(existing_bytes) = crate::chapter_media::read_work_metadata_bytes_at(root, &relative)?
+    else {
+        return Ok(());
+    };
+    let Ok(parsed) = parse_work_override_bytes(&existing_bytes) else {
+        return Ok(());
+    };
+    if parsed.identity.plugin_id != identity.plugin_id
+        || parsed.identity.novel_id != identity.novel_id
+        || parsed.identity.novel_path != previous_novel_path
+    {
+        return Ok(());
+    }
+    let (_, bytes) = encode_work_override(identity, &parsed.fields)?;
+    ctx.write_metadata_file(root, &relative, &bytes)?;
+    Ok(())
+}
+
 /// Removes `override.json` and any `cover.override.*` files of a work whose novel row is gone.
 pub(super) fn remove_stored_override_file_in_tx(
     root: &Path,

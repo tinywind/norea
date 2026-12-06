@@ -351,7 +351,7 @@ it("preserves a plugin novel ID through source sync, work files, upload discover
   expect(restored.manifest.novels[0]!.sourceNovelId).toBe("literal-42");
 });
 
-it("rejects source novel ID reuse by another path and ID changes for an existing path", async () => {
+it("rejects foreign metadata ID reuse and ID changes while migrating source route renames", async () => {
   save(fixture()); await initializeWorkMetadata(db);
   const original = storage.files.get(path);
   const differentPath = { ...fixture(), identity: { ...fixture().identity, novelPath: "/another-source-route" } };
@@ -359,13 +359,30 @@ it("rejects source novel ID reuse by another path and ID changes for an existing
   const changedId = { ...fixture(), identity: { ...fixture().identity, novelId: "replacement-id" } };
   await expect(applyNovelMetadataToCache(db, changedId)).rejects.toThrow("novel ID changed");
   const plugin = { id: "source", parseNovel: async () => ({
-    novelId: "book", name: "Book", path: "/another-source-route", status: "Ongoing", chapters: [],
+    novelId: "replacement-id", name: "Book", path: "/book", status: "Ongoing", chapters: [],
   }) } as unknown as Plugin;
-  await expect(syncNovelFromSource(plugin, { name: "Book", path: "/another-source-route" })).rejects.toThrow();
-  plugin.parseNovel = async () => ({ novelId: "replacement-id", name: "Book", path: "/book", status: "Ongoing", chapters: [] });
   await expect(syncNovelFromSource(plugin, { name: "Book", path: "/book" })).rejects.toThrow("changed a stored novel ID");
   expect(sqlite.prepare("SELECT path,source_novel_id FROM novel").all()).toEqual([{ path: "/book", source_novel_id: "book" }]);
   expect(storage.files.get(path)).toEqual(original);
+
+  plugin.parseNovel = async () => ({
+    novelId: "book", name: "Renamed Book", path: "/another-source-route", status: "Ongoing",
+    chapters: [{ chapterNumber: 1, name: "Chapter 1", path: "/another-source-route/ch-1" }],
+  });
+  const migrated = await syncNovelFromSource(plugin, { name: "Renamed Book", path: "/another-source-route" });
+  expect(migrated.novelId).toBe(1);
+  expect(sqlite.prepare("SELECT id,path,source_novel_id,in_library FROM novel").all()).toEqual([
+    { id: 1, path: "/another-source-route", source_novel_id: "book", in_library: 1 },
+  ]);
+  expect(sqlite.prepare("SELECT path FROM chapter WHERE novel_id=1").all()).toEqual([
+    { path: "/another-source-route/ch-1" },
+  ]);
+  const updatedMetadata = JSON.parse(new TextDecoder().decode(new Uint8Array(storage.files.get(path)!)));
+  expect(updatedMetadata.identity).toEqual({
+    pluginId: "source",
+    novelId: "book",
+    novelPath: "/another-source-route",
+  });
 });
 
 it("persists local chapter titles for file-only recovery from numeric directories", async () => {

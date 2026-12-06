@@ -37,6 +37,7 @@ export function setWorkMetadataRollbackGuard(
 function hasWorkIdentity(
   value: unknown,
   expected: NovelMetadataV1["identity"],
+  previousNovelPath?: string,
 ): boolean {
   if (!value || typeof value !== "object" || !("identity" in value)) return false;
   const identity = value.identity;
@@ -46,7 +47,9 @@ function hasWorkIdentity(
       "pluginId" in identity &&
       "novelPath" in identity &&
       identity.pluginId === expected.pluginId &&
-      identity.novelPath === expected.novelPath &&
+      (identity.novelPath === expected.novelPath ||
+        (previousNovelPath !== undefined &&
+          identity.novelPath === previousNovelPath)) &&
       "novelId" in identity &&
       identity.novelId === expected.novelId,
   );
@@ -55,6 +58,7 @@ function hasWorkIdentity(
 async function readNovelMetadataForReplacement(
   directory: string,
   identity: NovelMetadataV1["identity"],
+  previousNovelPath?: string,
 ): Promise<(StoredNovelMetadata & { document: unknown }) | null> {
   const { body } = await workMetadataOperation({
     operation: "read",
@@ -62,7 +66,7 @@ async function readNovelMetadataForReplacement(
   });
   if (!body) return null;
   const value: unknown = JSON.parse(new TextDecoder().decode(base64ToBytes(body)));
-  if (!hasWorkIdentity(value, identity)) {
+  if (!hasWorkIdentity(value, identity, previousNovelPath)) {
     throw new Error(
       "work metadata: replacement identity does not match the existing file",
     );
@@ -159,11 +163,13 @@ export async function writeStoredNovelMetadata(
   directory: string,
   input: NovelMetadataV1,
   notifyChanges = true,
+  previousNovelPath?: string,
 ): Promise<void> {
   const metadata = parseNovelMetadata(input);
   const current = await readNovelMetadataForReplacement(
     directory,
     metadata.identity,
+    previousNovelPath,
   );
   if (
     current &&

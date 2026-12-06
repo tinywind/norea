@@ -463,7 +463,16 @@ interface FetchedChapterCatalog {
   replacedChapterNumbers?: readonly string[];
 }
 
-export async function flushWorkMetadata(db: Database, fetched?: FetchedChapterCatalog): Promise<void> {
+export interface MigratedNovelPath {
+  novelId: number;
+  previousPath: string;
+}
+
+export async function flushWorkMetadata(
+  db: Database,
+  fetched?: FetchedChapterCatalog,
+  migrated?: MigratedNovelPath,
+): Promise<void> {
   if (!isTauriRuntime()) return;
   if (fetched) {
     const [work] = await db.select<(Pick<NovelMetadataV1["novel"], "name" | "author" | "artist" | "summary" | "status" | "genres" | "rating"> & { directory: string | null; dirty: number })[]>(`SELECT f.directory,n.name,n.author,n.artist,n.summary,n.status,n.genres,n.rating,
@@ -481,14 +490,18 @@ export async function flushWorkMetadata(db: Database, fetched?: FetchedChapterCa
     }
   }
   const previousKnownFiles = snapshotKnownNovelMetadataFiles();
-  try { await withWorkMetadataRollback(() => flushDirtyWorkMetadata(db, fetched)); }
+  try { await withWorkMetadataRollback(() => flushDirtyWorkMetadata(db, fetched, migrated)); }
   catch (error) {
     restoreKnownNovelMetadataFiles(previousKnownFiles);
     throw error;
   }
 }
 
-async function flushDirtyWorkMetadata(db: Database, fetched?: FetchedChapterCatalog): Promise<void> {
+async function flushDirtyWorkMetadata(
+  db: Database,
+  fetched?: FetchedChapterCatalog,
+  migrated?: MigratedNovelPath,
+): Promise<void> {
   const dirty = await db.select<{ pluginId: string; path: string }[]>("SELECT plugin_id AS pluginId,path FROM work_metadata_dirty");
   for (const identity of dirty) {
     const known = getKnownNovelMetadataFile(identity.pluginId, identity.path);
@@ -509,7 +522,15 @@ async function flushDirtyWorkMetadata(db: Database, fetched?: FetchedChapterCata
       await db.execute("DELETE FROM work_metadata_file_cache WHERE plugin_id=$1 AND path=$2", [identity.pluginId, identity.path]);
       forgetNovelMetadataFile(identity.pluginId, identity.path); continue;
     }
-    const directory = known?.directory ?? await availableNovelMetadataDirectory({ identity: { pluginId: novel.pluginId, novelId: novel.sourceNovelId!, novelPath: novel.path }, novel: { ...novel, isLocal: Boolean(novel.isLocal) } });
+    const previousNovelPath = migrated?.novelId === novel.id ? migrated.previousPath : undefined;
+    const directory = known?.directory ?? await availableNovelMetadataDirectory({
+      identity: {
+        pluginId: novel.pluginId,
+        novelId: novel.sourceNovelId!,
+        novelPath: previousNovelPath ?? novel.path,
+      },
+      novel: { ...novel, isLocal: Boolean(novel.isLocal) },
+    });
     const chapters = await db.select<{ id: number; name: string; chapterNumber: string | null; position: number }[]>(
       "SELECT id,name,chapter_number AS chapterNumber,position FROM chapter WHERE novel_id=$1 ORDER BY position,id", [novel.id]);
     const cachedDirectories = await db.select<{ id: number; directory: string }[]>("SELECT chapter_id AS id,directory FROM work_metadata_directory_cache WHERE novel_id=$1", [novel.id]);
@@ -549,7 +570,7 @@ async function flushDirtyWorkMetadata(db: Database, fetched?: FetchedChapterCata
         ? Object.fromEntries(chapters.map(chapter => [chapterStorageDirectoryName(chapter), chapter.name]))
         : { ...sourceCatalog, ...(fetched?.novelId === novel.id ? fetched.chapters : {}) } });
     const coverChanged = localCoverBytes ? await writeStoredNovelCover(directory, metadata, localCoverBytes) : false;
-    await writeStoredNovelMetadata(directory, metadata);
+    await writeStoredNovelMetadata(directory, metadata, true, previousNovelPath);
     if (!cover && previous?.cover) await removeStoredNovelCover(directory, previous.cover, true, metadata.identity);
     rememberResolvedNovelStorageDir(novel.id, directory);
     await persistWorkChapterDirectories(db, novel.id, mapped);

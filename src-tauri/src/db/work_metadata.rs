@@ -750,13 +750,21 @@ pub fn read_stored_novel_cover_at(
     Ok(bytes)
 }
 
-fn has_work_identity(value: &JsonValue, expected: &WorkMetadataIdentityDto) -> bool {
+fn has_work_identity(
+    value: &JsonValue,
+    expected: &WorkMetadataIdentityDto,
+    previous_novel_path: Option<&str>,
+) -> bool {
     let Some(identity) = value.get("identity").and_then(JsonValue::as_object) else {
         return false;
     };
+    let Some(novel_path) = identity.get("novelPath").and_then(JsonValue::as_str) else {
+        return false;
+    };
+    let path_matches = novel_path == expected.novel_path
+        || previous_novel_path.is_some_and(|prev| novel_path == prev);
     identity.get("pluginId").and_then(JsonValue::as_str) == Some(expected.plugin_id.as_str())
-        && identity.get("novelPath").and_then(JsonValue::as_str)
-            == Some(expected.novel_path.as_str())
+        && path_matches
         && identity.get("novelId").and_then(JsonValue::as_str) == Some(expected.novel_id.as_str())
 }
 
@@ -764,6 +772,7 @@ fn read_novel_metadata_for_replacement_at(
     root: &Path,
     directory: &str,
     expected: &WorkMetadataIdentityDto,
+    previous_novel_path: Option<&str>,
 ) -> Result<Option<(NovelMetadataV1Dto, JsonValue)>, String> {
     let Some(bytes) =
         crate::chapter_media::read_work_metadata_bytes_at(root, &format!("{directory}/novel.json"))?
@@ -772,7 +781,7 @@ fn read_novel_metadata_for_replacement_at(
     };
     let input: RawNovelMetadataInput = serde_json::from_slice(&bytes)
         .map_err(|err| format!("work metadata: invalid JSON: {err}"))?;
-    if !has_work_identity(&input.raw, expected) {
+    if !has_work_identity(&input.raw, expected, previous_novel_path) {
         return Err(
             "work metadata: replacement identity does not match the existing file".to_string(),
         );
@@ -784,6 +793,14 @@ fn read_novel_metadata_for_replacement_at(
 pub fn available_novel_metadata_directory_at(
     root: &Path,
     identity: &WorkMetadataIdentityDto,
+) -> Result<String, String> {
+    available_novel_metadata_directory_at_with_migration(root, identity, None)
+}
+
+fn available_novel_metadata_directory_at_with_migration(
+    root: &Path,
+    identity: &WorkMetadataIdentityDto,
+    previous_novel_path: Option<&str>,
 ) -> Result<String, String> {
     if !crate::chapter_media::is_plugin_storage_id(&identity.plugin_id) {
         return Err("Plugin ID is required for storage.".to_string());
@@ -798,7 +815,7 @@ pub fn available_novel_metadata_directory_at(
     )? {
         let existing: JsonValue = serde_json::from_slice(&bytes)
             .map_err(|err| format!("work metadata: invalid JSON: {err}"))?;
-        if !has_work_identity(&existing, identity) {
+        if !has_work_identity(&existing, identity, previous_novel_path) {
             return Err(
                 "work metadata: plugin-owned novel ID is already assigned to another work"
                     .to_string(),
@@ -815,11 +832,25 @@ pub fn write_stored_novel_metadata_in_tx(
     input: &NovelMetadataV1Dto,
     notify_changes: bool,
 ) -> Result<bool, String> {
+    write_stored_novel_metadata_in_tx_with_migration(root, ctx, directory, input, notify_changes, None)
+}
+
+fn write_stored_novel_metadata_in_tx_with_migration(
+    root: &Path,
+    ctx: &mut TxContext,
+    directory: &str,
+    input: &NovelMetadataV1Dto,
+    notify_changes: bool,
+    previous_novel_path: Option<&str>,
+) -> Result<bool, String> {
     let metadata = normalize_novel_metadata(input)?;
     let relative = format!("{directory}/novel.json");
-    if let Some((_, raw_doc)) =
-        read_novel_metadata_for_replacement_at(root, directory, &metadata.identity)?
-    {
+    if let Some((_, raw_doc)) = read_novel_metadata_for_replacement_at(
+        root,
+        directory,
+        &metadata.identity,
+        previous_novel_path,
+    )? {
         let next_value = serde_json::to_value(&metadata)
             .map_err(|err| format!("work metadata: encode metadata: {err}"))?;
         if canonical_json_value(&raw_doc) == canonical_json_value(&next_value) {
@@ -1912,11 +1943,27 @@ fn is_local_cover_data_uri(cover: Option<&str>) -> Option<(&str, &str)> {
     Some((subtype, encoded))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct MigratedNovelPath<'a> {
+    pub novel_id: i64,
+    pub previous_path: &'a str,
+}
+
 pub async fn flush_dirty_in_tx(
     metadata_root: &MetadataRoot,
     conn: &mut SqliteConnection,
     ctx: &mut TxContext,
     fetched: Option<&FetchedChapterCatalog>,
+) -> Result<(), String> {
+    flush_dirty_with_migration_in_tx(metadata_root, conn, ctx, fetched, None).await
+}
+
+pub async fn flush_dirty_with_migration_in_tx(
+    metadata_root: &MetadataRoot,
+    conn: &mut SqliteConnection,
+    ctx: &mut TxContext,
+    fetched: Option<&FetchedChapterCatalog>,
+    migrated: Option<MigratedNovelPath<'_>>,
 ) -> Result<(), String> {
     if let Some(fetched) = fetched {
         let work_row = sqlx::query(
@@ -2095,6 +2142,9 @@ pub async fn flush_dirty_in_tx(
         };
 
         let novel_id: i64 = novel.get("id");
+        let previous_novel_path = migrated
+            .filter(|m| m.novel_id == novel_id)
+            .map(|m| m.previous_path);
         let source_novel_id: String = novel
             .get::<Option<String>, _>("source_novel_id")
             .ok_or_else(|| "Plugin-owned novel ID is required for storage.".to_string())?;
@@ -2105,7 +2155,11 @@ pub async fn flush_dirty_in_tx(
         };
         let directory = match known {
             Some((_, ref known_dir, _)) => known_dir.clone(),
-            None => available_novel_metadata_directory_at(&root, &identity)?,
+            None => available_novel_metadata_directory_at_with_migration(
+                &root,
+                &identity,
+                previous_novel_path,
+            )?,
         };
 
         let chapter_rows = sqlx::query(
@@ -2245,7 +2299,23 @@ pub async fn flush_dirty_in_tx(
             }
             None => false,
         };
-        write_stored_novel_metadata_in_tx(&root, ctx, &directory, &metadata, true)?;
+        write_stored_novel_metadata_in_tx_with_migration(
+            &root,
+            ctx,
+            &directory,
+            &metadata,
+            true,
+            previous_novel_path,
+        )?;
+        if let Some(prev_path) = previous_novel_path {
+            super::novel_override::sync_override_identity_on_path_migration_in_tx(
+                &root,
+                ctx,
+                &directory,
+                &metadata.identity,
+                prev_path,
+            )?;
+        }
         super::novel_override::publish_missing_override_file_in_tx(
             &root,
             &mut *conn,
@@ -3143,7 +3213,8 @@ pub async fn inspect_install_target_at(
         None => available_novel_metadata_directory_at(root, identity)?,
     };
 
-    let existing_meta = match read_novel_metadata_for_replacement_at(root, &directory, identity)? {
+    let existing_meta =
+        match read_novel_metadata_for_replacement_at(root, &directory, identity, None)? {
         Some((mut meta, _)) => {
             meta.cover = discover_stored_novel_cover_at(root, &directory, meta.cover.as_ref())?;
             Some(meta)
@@ -3384,6 +3455,7 @@ pub async fn install_stored_novel_metadata_at(
                     &root,
                     &directory,
                     &metadata.identity,
+                    None,
                 )? {
                     Some((mut existing_meta, _)) => {
                         existing_meta.cover = discover_stored_novel_cover_at(

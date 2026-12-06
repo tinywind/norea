@@ -1297,7 +1297,7 @@ export function createNovelMergeIpcHandler(
         const db = await selectDb(
           args.readMode as DbReadMode | undefined,
         );
-        const [work] = await db.select<
+        let [work] = await db.select<
           Array<{
             id: number;
             pluginId: string;
@@ -1308,6 +1308,19 @@ export function createNovelMergeIpcHandler(
           "SELECT id,plugin_id AS pluginId,source_novel_id AS sourceNovelId,path FROM novel WHERE plugin_id=$1 AND path=$2",
           [args.pluginId, args.path],
         );
+        if (!work && typeof args.sourceNovelId === "string" && args.sourceNovelId.trim()) {
+          [work] = await db.select<
+            Array<{
+              id: number;
+              pluginId: string;
+              sourceNovelId: string | null;
+              path: string;
+            }>
+          >(
+            "SELECT id,plugin_id AS pluginId,source_novel_id AS sourceNovelId,path FROM novel WHERE plugin_id=$1 AND lower(source_novel_id)=lower($2)",
+            [args.pluginId, args.sourceNovelId.trim()],
+          );
+        }
         if (!work || !work.sourceNovelId) {
           return { handled: true, result: null };
         }

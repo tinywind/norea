@@ -71,10 +71,16 @@ async function withChapterNumberReconciliation<T>(
     serverMappings
       ? planServerChapterNumberChanges(work, chapters, serverMappings)
       : planSourceChapterNumberChanges(work, chapters, input.chapters);
-  const inspected = await inspectSourceRenumberWork(input.pluginId, input.path);
+  const inspected = await inspectSourceRenumberWork(input.pluginId, input.path, {
+    sourceNovelId: input.sourceNovelId,
+  });
   const publishNormally = () =>
     runWorkContentStorageOperation(input.pluginId, input.path, () => publish(null));
-  if (!inspected || inspected.work.sourceNovelId !== input.sourceNovelId) {
+  if (
+    !inspected ||
+    inspected.work.sourceNovelId.toLowerCase() !==
+      input.sourceNovelId.toLowerCase()
+  ) {
     return publishNormally();
   }
   const { work } = inspected;

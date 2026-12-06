@@ -36,7 +36,12 @@ import {
   recordResumeClearedInDb,
 } from "./sql/user-state-core";
 import { remapUnattemptedChapterPathsInDb } from "./sql/user-state-migration";
-import { flushWorkMetadata, markWorkMetadataRefreshed } from "./sql/work-metadata";
+import {
+  flushWorkMetadata,
+  forgetNovelMetadataFile,
+  markWorkMetadataRefreshed,
+  rememberKnownNovelMetadataFile,
+} from "./sql/work-metadata";
 import {
   isFetchableCompositionSource,
   parseChapterComposition,
@@ -1697,16 +1702,200 @@ export function createChapterIpcHandler(options: ChapterIpcBridgeOptions) {
           contentType: chapter.contentType,
         }));
         const value = await options.runTransaction(async (db) => {
-          if (input.expectedNovelId !== undefined) {
-            const [current] = await db.select<{ id: number }[]>(
-              "SELECT id FROM novel WHERE id=$1 AND plugin_id=$2 AND path=$3",
-              [input.expectedNovelId, input.pluginId, input.novelPath],
-            );
-            if (!current) {
+          type StoredNovelIdentity = {
+            id: number;
+            path: string;
+            sourceNovelId: string | null;
+            previousCover?: string | null;
+            coverFetchedAt?: number | null;
+          };
+          const [storedByPath] = await db.select<StoredNovelIdentity[]>(
+            `SELECT n.id, n.path, n.source_novel_id AS sourceNovelId, n.cover AS previousCover, f.cover_fetched_at AS coverFetchedAt
+             FROM novel n LEFT JOIN novel_freshness f ON f.novel_id = n.id WHERE n.plugin_id=$1 AND n.path=$2`,
+            [input.pluginId, input.novelPath],
+          );
+          const [storedBySourceId] = await db.select<StoredNovelIdentity[]>(
+            `SELECT n.id, n.path, n.source_novel_id AS sourceNovelId, n.cover AS previousCover, f.cover_fetched_at AS coverFetchedAt
+             FROM novel n LEFT JOIN novel_freshness f ON f.novel_id = n.id WHERE n.plugin_id=$1 AND lower(n.source_novel_id)=lower($2)`,
+            [input.pluginId, input.sourceNovelId],
+          );
+          let storedIdentity: StoredNovelIdentity | undefined;
+          let migratedFromPath: string | undefined;
+          let effectiveSourceNovelId = input.sourceNovelId;
+          let novelRowsAffected = 0;
+
+          if (storedByPath) {
+            if (
+              input.expectedNovelId !== undefined &&
+              input.expectedNovelId !== storedByPath.id
+            ) {
               throw new Error(
                 "Work no longer matches the source refresh; open it again before refreshing.",
               );
             }
+            if (
+              storedByPath.sourceNovelId &&
+              storedByPath.sourceNovelId !== input.sourceNovelId
+            ) {
+              throw new Error(
+                `Plugin '${input.pluginId}' changed a stored novel ID.`,
+              );
+            }
+            if (
+              !storedByPath.sourceNovelId &&
+              storedBySourceId &&
+              storedBySourceId.id !== storedByPath.id
+            ) {
+              throw new Error(
+                `Plugin '${input.pluginId}' returned a novel ID that already belongs to another stored work.`,
+              );
+            }
+            storedIdentity = storedByPath;
+          } else if (storedBySourceId) {
+            if (
+              input.expectedNovelId !== undefined &&
+              input.expectedNovelId !== storedBySourceId.id
+            ) {
+              throw new Error(
+                "Work no longer matches the source refresh; open it again before refreshing.",
+              );
+            }
+            storedIdentity = storedBySourceId;
+            migratedFromPath = storedBySourceId.path;
+            if (storedBySourceId.sourceNovelId) {
+              effectiveSourceNovelId = storedBySourceId.sourceNovelId;
+            }
+          } else if (input.expectedNovelId !== undefined) {
+            throw new Error(
+              "Work no longer matches the source refresh; open it again before refreshing.",
+            );
+          }
+
+          if (migratedFromPath !== undefined && storedBySourceId) {
+            await db.execute(
+              "DELETE FROM work_metadata_dirty WHERE plugin_id = $1 AND path = $2",
+              [input.pluginId, migratedFromPath],
+            );
+            const [cachedFile] = await db.select<
+              Array<{ directory: string; fingerprint: string }>
+            >(
+              "SELECT directory, fingerprint FROM work_metadata_file_cache WHERE plugin_id = $1 AND path = $2",
+              [input.pluginId, migratedFromPath],
+            );
+            if (cachedFile) {
+              await db.execute(
+                `INSERT INTO work_metadata_file_cache(plugin_id, path, novel_id, directory, fingerprint)
+                 SELECT plugin_id, $3, novel_id, directory, fingerprint
+                 FROM work_metadata_file_cache WHERE plugin_id = $1 AND path = $2
+                 ON CONFLICT(plugin_id, path) DO UPDATE SET
+                   novel_id = excluded.novel_id,
+                   directory = excluded.directory,
+                   fingerprint = excluded.fingerprint`,
+                [input.pluginId, migratedFromPath, input.novelPath],
+              );
+              await db.execute(
+                "DELETE FROM work_metadata_file_cache WHERE plugin_id = $1 AND path = $2",
+                [input.pluginId, migratedFromPath],
+              );
+              forgetNovelMetadataFile(input.pluginId, migratedFromPath);
+              rememberKnownNovelMetadataFile(
+                input.pluginId,
+                input.novelPath,
+                cachedFile.directory,
+                cachedFile.fingerprint,
+              );
+            }
+            await db.execute(
+              `INSERT INTO work_metadata_sync_journal(plugin_id, path, revision)
+               SELECT plugin_id, $3, revision
+               FROM work_metadata_sync_journal WHERE plugin_id = $1 AND path = $2
+               ON CONFLICT(plugin_id, path) DO UPDATE SET
+                 revision = MAX(work_metadata_sync_journal.revision, excluded.revision)`,
+              [input.pluginId, migratedFromPath, input.novelPath],
+            );
+            await db.execute(
+              "DELETE FROM work_metadata_sync_journal WHERE plugin_id = $1 AND path = $2",
+              [input.pluginId, migratedFromPath],
+            );
+            await db.execute(
+              "UPDATE OR IGNORE work_metadata_reading_state SET novel_path = $3 WHERE plugin_id = $1 AND novel_path = $2",
+              [input.pluginId, migratedFromPath, input.novelPath],
+            );
+            await db.execute(
+              "DELETE FROM work_metadata_reading_state WHERE plugin_id = $1 AND novel_path = $2",
+              [input.pluginId, migratedFromPath],
+            );
+            const assignParam = (col: string, param: string) =>
+              input.preserveMissingMetadata
+                ? `${col} = COALESCE(${param}, ${col})`
+                : `${col} = ${param}`;
+            const migratedResult = await db.execute(
+              `UPDATE novel SET
+                 path = $2,
+                 name = $3,
+                 ${assignParam("cover", "$4")},
+                 ${assignParam("summary", "$5")},
+                 ${assignParam("author", "$6")},
+                 ${assignParam("artist", "$7")},
+                 ${assignParam("status", "$8")},
+                 ${assignParam("genres", "$9")},
+                 ${assignParam("rating", "$10")},
+                 updated_at = unixepoch()
+               WHERE id = $1`,
+              [
+                storedBySourceId.id,
+                input.novelPath,
+                input.novelName,
+                input.cover,
+                input.summary,
+                input.author,
+                input.artist,
+                input.status,
+                input.genres,
+                input.rating,
+              ],
+            );
+            novelRowsAffected = migratedResult.rowsAffected;
+          } else {
+            const novelResult = await db.execute(
+              `INSERT INTO novel (plugin_id, path, name, cover, summary, author, artist, status, genres, rating, source_novel_id)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+               ON CONFLICT(plugin_id, path) DO UPDATE SET
+                 name = excluded.name,
+                 source_novel_id = excluded.source_novel_id,
+                 ${metadataAssignment("cover", input.preserveMissingMetadata)},
+                 ${metadataAssignment("summary", input.preserveMissingMetadata)},
+                 ${metadataAssignment("author", input.preserveMissingMetadata)},
+                 ${metadataAssignment("artist", input.preserveMissingMetadata)},
+                 ${metadataAssignment("status", input.preserveMissingMetadata)},
+                 ${metadataAssignment("genres", input.preserveMissingMetadata)},
+                 ${metadataAssignment("rating", input.preserveMissingMetadata)},
+                 updated_at = unixepoch()
+                WHERE
+                  source_novel_id IS NOT excluded.source_novel_id
+                  OR name IS NOT excluded.name
+                  OR ${metadataChangedClause("cover", input.preserveMissingMetadata)}
+                  OR ${metadataChangedClause("summary", input.preserveMissingMetadata)}
+                  OR ${metadataChangedClause("author", input.preserveMissingMetadata)}
+                  OR ${metadataChangedClause("artist", input.preserveMissingMetadata)}
+                  OR ${metadataChangedClause("status", input.preserveMissingMetadata)}
+                  OR ${metadataChangedClause("genres", input.preserveMissingMetadata)}
+                  OR ${metadataChangedClause("rating", input.preserveMissingMetadata)}`,
+              [
+                input.pluginId,
+                input.novelPath,
+                input.novelName,
+                input.cover,
+                input.summary,
+                input.author,
+                input.artist,
+                input.status,
+                input.genres,
+                input.rating,
+                effectiveSourceNovelId,
+              ],
+            );
+            novelRowsAffected = novelResult.rowsAffected;
           }
           const reconciled = await reconcileImportedNovelIdentityInDb(
             db,
@@ -1716,63 +1905,6 @@ export function createChapterIpcHandler(options: ChapterIpcBridgeOptions) {
               name: input.itemName,
             },
             chapterInputs,
-          );
-          const [storedIdentity] = await db.select<
-            Array<{
-              sourceNovelId: string | null;
-              previousCover?: string | null;
-              coverFetchedAt?: number | null;
-            }>
-          >(
-            `SELECT n.source_novel_id AS sourceNovelId, n.cover AS previousCover, f.cover_fetched_at AS coverFetchedAt
-             FROM novel n LEFT JOIN novel_freshness f ON f.novel_id = n.id WHERE n.plugin_id=$1 AND n.path=$2`,
-            [input.pluginId, input.novelPath],
-          );
-          if (
-            storedIdentity?.sourceNovelId &&
-            storedIdentity.sourceNovelId !== input.sourceNovelId
-          ) {
-            throw new Error(
-              `Plugin '${input.pluginId}' changed a stored novel ID.`,
-            );
-          }
-          const novelResult = await db.execute(
-            `INSERT INTO novel (plugin_id, path, name, cover, summary, author, artist, status, genres, rating, source_novel_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-             ON CONFLICT(plugin_id, path) DO UPDATE SET
-               name = excluded.name,
-               source_novel_id = excluded.source_novel_id,
-               ${metadataAssignment("cover", input.preserveMissingMetadata)},
-               ${metadataAssignment("summary", input.preserveMissingMetadata)},
-               ${metadataAssignment("author", input.preserveMissingMetadata)},
-               ${metadataAssignment("artist", input.preserveMissingMetadata)},
-               ${metadataAssignment("status", input.preserveMissingMetadata)},
-               ${metadataAssignment("genres", input.preserveMissingMetadata)},
-               ${metadataAssignment("rating", input.preserveMissingMetadata)},
-               updated_at = unixepoch()
-              WHERE
-                source_novel_id IS NOT excluded.source_novel_id
-                OR name IS NOT excluded.name
-                OR ${metadataChangedClause("cover", input.preserveMissingMetadata)}
-                OR ${metadataChangedClause("summary", input.preserveMissingMetadata)}
-                OR ${metadataChangedClause("author", input.preserveMissingMetadata)}
-                OR ${metadataChangedClause("artist", input.preserveMissingMetadata)}
-                OR ${metadataChangedClause("status", input.preserveMissingMetadata)}
-                OR ${metadataChangedClause("genres", input.preserveMissingMetadata)}
-                OR ${metadataChangedClause("rating", input.preserveMissingMetadata)}`,
-            [
-              input.pluginId,
-              input.novelPath,
-              input.novelName,
-              input.cover,
-              input.summary,
-              input.author,
-              input.artist,
-              input.status,
-              input.genres,
-              input.rating,
-              input.sourceNovelId,
-            ],
           );
           const rows = await db.select<
             Array<{ cover: string | null; id: number; inLibrary: unknown }>
@@ -1868,28 +2000,36 @@ export function createChapterIpcHandler(options: ChapterIpcBridgeOptions) {
                   )
                 ).rowsAffected
               : 0;
+          const migrated =
+            migratedFromPath !== undefined
+              ? { novelId, previousPath: migratedFromPath }
+              : undefined;
           if (composition) {
-            await flushWorkMetadata(db);
+            await flushWorkMetadata(db, undefined, migrated);
           } else {
-            await flushWorkMetadata(db, {
-              novelId,
-              chapters: Object.fromEntries(
-                input.chapters.map((chapter) => [
-                  String(chapter.chapterNumber),
-                  chapter.name,
-                ]),
-              ),
-              ...(input.renumber
-                ? {
-                    replacedChapterNumbers: input.renumber.changes.map(
-                      (change) => change.chapterNumber,
-                    ),
-                  }
-                : {}),
-            });
+            await flushWorkMetadata(
+              db,
+              {
+                novelId,
+                chapters: Object.fromEntries(
+                  input.chapters.map((chapter) => [
+                    String(chapter.chapterNumber),
+                    chapter.name,
+                  ]),
+                ),
+                ...(input.renumber
+                  ? {
+                      replacedChapterNumbers: input.renumber.changes.map(
+                        (change) => change.chapterNumber,
+                      ),
+                    }
+                  : {}),
+              },
+              migrated,
+            );
           }
           const stored =
-            novelResult.rowsAffected > 0 ||
+            novelRowsAffected > 0 ||
             (reconciled?.changed ?? false) ||
             chapterMutation.rowsAffected > 0;
           const republish = stored || !input.markFoundByCheck;
@@ -1916,7 +2056,7 @@ export function createChapterIpcHandler(options: ChapterIpcBridgeOptions) {
                 optionalText(novelRow.cover),
             coverFetchedAt: storedIdentity?.coverFetchedAt ?? null,
             novelChanged:
-              novelResult.rowsAffected > 0 || (reconciled?.changed ?? false),
+              novelRowsAffected > 0 || (reconciled?.changed ?? false),
             inLibrary: sqliteBoolean(novelRow.inLibrary),
             novelId,
           };
