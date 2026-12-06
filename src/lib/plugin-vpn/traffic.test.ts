@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const recoveryState = vi.hoisted(() => ({ stopped: false }));
+
 vi.mock("./index", async (importOriginal) => ({
   ...await importOriginal<typeof import("./index")>(),
   checkPluginVpnHealth: vi.fn(),
   getPluginVpnStatus: vi.fn(),
+  isPluginVpnRecoveryStopped: () => recoveryState.stopped,
 }));
 vi.mock("./lifecycle", () => ({ requestPluginVpnRecovery: vi.fn() }));
 
@@ -23,6 +26,10 @@ const CONNECTED: PluginVpnStatus = {
   phase: "connected", error: null, proxyPort: 43127, supported: true,
   profile: { hash: "a".repeat(64), isVpnGateFinder: true, remoteHost: "203.0.113.1", requiresUsernamePassword: false },
 };
+const CUSTOM_CONNECTED: PluginVpnStatus = {
+  ...CONNECTED,
+  profile: { hash: "c".repeat(64), isVpnGateFinder: false, remoteHost: "vpn.example.test", requiresUsernamePassword: true },
+};
 const RECONNECTING: PluginVpnStatus = { ...CONNECTED, phase: "reconnecting" };
 
 beforeEach(() => {
@@ -30,6 +37,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   usePluginVpnStore.getState().setEnabled(true);
+  recoveryState.stopped = false;
   statusMock.mockReset().mockResolvedValue(RECONNECTING);
   healthMock.mockReset().mockResolvedValue(CONNECTED);
   recoveryMock.mockReset();
@@ -59,8 +67,8 @@ describe("plugin VPN traffic readiness", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("treats authentication errors as requiring user action", async () => {
-    statusMock.mockResolvedValue({ ...CONNECTED, phase: "error", error: "AUTH_FAILED" });
+  it("treats custom profile authentication errors as requiring user action", async () => {
+    statusMock.mockResolvedValue({ ...CUSTOM_CONNECTED, phase: "error", error: "AUTH_FAILED" });
     await expect(waitForPluginVpnReady()).rejects.toMatchObject({
       code: "plugin-vpn-unavailable",
       retryable: false,
@@ -69,17 +77,53 @@ describe("plugin VPN traffic readiness", () => {
     expect(recoveryMock).not.toHaveBeenCalled();
   });
 
+  it("waits for failover on a VPN Gate authentication error and fails fast if recovery stops", async () => {
+    const authFailed: PluginVpnStatus = {
+      ...CONNECTED,
+      phase: "disabled",
+      error: "OpenVPN authentication failed",
+    };
+    const replacement: PluginVpnStatus = {
+      ...CONNECTED,
+      profile: { ...CONNECTED.profile!, hash: "b".repeat(64), remoteHost: "203.0.113.2" },
+    };
+    statusMock
+      .mockResolvedValueOnce(authFailed)
+      .mockResolvedValueOnce(replacement);
+
+    const pending = waitForPluginVpnReady();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recoveryMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(pending).resolves.toBe(true);
+
+    recoveryMock.mockClear();
+    statusMock.mockResolvedValue(authFailed);
+    recoveryMock.mockImplementationOnce(() => {
+      recoveryState.stopped = true;
+    });
+    const exhausted = waitForPluginVpnReady();
+    const checked = expect(exhausted).rejects.toMatchObject({
+      code: "plugin-vpn-unavailable",
+      retryable: false,
+      message: expect.stringContaining("OpenVPN authentication failed"),
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    await checked;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("preserves non-retryable VPN health-check error details", async () => {
     statusMock.mockResolvedValue(CONNECTED);
     healthMock.mockResolvedValueOnce({
       ...CONNECTED,
       phase: "error",
-      error: "AUTH_FAILED: invalid credentials",
+      error: "OpenVPN profile evaluation failed: invalid option",
     });
     await expect(waitForPluginVpnReady()).rejects.toMatchObject({
       code: "plugin-vpn-unavailable",
       retryable: false,
-      message: expect.stringContaining("AUTH_FAILED: invalid credentials"),
+      message: expect.stringContaining("OpenVPN profile evaluation failed: invalid option"),
     });
     expect(recoveryMock).not.toHaveBeenCalled();
   });

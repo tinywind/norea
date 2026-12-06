@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), defaultStatus: vi.fn(), recovery: vi.fn(), online: true }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
-vi.mock("./index", () => ({ getPluginVpnStatus: mocks.defaultStatus, isRetryablePluginVpnError: () => true }));
+vi.mock("./index", () => ({
+  getPluginVpnStatus: mocks.defaultStatus,
+  isPluginVpnRecoveryStopped: () => false,
+  isRecoverablePluginVpnError: () => true,
+}));
 vi.mock("./lifecycle", () => ({ requestPluginVpnRecovery: mocks.recovery }));
 vi.mock("../tauri-runtime", () => ({ isAndroidRuntime: () => true }));
 vi.mock("../network", () => ({

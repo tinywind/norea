@@ -2,6 +2,7 @@ import {
   checkPluginVpnHealth,
   getPluginVpnStatus,
   isPluginVpnRecoveryStopped,
+  isPluginVpnRelayAuthError,
   pluginVpnProfileSucceededAt,
   releasePluginVpnRecoveryProfile,
   replacePluginVpnRecoveryProfile,
@@ -29,7 +30,14 @@ const FAILURES_BEFORE_PROFILE_SWITCH = 3;
 const ZOMBIE_TUNNEL_ERROR = /stopped carrying traffic/i;
 const FAILED_PROFILE_COOLDOWN_MS = 60_000;
 
-type FailureOutcome = "retry" | "switched" | "stopped" | "superseded";
+type FailureOutcome = "retry" | "switched" | "stopped" | "superseded" | "halt";
+
+interface PendingFailover {
+  allowSingleProfileRetry: boolean;
+  error: string;
+  profile: PluginVpnProfile;
+  reason: "zombie" | "relayAuth";
+}
 
 function byRecoveryPreference(left: SavedVpnProfile, right: SavedVpnProfile): number {
   return pluginVpnProfileSucceededAt(right.hash) - pluginVpnProfileSucceededAt(left.hash) ||
@@ -100,7 +108,7 @@ export function startPluginVpnLifecycle({
   let failedProfileKeys = new Set<string>();
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let stabilityTimer: ReturnType<typeof setTimeout> | null = null;
-  let pendingZombieProfile: { profile: PluginVpnProfile; error: string } | null = null;
+  let pendingFailover: PendingFailover | null = null;
   let stopStatusListener: (() => void) | null = null;
 
   const clearRetry = () => {
@@ -200,29 +208,51 @@ export function startPluginVpnLifecycle({
     if (!profile) return "retry";
     return switchProfile(profile, true);
   };
-  const recoverZombieTunnel = (profile: PluginVpnProfile, errorMessage: string) => {
+  const handleRelayAuthFailure = async (): Promise<FailureOutcome> => {
+    let profile: PluginVpnStatus["profile"];
+    try {
+      profile = (await getPluginVpnStatus()).profile;
+    } catch {
+      return "halt";
+    }
+    if (!profile?.isVpnGateFinder) return "halt";
+    return switchProfile(profile, false);
+  };
+  const recoverImmediateFailover = (request: PendingFailover) => {
     if (!active || !isNetworkOnline() || isPluginVpnRecoveryStopped()) return;
     if (restoring) {
-      pendingZombieProfile = { profile, error: errorMessage };
+      pendingFailover = request;
       return;
     }
     clearRetry();
     clearStabilityTimer();
     restoring = true;
-    console.warn("[plugin-vpn] zombie tunnel detected; switching profile", {
-      error: errorMessage,
-      remoteHost: profile.remoteHost,
-    });
-    void switchProfile(profile, true).catch((failure: unknown) => {
-      console.warn("[plugin-vpn] zombie tunnel failover failed", failure);
-      return "retry" as const;
+    console.warn(
+      request.reason === "zombie"
+        ? "[plugin-vpn] zombie tunnel detected; switching profile"
+        : "[plugin-vpn] VPN Gate relay authentication failed; switching profile",
+      {
+        error: request.error,
+        remoteHost: request.profile.remoteHost,
+      },
+    );
+    void switchProfile(request.profile, request.allowSingleProfileRetry).catch((failure: unknown) => {
+      console.warn(
+        request.reason === "zombie"
+          ? "[plugin-vpn] zombie tunnel failover failed"
+          : "[plugin-vpn] VPN Gate relay failover failed",
+        failure,
+      );
+      retryFailures += 1;
+      return "backoff" as const;
     }).then((outcome) => {
       restoring = false;
       if (!active || !isNetworkOnline()) return;
       if (outcome === "switched" || outcome === "retry") restore();
+      else if (outcome === "backoff") scheduleRetry();
       else if (outcome === "stopped") {
         failedAttempts += 1;
-        if (failedAttempts === 1) onError(new Error(errorMessage));
+        if (failedAttempts === 1) onError(new Error(request.error));
         onStopped?.();
       }
     });
@@ -249,10 +279,10 @@ export function startPluginVpnLifecycle({
           }
         }
         if (status) onRestored(status);
-        if (pendingZombieProfile) {
-          const next = pendingZombieProfile;
-          pendingZombieProfile = null;
-          recoverZombieTunnel(next.profile, next.error);
+        if (pendingFailover) {
+          const next = pendingFailover;
+          pendingFailover = null;
+          recoverImmediateFailover(next);
           return;
         }
         if (recoveryPending) {
@@ -262,13 +292,15 @@ export function startPluginVpnLifecycle({
       },
       (error: unknown) => {
         recoveryPending = false;
-        pendingZombieProfile = null;
+        pendingFailover = null;
         if (!active || !isNetworkOnline()) {
           restoring = false;
           return;
         }
         const errorText = describeError(error);
         const zombieFailure = ZOMBIE_TUNNEL_ERROR.test(errorText);
+        const retryable = isRetryablePluginVpnError(error);
+        const relayAuthFailure = !retryable && isPluginVpnRelayAuthError(error);
         failedAttempts += 1;
         retryFailures += 1;
         publishRecoverySnapshot({
@@ -276,11 +308,15 @@ export function startPluginVpnLifecycle({
           lastError: errorText,
         });
         if (!zombieFailure && failedAttempts === 1) onError(error);
-        if (!isRetryablePluginVpnError(error)) {
+        if (!retryable && !relayAuthFailure) {
           restoring = false;
           return;
         }
-        const nextStep = zombieFailure ? handleZombieRestoreFailure() : handleFailure();
+        const nextStep = zombieFailure
+          ? handleZombieRestoreFailure()
+          : relayAuthFailure
+            ? handleRelayAuthFailure()
+            : handleFailure();
         void nextStep.catch((failure: unknown) => {
           console.warn("[plugin-vpn] recovery profile switch failed", failure);
           return "retry" as const;
@@ -354,7 +390,23 @@ export function startPluginVpnLifecycle({
         ZOMBIE_TUNNEL_ERROR.test(event.status.error) &&
         event.status.profile
       ) {
-        recoverZombieTunnel(event.status.profile, event.status.error);
+        recoverImmediateFailover({
+          allowSingleProfileRetry: true,
+          error: event.status.error,
+          profile: event.status.profile,
+          reason: "zombie",
+        });
+      } else if (
+        event.status.error &&
+        event.status.profile?.isVpnGateFinder &&
+        isPluginVpnRelayAuthError(event.status.error)
+      ) {
+        recoverImmediateFailover({
+          allowSingleProfileRetry: false,
+          error: event.status.error,
+          profile: event.status.profile,
+          reason: "relayAuth",
+        });
       } else if (isRetryablePluginVpnError(event.status.error)) {
         requestRecovery();
       }
@@ -376,7 +428,7 @@ export function startPluginVpnLifecycle({
     active = false;
     clearRetry();
     clearStabilityTimer();
-    pendingZombieProfile = null;
+    pendingFailover = null;
     stopStatusListener?.();
     stopNetworkListener();
     stopIntentListener();
