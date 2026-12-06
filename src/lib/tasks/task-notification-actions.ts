@@ -2,6 +2,7 @@ import { sourceAccessChallengeTitleKey } from "../plugins/source-access";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { getChapterById } from "../../db/queries/chapter";
 import { getNovelById } from "../../db/queries/novel";
+import { installReadyDevUpdate } from "../updates/dev-update-service";
 import { parseTaskNotificationAction, type TaskNotificationAction } from "./native-notification-actions";
 import { resumeChapterDownloadQueueAfterFailure, waitForChapterDownloadQueueRestoration } from "./chapter-download";
 import { taskScheduler } from "./scheduler";
@@ -31,6 +32,7 @@ export type TaskNotificationDestination =
   | { kind: "attention" }
   | { kind: "updates" }
   | { kind: "backupSettings" }
+  | { kind: "developerSettings" }
   | { kind: "novel"; novelId: number }
   | { kind: "chapter"; chapterId: number };
 
@@ -76,6 +78,7 @@ export function navigateToTaskNotificationDestination(
     case "attention": return navigate({ to: "/downloads", search: { view: "queue", focus: "attention" } });
     case "updates": return navigate({ to: "/updates" });
     case "backupSettings": return navigate({ to: "/settings", search: { section: "backup" } });
+    case "developerSettings": return navigate({ to: "/settings", search: { section: "developer" } });
     case "novel": return navigate({ to: "/novel", search: { id: destination.novelId } });
     case "chapter": return navigate({ to: "/reader", search: { chapterId: destination.chapterId } });
   }
@@ -116,6 +119,14 @@ export async function applyTaskNotificationAction(
   if (action.type === "openBackupSettings") {
     markSyncFailureNotificationOpened();
     await open({ kind: "backupSettings" });
+    return;
+  }
+  if (action.type === "openDeveloperSettings") {
+    await open({ kind: "developerSettings" });
+    return;
+  }
+  if (action.type === "installDevUpdate") {
+    await installReadyDevUpdate();
     return;
   }
   if (action.type === "openUpdates" || action.type === "openNovel" || action.type === "openChapter") {

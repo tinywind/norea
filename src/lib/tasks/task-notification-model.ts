@@ -19,6 +19,7 @@ import type {
 export type { TaskNotificationGroupKey } from "./task-types";
 export type TaskNotificationRoute =
   | "/settings?section=backup"
+  | "/settings?section=developer"
   | "/downloads?view=queue"
   | "/downloads?view=storage"
   | "/updates";
@@ -43,8 +44,34 @@ export interface ActiveTaskNotificationGroup extends ActiveTaskNotificationPaylo
 export interface TaskNotificationCompletion extends ActiveTaskNotificationPayload, ChapterDownloadBatchResult {
   /** What tapping the result opens. */
   action: TaskNotificationAction;
+  /** Optional explicit action button on the completion notification (e.g. Install). */
+  actionButton?: TaskNotificationAction;
+  actionLabel?: string;
   key: TaskNotificationGroupKey;
   route: TaskNotificationRoute;
+}
+
+export interface DevUpdateReadyNotificationPayload {
+  action: TaskNotificationAction;
+  actionButton: TaskNotificationAction;
+  actionLabel: string;
+  body: string;
+  key: "appUpdate";
+  title: string;
+}
+
+export function buildDevUpdateReadyNotification(
+  displayName: string,
+  t: TaskNotificationTranslate,
+): DevUpdateReadyNotificationPayload {
+  return {
+    key: "appUpdate",
+    title: t("tasks.notification.devUpdateReadyTitle"),
+    body: t("tasks.notification.devUpdateReadyBody", { name: displayName }),
+    action: { type: "openTasks" },
+    actionLabel: t("settings.about.update.installAction"),
+    actionButton: { type: "installDevUpdate" },
+  };
 }
 
 /** The novel and chapter a succeeded task worked on, when its subject names them. */
@@ -59,7 +86,7 @@ export interface TrayTaskProgressPayload {
 }
 
 const TASK_GROUP_ORDER: TaskNotificationGroupKey[] = [
-  "downloads", "search", "libraryUpdates", "libraryMetadata", "backup",
+  "downloads", "appUpdate", "search", "libraryUpdates", "libraryMetadata", "backup",
 ];
 
 interface ProgressTotals {
@@ -173,7 +200,7 @@ export class TaskNotificationTracker {
         key,
         title: taskNotificationGroupTitle(t, key),
         body: groupBody(t, { key, state, progress, detail, results }),
-        pausable: true,
+        pausable: key !== "appUpdate",
         paused: this.pausedGroups.has(key),
         progress,
         route: taskNotificationGroupRoute(key),
@@ -196,6 +223,11 @@ export class TaskNotificationTracker {
       const results = groupResults(state);
       if (key === "backup") {
         if (results.failed > 0) completions.push(backupFailureCompletion(t, results, state));
+      } else if (key === "appUpdate") {
+        // Successful dev update downloads emit a dedicated "Ready to install" notification with an Install button.
+        if (results.failed > 0 && results.succeeded === 0) {
+          completions.push(appUpdateFailureCompletion(t, results, state));
+        }
       } else if (results.total > 0) {
         completions.push({
           key, ...results,
@@ -319,6 +351,10 @@ function groupBody(
     return results.failed > 0 || results.cancelled > 0
       ? t("tasks.notification.results", { ...results })
       : t("tasks.notification.downloadTitleProgress", { current: results.succeeded, total: progress.total });
+  }
+  if (key === "appUpdate" && progress?.total) {
+    const percent = Math.min(100, Math.round((progress.current / progress.total) * 100));
+    return detail ? `${detail} (${percent}%)` : `${percent}%`;
   }
   if (progress?.total) {
     const params = { current: progress.current, total: progress.total, percent: Math.min(100, Math.round(progress.current / progress.total * 100)) };
@@ -486,17 +522,32 @@ function backupFailureCompletion(
   };
 }
 
+function appUpdateFailureCompletion(
+  t: TaskNotificationTranslate,
+  results: ChapterDownloadBatchResult,
+  state: NotificationGroupState,
+): TaskNotificationCompletion {
+  return {
+    key: "appUpdate", ...results,
+    action: { type: "openTasks" },
+    title: t("tasks.notification.appUpdateFailed"),
+    body: state.lastError ?? t("common.actionFailed"),
+    route: "/downloads?view=queue",
+  };
+}
+
 function taskNotificationGroupRoute(key: TaskNotificationGroupKey): TaskNotificationRoute {
   if (key === "backup" || key === "contentSync") return "/settings?section=backup";
   return key === "downloads"
     ? "/downloads?view=storage"
-    : key === "search" || key === "libraryMetadata"
+    : key === "appUpdate" || key === "search" || key === "libraryMetadata"
       ? "/downloads?view=queue"
       : "/updates";
 }
 
 function taskNotificationGroupTitle(t: TaskNotificationTranslate, key: TaskNotificationGroupKey): string {
   switch (key) {
+    case "appUpdate": return t("tasks.notification.appUpdate");
     case "backup": return t("tasks.notification.backup");
     case "contentSync": return t("tasks.notification.contentSync");
     case "downloads": return t("tasks.notification.downloads");

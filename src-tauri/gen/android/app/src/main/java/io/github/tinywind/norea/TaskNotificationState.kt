@@ -11,7 +11,8 @@ internal enum class TaskNotificationGroup(
   LIBRARY_METADATA("libraryMetadata", 1102),
   LIBRARY_UPDATES("libraryUpdates", 1103),
   SEARCH("search", 1104),
-  CONTENT_SYNC("contentSync", 1105, pausable = false);
+  CONTENT_SYNC("contentSync", 1105, pausable = false),
+  APP_UPDATE("appUpdate", 1106, pausable = false);
 
   companion object {
     fun fromKey(key: String): TaskNotificationGroup? = entries.find { it.key == key }
@@ -145,7 +146,7 @@ internal data class TaskNotificationAction(
   val chapterId: Long? = null,
 ) {
   fun accepts(target: TaskNotificationActionTarget): Boolean = when (type) {
-    "openTasks", "openAttention", "openUpdates", "openBackupSettings" ->
+    "openTasks", "openAttention", "openUpdates", "openBackupSettings", "openDeveloperSettings", "installDevUpdate" ->
       target == TaskNotificationActionTarget.ACTIVITY
     "openNovel" -> target == TaskNotificationActionTarget.ACTIVITY &&
       novelId != null && novelId in 1..TASK_NOTIFICATION_MAX_SAFE_INTEGER
@@ -170,6 +171,8 @@ internal data class TaskNotificationAction(
     fun openAttention() = TaskNotificationAction(type = "openAttention")
     fun openUpdates() = TaskNotificationAction(type = "openUpdates")
     fun openBackupSettings() = TaskNotificationAction(type = "openBackupSettings")
+    fun openDeveloperSettings() = TaskNotificationAction(type = "openDeveloperSettings")
+    fun installDevUpdate() = TaskNotificationAction(type = "installDevUpdate")
     fun openNovel(novelId: Long) = TaskNotificationAction("openNovel", novelId = novelId)
     fun openChapter(novelId: Long, chapterId: Long) =
       TaskNotificationAction("openChapter", novelId = novelId, chapterId = chapterId)
@@ -193,6 +196,8 @@ internal fun taskNotificationActionFromFields(field: (String) -> Any?): TaskNoti
     "openAttention" -> TaskNotificationAction.openAttention()
     "openUpdates" -> TaskNotificationAction.openUpdates()
     "openBackupSettings" -> TaskNotificationAction.openBackupSettings()
+    "openDeveloperSettings" -> TaskNotificationAction.openDeveloperSettings()
+    "installDevUpdate" -> TaskNotificationAction.installDevUpdate()
     "openNovel" -> TaskNotificationAction.openNovel(taskNotificationInteger(field("novelId"), 1) ?: return null)
     "openChapter" -> TaskNotificationAction.openChapter(
       taskNotificationInteger(field("novelId"), 1) ?: return null,

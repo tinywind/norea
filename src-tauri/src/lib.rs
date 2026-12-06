@@ -118,6 +118,7 @@ pub fn run() {
         .manage(db::work_metadata::WorkMetadataRecoveryState::default())
         .manage(backup::BackupRestoreScanState::default())
         .manage(task_notifications::TaskNotificationState::default())
+        .manage(update::DevUpdateDownloadState::default())
         .manage(plugin_vpn)
         .manage(download_vpn_workers)
         // Register plugins here, not in `setup`: registering a plugin after the
@@ -520,9 +521,15 @@ pub fn run() {
             app_logging::write_frontend_log,
             task_notifications::task_notification_reconcile,
             tray::tray_set_task_progress,
+            update::cancel_dev_update_download,
+            update::clear_staged_dev_update,
             update::download_and_open_update,
+            update::download_and_stage_dev_update,
             update::get_build_info,
+            update::get_staged_dev_update,
+            update::install_staged_dev_update,
             update::open_downloaded_update_handle,
+            update::stage_downloaded_dev_update_handle,
         ])
         .setup(move |app| {
             database::install_sqlite_pools(app.handle())

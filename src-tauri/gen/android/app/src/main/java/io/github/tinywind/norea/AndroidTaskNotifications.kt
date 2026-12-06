@@ -36,14 +36,33 @@ internal data class AndroidTaskNotificationCompletion(
   val title: String,
   val body: String,
   val action: TaskNotificationAction = TaskNotificationAction.openTasks(),
+  val actionLabel: String? = null,
+  val actionButton: TaskNotificationAction? = null,
+)
+
+private val COMPLETION_ACTION_TYPES = setOf(
+  "openTasks",
+  "openAttention",
+  "openUpdates",
+  "openBackupSettings",
+  "openDeveloperSettings",
+  "installDevUpdate",
+  "openNovel",
+  "openChapter",
 )
 
 /** A result opens its typed target; anything missing, invalid or not an activity target opens the queue. */
 internal fun taskCompletionNotificationAction(action: TaskNotificationAction?): TaskNotificationAction =
   action?.takeIf {
-    it.type in setOf("openTasks", "openAttention", "openUpdates", "openBackupSettings", "openNovel", "openChapter") &&
+    it.type in COMPLETION_ACTION_TYPES &&
       it.accepts(TaskNotificationActionTarget.ACTIVITY)
   } ?: TaskNotificationAction.openTasks()
+
+internal fun taskCompletionButtonAction(action: TaskNotificationAction?): TaskNotificationAction? =
+  action?.takeIf {
+    it.type in COMPLETION_ACTION_TYPES &&
+      it.accepts(TaskNotificationActionTarget.ACTIVITY)
+  }
 
 internal data class AndroidTaskNotificationRange(
   val planId: String,
@@ -164,9 +183,17 @@ internal data class AndroidTaskNotificationPayload(
         }.distinctBy { it.identity },
         completions = objects("completions").mapNotNull { entry ->
           val key = entry.optString("key").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+          val actionLabel = entry.optString("actionLabel").takeIf { it.isNotBlank() }
+          val actionButton = taskCompletionButtonAction(
+            entry.optJSONObject("actionButton")?.let(::notificationActionFromJson),
+          )
           AndroidTaskNotificationCompletion(
-            key, entry.optString("title"), entry.optString("body"),
+            key,
+            entry.optString("title"),
+            entry.optString("body"),
             taskCompletionNotificationAction(entry.optJSONObject("action")?.let(::notificationActionFromJson)),
+            if (actionButton != null) actionLabel else null,
+            if (actionLabel != null) actionButton else null,
           )
         }.distinctBy { it.key },
         cancelledCompletions = strings("cancelledCompletions").distinct(),
@@ -325,6 +352,17 @@ internal object AndroidTaskNotifications {
         .setAutoCancel(true)
         .setOnlyAlertOnce(true)
       if (isFailureOnly) builder.setCategory(NotificationCompat.CATEGORY_ERROR)
+      if (completion.actionLabel != null && completion.actionButton != null) {
+        builder.addAction(
+          android.R.drawable.stat_sys_download_done,
+          completion.actionLabel,
+          AndroidTaskNotificationActions.activityIntent(
+            context,
+            "completion/${completion.key}/action",
+            completion.actionButton,
+          ),
+        )
+      }
       val identity = taskCompletionNotificationIdentity(completion.key)
       notify(context, identity.id, builder.build(), identity.tag)
     }

@@ -6,6 +6,7 @@ import type { DownloadFailureStops } from "./download-failure-stop";
 export type TaskLane = "main" | "source";
 
 export type TaskNotificationGroupKey =
+  | "appUpdate"
   | "backup"
   | "contentSync"
   | "downloads"
@@ -17,6 +18,8 @@ export function taskNotificationGroupForKind(
   kind: TaskKind,
 ): TaskNotificationGroupKey | null {
   switch (kind) {
+    case "app.downloadDevUpdate":
+      return "appUpdate";
     case "backup.auto":
       return "backup";
     case "chapter.download":
@@ -54,6 +57,7 @@ export type TaskStatus =
   | "cancelled";
 
 export type MainTaskKind =
+  | "app.downloadDevUpdate"
   | "backup.export"
   | "backup.auto"
   | "backup.restore"

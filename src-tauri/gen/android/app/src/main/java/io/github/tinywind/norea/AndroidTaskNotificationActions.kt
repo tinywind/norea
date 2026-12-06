@@ -83,7 +83,9 @@ internal object AndroidTaskNotificationActions {
   }
 
   fun retainIdentities(context: Context, identities: Set<String>) {
-    val completionIdentities = TaskNotificationGroup.entries.map { "completion/${it.key}" } + "completion/backup"
+    val completionIdentities = TaskNotificationGroup.entries.flatMap {
+      listOf("completion/${it.key}", "completion/${it.key}/action")
+    } + "completion/backup"
     registry(context).retainIdentities(identities + completionIdentities + "execution")
   }
 

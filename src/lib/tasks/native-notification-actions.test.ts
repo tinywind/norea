@@ -47,6 +47,8 @@ describe("notification target actions", () => {
     expect(parseTaskNotificationAction({ type: "openUpdates", url: "https://untrusted.test" })).toEqual({ type: "openUpdates" });
     expect(parseTaskNotificationAction({ type: "openAttention", url: "https://untrusted.test" })).toEqual({ type: "openAttention" });
     expect(parseTaskNotificationAction({ type: "openBackupSettings", section: "network" })).toEqual({ type: "openBackupSettings" });
+    expect(parseTaskNotificationAction({ type: "openDeveloperSettings", extra: true })).toEqual({ type: "openDeveloperSettings" });
+    expect(parseTaskNotificationAction({ type: "installDevUpdate", url: "https://untrusted.test" })).toEqual({ type: "installDevUpdate" });
     expect(parseTaskNotificationAction({ type: "openNovel", novelId: 3, path: "/x" })).toEqual({ type: "openNovel", novelId: 3 });
     expect(parseTaskNotificationAction({ type: "openChapter", novelId: 3, chapterId: 9 }))
       .toEqual({ type: "openChapter", novelId: 3, chapterId: 9 });

@@ -1,4 +1,5 @@
-import { NumberInput, Select, Stack } from "@mantine/core";
+import { Button, NumberInput, Select, Stack, Switch } from "@mantine/core";
+import { useEffect } from "react";
 import { ConsoleChip } from "../ConsolePrimitives";
 import {
   SettingsFieldRow,
@@ -7,9 +8,17 @@ import {
 } from "../SettingsPrimitives";
 import { IconButton } from "../IconButton";
 import { useConfirm } from "../ui/ConfirmDialog";
-import { DownloadIcon, RefreshIcon, TrashIcon } from "../ui/icons";
+import { CloseIcon, DownloadIcon, RefreshIcon, TrashIcon } from "../ui/icons";
 import { describeError } from "../../lib/errors";
+import { useTaskSnapshot } from "../../lib/tasks/hooks";
 import { enqueueMainTask } from "../../lib/tasks/main-tasks";
+import { taskScheduler } from "../../lib/tasks/scheduler";
+import {
+  checkForDevUpdate,
+  downloadDevUpdate,
+  initializeDevUpdates,
+  installReadyDevUpdate,
+} from "../../lib/updates/dev-update-service";
 import { clearWebViewCache } from "../../lib/webview-cache";
 import {
   formatDateTimeForLocale,
@@ -18,16 +27,18 @@ import {
   type TranslationKey,
 } from "../../i18n";
 import { useBrowseStore } from "../../store/browse";
+import { useDevUpdatesStore } from "../../store/dev-updates";
 import { LOG_LEVELS, type LogLevel, useLoggingStore } from "../../store/logging";
 import type { SettingsBusyProps } from "./settings-busy";
 import {
   showSettingsLoadingToast,
+  showSettingsToast,
   updateSettingsToast,
 } from "./settings-toast";
 import {
   canInstallUpdate,
   updateStatusLabel,
-  useAppUpdates,
+  updateStatusMessage,
 } from "./use-app-updates";
 
 const LOG_LEVEL_LABEL_KEYS: Record<LogLevel, TranslationKey> = {
@@ -57,7 +68,24 @@ function formatOptionalBuildTime(
 export function DeveloperSection({ busyAction, isBusy, onBusyChange }: SettingsBusyProps) {
   const { locale, t } = useTranslation();
   const confirm = useConfirm();
-  const updates = useAppUpdates("dev");
+  const buildInfo = useDevUpdatesStore((state) => state.buildInfo);
+  const candidate = useDevUpdatesStore((state) => state.latestCandidate);
+  const stagedUpdate = useDevUpdatesStore((state) => state.stagedUpdate);
+  const checking = useDevUpdatesStore((state) => state.checking);
+  const installing = useDevUpdatesStore((state) => state.installing);
+  const autoTrackAndDownload = useDevUpdatesStore(
+    (state) => state.autoTrackAndDownload,
+  );
+  const setAutoTrackAndDownload = useDevUpdatesStore(
+    (state) => state.setAutoTrackAndDownload,
+  );
+  const taskSnapshot = useTaskSnapshot();
+  const activeDownloadTask =
+    taskSnapshot.records.find(
+      (task) =>
+        task.kind === "app.downloadDevUpdate" &&
+        (task.status === "running" || task.status === "queued"),
+    ) ?? null;
   const logLevel = useLoggingStore((state) => state.logLevel);
   const setLogLevel = useLoggingStore((state) => state.setLogLevel);
   const sourceRequestTimeoutSeconds = useBrowseStore(
@@ -66,7 +94,134 @@ export function DeveloperSection({ busyAction, isBusy, onBusyChange }: SettingsB
   const setSourceRequestTimeoutSeconds = useBrowseStore(
     (s) => s.setSourceRequestTimeoutSeconds,
   );
-  const buildTime = formatOptionalBuildTime(locale, updates.buildInfo?.buildTime);
+  const buildTime = formatOptionalBuildTime(locale, buildInfo?.buildTime);
+
+  useEffect(() => {
+    let cancelled = false;
+    initializeDevUpdates().catch((error: unknown) => {
+      if (!cancelled) {
+        showSettingsToast(
+          "danger",
+          t("settings.about.build.title"),
+          t("settings.about.buildInfoFailed", {
+            error: describeError(error),
+          }),
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [t]);
+
+  async function handleCheckDevUpdate(): Promise<void> {
+    if (!buildInfo) return;
+    const toastId = "settings:update:dev:check";
+    const title = t("settings.about.devUpdate.label");
+    showSettingsLoadingToast(
+      toastId,
+      title,
+      t("settings.about.update.checkingDev"),
+    );
+    try {
+      const next = await checkForDevUpdate({ manual: true });
+      if (next) {
+        updateSettingsToast(toastId, "ok", title, updateStatusMessage(t, next));
+      }
+    } catch (error) {
+      updateSettingsToast(
+        toastId,
+        "danger",
+        title,
+        t("settings.about.update.checkFailed", {
+          error: describeError(error),
+        }),
+      );
+    }
+  }
+
+  function handleDownloadCandidate(): void {
+    if (!candidate || !canInstallUpdate(candidate)) return;
+    const title = t("settings.about.devUpdate.label");
+    const handle = downloadDevUpdate(candidate, { automatic: false });
+    showSettingsToast(
+      "ok",
+      title,
+      t("settings.about.devUpdate.downloadQueued", {
+        name: candidate.displayName,
+      }),
+    );
+    void handle.promise.catch(() => undefined);
+  }
+
+  async function handleInstallStaged(): Promise<void> {
+    if (!stagedUpdate || installing) return;
+    const title = t("settings.about.update.install");
+    try {
+      const path = await installReadyDevUpdate();
+      showSettingsToast(
+        "ok",
+        title,
+        t("settings.about.update.installerOpened", { path }),
+      );
+    } catch (error) {
+      showSettingsToast(
+        "danger",
+        title,
+        t("settings.about.update.installFailed", {
+          error: describeError(error),
+        }),
+      );
+    }
+  }
+
+  function handleToggleAutoTrack(enabled: boolean): void {
+    setAutoTrackAndDownload(enabled);
+    if (!enabled) return;
+    void checkForDevUpdate({ autoDownload: true, manual: false }).catch(
+      (error: unknown) => {
+        console.warn("[settings:developer] automatic dev update check failed", error);
+      },
+    );
+  }
+
+  const downloadPercent =
+    activeDownloadTask?.progress?.total && activeDownloadTask.progress.total > 0
+      ? Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round(
+              (activeDownloadTask.progress.current /
+                activeDownloadTask.progress.total) *
+                100,
+            ),
+          ),
+        )
+      : null;
+
+  const stagedMatchesCandidate = Boolean(
+    stagedUpdate &&
+      candidate &&
+      stagedUpdate.sha256.toLowerCase() === candidate.integrity.sha256.toLowerCase(),
+  );
+
+  const devStatusChip = activeDownloadTask
+    ? downloadPercent !== null
+      ? t("settings.about.devUpdate.downloading", { percent: downloadPercent })
+      : t("settings.about.devUpdate.downloadingQueued")
+    : stagedUpdate && (!candidate || stagedMatchesCandidate || candidate.status === "current")
+      ? t("settings.about.devUpdate.ready", { name: stagedUpdate.displayName })
+      : candidate
+        ? updateStatusLabel(t, candidate)
+        : null;
+
+  const canQueueDownload = Boolean(
+    !activeDownloadTask &&
+      candidate &&
+      canInstallUpdate(candidate) &&
+      !stagedMatchesCandidate,
+  );
 
   async function handleClearWebViewCache(): Promise<void> {
     const kind = "maintenance.clearWebViewCache";
@@ -124,15 +279,15 @@ export function DeveloperSection({ busyAction, isBusy, onBusyChange }: SettingsB
           label={t("settings.about.platform.label")}
           description={t("settings.about.platform.description")}
         >
-          {updates.buildInfo?.platform ? <ConsoleChip>{updates.buildInfo.platform}</ConsoleChip> : null}
+          {buildInfo?.platform ? <ConsoleChip>{buildInfo.platform}</ConsoleChip> : null}
         </SettingsFieldRow>
         <SettingsFieldRow
           label={t("settings.about.buildChannel.label")}
           description={t("settings.about.buildChannel.description")}
         >
-          {updates.buildInfo ? (
+          {buildInfo ? (
             <ConsoleChip>
-              {updates.buildInfo.buildChannel ?? t("settings.about.version.localBuild")}
+              {buildInfo.buildChannel ?? t("settings.about.version.localBuild")}
             </ConsoleChip>
           ) : null}
         </SettingsFieldRow>
@@ -141,32 +296,61 @@ export function DeveloperSection({ busyAction, isBusy, onBusyChange }: SettingsB
           description={t("settings.about.devUpdate.description")}
         >
           <SettingsInlineControls>
-            {updates.candidate ? (
-              <ConsoleChip>{updateStatusLabel(t, updates.candidate)}</ConsoleChip>
-            ) : null}
+            {devStatusChip ? <ConsoleChip>{devStatusChip}</ConsoleChip> : null}
             <IconButton
               label={t("settings.about.update.check")}
               size="lg"
-              loading={updates.checking}
-              disabled={!updates.buildInfo || updates.busy}
+              loading={checking}
+              disabled={!buildInfo || checking}
               onClick={() => {
-                void updates.checkUpdate();
+                void handleCheckDevUpdate();
               }}
             >
               <RefreshIcon />
             </IconButton>
-            <IconButton
-              label={t("settings.about.update.install")}
-              size="lg"
-              loading={updates.installing}
-              disabled={!canInstallUpdate(updates.candidate) || updates.busy}
-              onClick={() => {
-                void updates.installCandidate();
-              }}
-            >
-              <DownloadIcon />
-            </IconButton>
+            {activeDownloadTask ? (
+              <IconButton
+                label={t("common.cancel")}
+                size="lg"
+                tone="danger"
+                onClick={() => {
+                  taskScheduler.cancel(activeDownloadTask.id);
+                }}
+              >
+                <CloseIcon />
+              </IconButton>
+            ) : canQueueDownload ? (
+              <IconButton
+                label={t("settings.about.devUpdate.download")}
+                size="lg"
+                disabled={checking || installing}
+                onClick={handleDownloadCandidate}
+              >
+                <DownloadIcon />
+              </IconButton>
+            ) : null}
+            {stagedUpdate ? (
+              <Button
+                size="xs"
+                variant="filled"
+                loading={installing}
+                onClick={() => {
+                  void handleInstallStaged();
+                }}
+              >
+                {t("settings.about.update.installAction")}
+              </Button>
+            ) : null}
           </SettingsInlineControls>
+        </SettingsFieldRow>
+        <SettingsFieldRow
+          label={t("settings.about.devAutoDownload.label")}
+          description={t("settings.about.devAutoDownload.description")}
+        >
+          <Switch
+            checked={autoTrackAndDownload}
+            onChange={(event) => handleToggleAutoTrack(event.currentTarget.checked)}
+          />
         </SettingsFieldRow>
       </SettingsSection>
 

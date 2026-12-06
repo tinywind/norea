@@ -42,6 +42,12 @@ describe("parseDeepLink", () => {
     expect(parseDeepLink("norea://settings/backup")).toEqual({
       kind: "task-notification", action: { type: "openBackupSettings" },
     });
+    expect(parseDeepLink("norea://settings/developer")).toEqual({
+      kind: "task-notification", action: { type: "openDeveloperSettings" },
+    });
+    expect(parseDeepLink("norea://tasks?action=installDevUpdate")).toEqual({
+      kind: "task-notification", action: { type: "installDevUpdate" },
+    });
     for (const raw of ["norea://settings/backup?x=1", "norea://settings/network", "norea://settings"]) {
       expect(parseDeepLink(raw)).toEqual({ kind: "unknown", raw });
     }

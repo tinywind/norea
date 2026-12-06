@@ -309,6 +309,28 @@ class TaskNotificationStateTest {
   }
 
   @Test
+  fun appUpdateGroupIsNonPausableAndInstallActionIsActivityScoped() {
+    val plan = taskNotificationRuntimePlan(
+      executionActive = true,
+      working = true,
+      groups = listOf(TaskNotificationGroup.APP_UPDATE),
+    )
+    assertEquals(1106, plan.anchorId)
+    assertFalse(TaskNotificationGroup.APP_UPDATE.pausable)
+    assertFalse(TaskNotificationAction.pause("appUpdate").accepts(TaskNotificationActionTarget.CONTROL))
+    assertEquals(TaskNotificationAction.openTasks(), defaultGroupOpenAction(TaskNotificationGroup.APP_UPDATE))
+
+    val install = taskNotificationActionFromFields(mapOf("type" to "installDevUpdate")::get)!!
+    assertTrue(install.accepts(TaskNotificationActionTarget.ACTIVITY))
+    assertFalse(install.accepts(TaskNotificationActionTarget.CONTROL))
+    assertEquals(install, taskCompletionButtonAction(install))
+
+    val devSettings = taskNotificationActionFromFields(mapOf("type" to "openDeveloperSettings")::get)!!
+    assertTrue(devSettings.accepts(TaskNotificationActionTarget.ACTIVITY))
+    assertEquals(devSettings, taskCompletionNotificationAction(devSettings))
+  }
+
+  @Test
   fun syncQuietAnchorAppliesOnlyWhenExecutionIsAnchoredQuietly() {
     val quietSync = taskNotificationRuntimePlan(
       executionActive = true,

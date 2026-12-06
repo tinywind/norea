@@ -1,7 +1,12 @@
 import { isAndroidRuntime } from "../tauri-runtime";
 import { isHostNetworkConnected, isNetworkOnline, useNetworkStore } from "../network";
+import { useDevUpdatesStore } from "../../store/dev-updates";
 import type { TaskNotificationMode } from "../../store/notifications";
-import { TaskNotificationTracker, type TaskNotificationTranslate } from "./task-notification-model";
+import {
+  buildDevUpdateReadyNotification,
+  TaskNotificationTracker,
+  type TaskNotificationTranslate,
+} from "./task-notification-model";
 import { subscribeChapterDownloadBatchProgress } from "./chapter-download";
 import { taskScheduler, type TaskRecord } from "./scheduler";
 import { parseTaskNotificationActions, type TaskNotificationAction } from "./native-notification-actions";
@@ -50,6 +55,8 @@ export function startAndroidTaskNotifications(
   let lastExecutionActive = false;
   let lastEmittedSyncFailureId = getLastEmittedSyncFailureId("android");
   let lastClearedSyncFailureSerial = getSyncRuntimeSnapshot().failureClearedSerial;
+  let lastEmittedDevUpdateReadySerial = useDevUpdatesStore.getState().readyNotificationSerial;
+  let lastClearedDevUpdateSerial = useDevUpdatesStore.getState().readyNotificationClearedSerial;
   let executionSuspended = false;
   let publishTimer: ReturnType<typeof setTimeout> | null = null;
   let challengeRevision: string | undefined;
@@ -100,7 +107,13 @@ export function startAndroidTaskNotifications(
     const quiet = mode !== "progress";
     const taskCompletions = mode === "off"
       ? []
-      : completed.map(({ action, key, title, body }) => ({ action, key, title, body }));
+      : completed.map(({ action, actionButton, actionLabel, key, title, body }) => ({
+          action,
+          ...(actionLabel && actionButton ? { actionButton, actionLabel } : {}),
+          key,
+          title,
+          body,
+        }));
     const syncFailure =
       mode !== "off" &&
       syncState.latestFailure !== null &&
@@ -111,12 +124,35 @@ export function startAndroidTaskNotifications(
       lastEmittedSyncFailureId = syncState.latestFailure.id;
       markSyncFailureNotificationEmitted("android", syncState.latestFailure.id);
     }
+    const devUpdateState = useDevUpdatesStore.getState();
+    let devUpdateReady: ReturnType<typeof buildDevUpdateReadyNotification> | null = null;
+    if (devUpdateState.readyNotificationSerial > lastEmittedDevUpdateReadySerial) {
+      lastEmittedDevUpdateReadySerial = devUpdateState.readyNotificationSerial;
+      if (mode !== "off" && devUpdateState.stagedUpdate) {
+        devUpdateReady = buildDevUpdateReadyNotification(
+          devUpdateState.stagedUpdate.displayName,
+          t,
+        );
+      }
+    }
     const cancelledCompletions: string[] = [];
     if (syncState.failureClearedSerial > lastClearedSyncFailureSerial) {
       lastClearedSyncFailureSerial = syncState.failureClearedSerial;
       if (!syncFailure) cancelledCompletions.push("contentSync");
     }
-    const completions = [...taskCompletions, ...(syncFailure ? [syncFailure] : [])];
+    if (devUpdateState.readyNotificationClearedSerial > lastClearedDevUpdateSerial) {
+      lastClearedDevUpdateSerial = devUpdateState.readyNotificationClearedSerial;
+      if (!devUpdateReady) cancelledCompletions.push("appUpdate");
+    }
+    const filteredTaskCompletions = devUpdateReady
+      ? taskCompletions.filter((item) => item.key !== "appUpdate")
+      : taskCompletions;
+    const completions = [
+      ...filteredTaskCompletions,
+      ...(devUpdateReady ? [devUpdateReady] : []),
+      ...(syncFailure ? [syncFailure] : []),
+    ];
+    const scraperTaskGroupsActive = taskGroups.some((group) => group.key !== "appUpdate");
     const taskOrVpnActive = online && !executionSuspended && (taskGroups.length > 0 || vpnActive);
     const syncExecutionActive = hostConnected && !executionSuspended && syncState.executionActive;
     const executionActive = taskOrVpnActive || syncExecutionActive;
@@ -138,7 +174,7 @@ export function startAndroidTaskNotifications(
       },
       executionActive,
       working,
-      requiresScraperWebViews: taskOrVpnActive,
+      requiresScraperWebViews: online && !executionSuspended && (scraperTaskGroupsActive || vpnActive),
       requestPermission: ranges.length > 0 || challenges.length > 0 || (mode !== "off" && (groups.length > 0 || completions.length > 0)),
       groups: quiet ? [] : groups.map(group => ({
         key: group.key, title: group.title,
@@ -212,6 +248,14 @@ export function startAndroidTaskNotifications(
     if (needsImmediate) publishImmediately();
     else schedulePublish();
   });
+  const unsubscribeDevUpdates = useDevUpdatesStore.subscribe((state, previous) => {
+    if (
+      state.readyNotificationSerial !== previous.readyNotificationSerial ||
+      state.readyNotificationClearedSerial !== previous.readyNotificationClearedSerial
+    ) {
+      publishImmediately();
+    }
+  });
   window.__NoreaAndroidTasks?.setPendingBackgroundUpload?.(
     getSyncRuntimeSnapshot().hasPendingBackgroundUpload,
   );
@@ -222,7 +266,7 @@ export function startAndroidTaskNotifications(
     window.removeEventListener("norea-background-execution-suspended", onSuspended);
     window.removeEventListener("norea-app-resumed", resumeExecution);
     window.removeEventListener("norea-task-notification-action", drainActions);
-    unsubscribeSnapshots(); unsubscribeEvents(); unsubscribeBatches(); unsubscribeNetwork(); unsubscribeVpn(); unsubscribeSync();
+    unsubscribeSnapshots(); unsubscribeEvents(); unsubscribeBatches(); unsubscribeNetwork(); unsubscribeVpn(); unsubscribeSync(); unsubscribeDevUpdates();
     if (publishTimer !== null) clearTimeout(publishTimer);
     window.__NoreaAndroidTasks?.stop();
   };

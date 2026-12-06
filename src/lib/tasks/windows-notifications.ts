@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useDevUpdatesStore } from "../../store/dev-updates";
 import type { TaskNotificationMode } from "../../store/notifications";
 import { isWindowsRuntime } from "../tauri-runtime";
 import { subscribeChapterDownloadBatchProgress } from "./chapter-download";
@@ -23,6 +24,7 @@ import {
   subscribeSyncRuntime,
 } from "./sync-runtime";
 import {
+  buildDevUpdateReadyNotification,
   TaskNotificationTracker,
   type ActiveTaskNotificationGroup,
   type TaskNotificationCompletion,
@@ -43,6 +45,8 @@ export interface TaskNotificationGroupPayload {
 
 export interface TaskNotificationCompletionPayload {
   action: TaskNotificationCompletion["action"];
+  actionButton?: TaskNotificationAction;
+  actionLabel?: string;
   key: TaskNotificationGroupKey;
   title: string;
   body: string;
@@ -108,6 +112,8 @@ export function startWindowsTaskNotifications({
   let lastPayload = "";
   let lastEmittedSyncFailureId = getLastEmittedSyncFailureId("windows");
   let lastClearedSyncFailureSerial = getSyncRuntimeSnapshot().failureClearedSerial;
+  let lastEmittedDevUpdateReadySerial = useDevUpdatesStore.getState().readyNotificationSerial;
+  let lastClearedDevUpdateSerial = useDevUpdatesStore.getState().readyNotificationClearedSerial;
   let challengeRevision: string | undefined;
   let challenges: SourceAccessNotification[] = [];
 
@@ -153,6 +159,32 @@ export function startWindowsTaskNotifications({
       if (syncState.latestFailure === null) {
         pendingCompletions.delete("contentSync");
         pendingCancelledCompletions.add("contentSync");
+      }
+    }
+    const devUpdateState = useDevUpdatesStore.getState();
+    if (devUpdateState.readyNotificationSerial > lastEmittedDevUpdateReadySerial) {
+      lastEmittedDevUpdateReadySerial = devUpdateState.readyNotificationSerial;
+      if (taskProgressMode !== "off" && devUpdateState.stagedUpdate) {
+        const ready = buildDevUpdateReadyNotification(
+          devUpdateState.stagedUpdate.displayName,
+          t,
+        );
+        pendingCompletions.set("appUpdate", {
+          ...ready,
+          succeeded: 1,
+          failed: 0,
+          cancelled: 0,
+          total: 1,
+          route: "/downloads?view=queue",
+        });
+        pendingCancelledCompletions.delete("appUpdate");
+      }
+    }
+    if (devUpdateState.readyNotificationClearedSerial > lastClearedDevUpdateSerial) {
+      lastClearedDevUpdateSerial = devUpdateState.readyNotificationClearedSerial;
+      if (devUpdateState.stagedUpdate === null) {
+        pendingCompletions.delete("appUpdate");
+        pendingCancelledCompletions.add("appUpdate");
       }
     }
     const revision = sourceTracker.revision(snapshot.sourceAccessBlocks);
@@ -221,12 +253,15 @@ export function startWindowsTaskNotifications({
         resumeLabel: t("tasks.notification.resume"),
       })),
       challenges,
-      completions: [...pendingCompletions.values()].map(({ action, key, title, body }) => ({
-        action,
-        key,
-        title,
-        body,
-      })),
+      completions: [...pendingCompletions.values()].map(
+        ({ action, actionButton, actionLabel, key, title, body }) => ({
+          action,
+          ...(actionLabel && actionButton ? { actionButton, actionLabel } : {}),
+          key,
+          title,
+          body,
+        }),
+      ),
       ...(cancelledCompletions.length > 0 ? { cancelledCompletions } : {}),
     };
     const serialized = JSON.stringify({
@@ -319,6 +354,14 @@ export function startWindowsTaskNotifications({
       syncState.failureClearedSerial > lastClearedSyncFailureSerial;
     schedulePublish(urgent ? 0 : PUBLISH_DELAY_MS);
   });
+  const unsubscribeDevUpdates = useDevUpdatesStore.subscribe((state, previous) => {
+    if (
+      state.readyNotificationSerial !== previous.readyNotificationSerial ||
+      state.readyNotificationClearedSerial !== previous.readyNotificationClearedSerial
+    ) {
+      schedulePublish(0);
+    }
+  });
   void listen<unknown>("task-notification-action", (event) => receiveAction(event.payload))
     .then((unlisten) => {
       if (disposed) {
@@ -338,6 +381,7 @@ export function startWindowsTaskNotifications({
     unsubscribeEvents();
     unsubscribeBatches();
     unsubscribeSync();
+    unsubscribeDevUpdates();
     actionUnlisten?.();
     void reconcileWindowsTaskNotifications({
       groups: [],

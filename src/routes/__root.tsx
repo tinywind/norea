@@ -18,6 +18,7 @@ import { ContentDeletionDialog } from "../components/ContentDeletionDialog";
 import { useWindowFileDropImport } from "../components/library/use-window-file-drop-import";
 import { useFirstRunSetupRedirect } from "../components/runtime/use-first-run-setup-redirect";
 import { useAutomaticBackup } from "../lib/backup/use-automatic-backup";
+import { useAutomaticDevUpdates } from "../lib/updates/use-automatic-dev-updates";
 import { syncStoredPluginVpnProfiles } from "../lib/plugin-vpn/profiles";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import {
@@ -555,6 +556,7 @@ export function RootLayout() {
   useWindowFileDropImport(!isAndroidRuntime());
   useFirstRunSetupRedirect(pathname);
   useAutomaticBackup();
+  useAutomaticDevUpdates();
   useEffect(() => {
     void syncStoredPluginVpnProfiles();
   }, []);

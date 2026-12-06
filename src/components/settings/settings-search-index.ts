@@ -113,6 +113,7 @@ export const SETTINGS_SEARCH_ROWS: readonly SettingsSearchRow[] = [
   { section: "developer", label: "settings.about.platform.label" },
   { section: "developer", label: "settings.about.buildChannel.label" },
   { section: "developer", label: "settings.about.devUpdate.label" },
+  { section: "developer", label: "settings.about.devAutoDownload.label", synonyms: "settingsSearch.synonyms.update" },
   { section: "developer", label: "settings.about.logLevel.label" },
   { section: "developer", label: "settings.data.webViewCache.label" },
   { section: "developer", label: "browseSettings.sourceRequestTimeout" },

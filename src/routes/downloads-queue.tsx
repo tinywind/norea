@@ -19,6 +19,7 @@ import {
   ChapterDownloadRetryingStatus,
 } from "../components/downloads/ChapterDownloadFailureAttention";
 import { BackupFolderAttention, useBackupFolderUnavailable } from "../components/BackupFolderAttention";
+import { DevUpdateDownloadCard } from "../components/downloads/DevUpdateDownloadCard";
 import { DownloadFailureStopNotice } from "../components/downloads/DownloadFailureStopNotice";
 import { DownloadRecoveryStatus } from "../components/downloads/DownloadRecoveryStatus";
 import { DownloadGoalAttention } from "../components/downloads/DownloadGoalAttention";
@@ -91,6 +92,7 @@ import {
   normalizeFontScalePercent,
   useAppearanceStore,
 } from "../store/appearance";
+import { useDevUpdatesStore } from "../store/dev-updates";
 import "../styles/tasks.css";
 
 const TASK_ROW_HEIGHT = 72;
@@ -1127,6 +1129,10 @@ interface DownloadsQueueViewProps {
   viewTabs?: ReactNode;
 }
 
+function getStagedDevUpdateSnapshot() {
+  return useDevUpdatesStore.getState().stagedUpdate;
+}
+
 export function DownloadsQueueView({
   active = true,
   onBack,
@@ -1136,6 +1142,11 @@ export function DownloadsQueueView({
   const navigate = useNavigate();
   const confirm = useConfirm();
   const snapshot = useTaskSnapshot(active);
+  const stagedDevUpdate = useSyncExternalStore(
+    useDevUpdatesStore.subscribe,
+    getStagedDevUpdateSnapshot,
+    getStagedDevUpdateSnapshot,
+  );
   const vpn = useVpnDownloadRuntimeSnapshot(active);
   const requests = useChapterDownloadRequestSnapshot(active);
   const persistedFailures = useChapterDownloadFailureSnapshot(active);
@@ -1242,9 +1253,21 @@ export function DownloadsQueueView({
       .map((sourceId) => sourceGroupsById.get(sourceId))
       .filter((group): group is SourceTaskGroup => Boolean(group));
   }, [snapshot.sourceQueueOrder, sourceTasks]);
-  const { novelWorks, otherTasks } = useMemo(() => {
+  const { devUpdateTasks, novelWorks, otherTasks } = useMemo(() => {
     const works: NovelWork[] = [];
-    const other: TaskRecord[] = tasks.filter((task) => task.lane === "main");
+    const devUpdates: TaskRecord[] = [];
+    const other: TaskRecord[] = [];
+    for (const task of tasks) {
+      if (task.kind === "app.downloadDevUpdate") {
+        if (task.status === "running" || task.status === "queued" || task.status === "failed") {
+          devUpdates.push(task);
+        }
+        continue;
+      }
+      if (task.lane === "main") {
+        other.push(task);
+      }
+    }
     for (const sourceGroup of sourceGroups) {
       const downloadTasks: TaskRecord[] = [];
       for (const task of sourceGroup.tasks) {
@@ -1268,7 +1291,11 @@ export function DownloadsQueueView({
         }
       }
     }
-    return { novelWorks: works, otherTasks: other.sort(compareTaskQueueOrder) };
+    return {
+      devUpdateTasks: devUpdates,
+      novelWorks: works,
+      otherTasks: other.sort(compareTaskQueueOrder),
+    };
   }, [sourceGroups, tasks]);
   const isWorkOpen = (work: NovelWork) =>
     openOverrides.get(work.key) ?? work.group.tasks.some((task) => task.status === "failed");
@@ -1340,7 +1367,12 @@ export function DownloadsQueueView({
     snapshot,
     sourceActiveTaskCounts,
   };
-  const hasDownloads = novelWorks.length > 0 || requests.length > 0 || vpnWorks.length > 0;
+  const hasDownloads =
+    devUpdateTasks.length > 0 ||
+    stagedDevUpdate !== null ||
+    novelWorks.length > 0 ||
+    requests.length > 0 ||
+    vpnWorks.length > 0;
   // Omit zero counts so the queue summary stays compact.
   const countParts = [
     taskStats.running > 0 ? t("tasks.summary.running", { count: taskStats.running.toLocaleString(locale) }) : null,
@@ -1459,6 +1491,7 @@ export function DownloadsQueueView({
               </Text>
               {active ? <ChapterDownloadRetryingStatus /> : null}
               <div className="norea-task-shell">
+                <DevUpdateDownloadCard tasks={devUpdateTasks} />
                 {requests.map(request => (
                   <div className="norea-task-work-group" data-collapsed="true" data-download-request={request.id} key={request.id}>
                     <div className="norea-task-work-header">

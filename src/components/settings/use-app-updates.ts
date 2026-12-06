@@ -38,7 +38,7 @@ export function updateStatusLabel(
   }
 }
 
-function updateStatusMessage(t: Translate, candidate: UpdateCandidate): string {
+export function updateStatusMessage(t: Translate, candidate: UpdateCandidate): string {
   switch (candidate.status) {
     case "newer":
       return t("settings.about.update.available", {

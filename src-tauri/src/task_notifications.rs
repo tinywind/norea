@@ -4,6 +4,7 @@ use tauri::{AppHandle, State};
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum TaskNotificationGroupKey {
+    AppUpdate,
     Backup,
     ContentSync,
     Downloads,
@@ -15,6 +16,7 @@ enum TaskNotificationGroupKey {
 impl TaskNotificationGroupKey {
     fn as_str(self) -> &'static str {
         match self {
+            Self::AppUpdate => "appUpdate",
             Self::Backup => "backup",
             Self::ContentSync => "contentSync",
             Self::Downloads => "downloads",
@@ -76,6 +78,8 @@ enum TaskNotificationCompletionAction {
     OpenAttention,
     OpenUpdates,
     OpenBackupSettings,
+    OpenDeveloperSettings,
+    InstallDevUpdate,
     OpenNovel {
         novel_id: u64,
     },
@@ -86,12 +90,17 @@ enum TaskNotificationCompletionAction {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct TaskNotificationCompletion {
     key: TaskNotificationGroupKey,
     title: String,
     body: String,
     #[serde(default)]
     action: TaskNotificationCompletionAction,
+    #[serde(default)]
+    action_label: Option<String>,
+    #[serde(default)]
+    action_button: Option<TaskNotificationCompletionAction>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,6 +146,8 @@ mod model {
         OpenAttention,
         OpenUpdates,
         OpenBackupSettings,
+        OpenDeveloperSettings,
+        InstallDevUpdate,
         OpenNovel {
             novel_id: u64,
         },
@@ -201,7 +212,9 @@ mod model {
         let pausable = group.pausable
             && !matches!(
                 group.key,
-                TaskNotificationGroupKey::Backup | TaskNotificationGroupKey::ContentSync
+                TaskNotificationGroupKey::AppUpdate
+                    | TaskNotificationGroupKey::Backup
+                    | TaskNotificationGroupKey::ContentSync
             );
         let button = if pausable {
             let (label, argument, action) = if group.paused {
@@ -289,6 +302,12 @@ mod model {
             TaskNotificationCompletionAction::OpenBackupSettings => {
                 Ok(TaskNotificationAction::OpenBackupSettings)
             }
+            TaskNotificationCompletionAction::OpenDeveloperSettings => {
+                Ok(TaskNotificationAction::OpenDeveloperSettings)
+            }
+            TaskNotificationCompletionAction::InstallDevUpdate => {
+                Ok(TaskNotificationAction::InstallDevUpdate)
+            }
             TaskNotificationCompletionAction::OpenNovel { novel_id } if valid(novel_id) => {
                 Ok(TaskNotificationAction::OpenNovel { novel_id })
             }
@@ -318,6 +337,15 @@ mod model {
             cards.push(challenge_card(challenge));
         }
         for result in payload.completions {
+            let button = match (
+                result.action_label.filter(|label| !label.trim().is_empty()),
+                result.action_button,
+            ) {
+                (Some(label), Some(action_button)) => {
+                    Some((label, "completionAction", completion_body_action(action_button)?))
+                }
+                _ => None,
+            };
             cards.push(NotificationCard {
                 identity: NotificationIdentity {
                     group: COMPLETION_NOTIFICATION_GROUP.into(),
@@ -329,7 +357,7 @@ mod model {
                 progress: None,
 
                 body_action: completion_body_action(result.action)?,
-                button: None,
+                button,
             });
         }
         let mut identities = HashSet::new();
@@ -370,6 +398,12 @@ mod model {
             TaskNotificationAction::OpenAttention => Some("norea://attention".into()),
             TaskNotificationAction::OpenUpdates => Some("norea://updates".into()),
             TaskNotificationAction::OpenBackupSettings => Some("norea://settings/backup".into()),
+            TaskNotificationAction::OpenDeveloperSettings => {
+                Some("norea://settings/developer".into())
+            }
+            TaskNotificationAction::InstallDevUpdate => {
+                Some("norea://tasks?action=installDevUpdate".into())
+            }
             TaskNotificationAction::OpenNovel { novel_id } => {
                 Some(format!("norea://novel/{novel_id}"))
             }
@@ -1041,5 +1075,40 @@ mod tests {
             &present,
             &cancelled
         ));
+    }
+
+    #[test]
+    fn app_update_completion_card_renders_an_install_protocol_button() {
+        let payload: TaskNotificationPayload = serde_json::from_value(serde_json::json!({
+            "groups": [{
+                "key": "appUpdate",
+                "title": "Dev build download",
+                "body": "10.0 MB / 20.0 MB (50%)",
+                "paused": false,
+                "pausable": false,
+                "progress": {"current": 50, "total": 100}
+            }],
+            "challenges": [],
+            "completions": [{
+                "key": "appUpdate",
+                "title": "Dev build ready",
+                "body": "Dev build #102 is ready to install.",
+                "action": {"type": "openTasks"},
+                "actionLabel": "Install",
+                "actionButton": {"type": "installDevUpdate"}
+            }]
+        }))
+        .unwrap();
+        let cards = desired_cards(payload).unwrap();
+        assert_eq!(cards.len(), 2);
+        let group_card = &cards[0];
+        assert_eq!(group_card.identity.tag, "appUpdate");
+        assert!(group_card.button.is_none());
+        let completion = &cards[1];
+        assert_eq!(completion.identity.tag, "appUpdate");
+        let xml = toast_xml(completion);
+        assert!(xml.contains("activationType=\"protocol\" launch=\"norea://tasks\""));
+        assert!(xml.contains("content=\"Install\""));
+        assert!(xml.contains("arguments=\"norea://tasks?action=installDevUpdate\""));
     }
 }

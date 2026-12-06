@@ -27,6 +27,7 @@ function parseNotificationTargetLink(url: URL): TaskNotificationAction | null {
     return { type: "openAttention" };
   }
   if (url.host === "settings" && url.pathname === "/backup") return { type: "openBackupSettings" };
+  if (url.host === "settings" && url.pathname === "/developer") return { type: "openDeveloperSettings" };
   if (url.host !== "novel") return null;
   const chapter = NOVEL_CHAPTER_PATH.exec(url.pathname);
   if (chapter) {
@@ -68,6 +69,9 @@ export function parseDeepLink(raw: string): DeepLink {
     const fields = [...url.searchParams.keys()];
     if (fields.length === 0) {
       return { kind: "task-notification", action: { type: "openTasks" } };
+    }
+    if (fields.length === 1 && fields[0] === "action" && url.searchParams.get("action") === "installDevUpdate") {
+      return { kind: "task-notification", action: { type: "installDevUpdate" } };
     }
     const allowed = new Set(["action", "sourceId", "scopeKey", "revision"]);
     const sourceId = url.searchParams.get("sourceId");

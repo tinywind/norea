@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { appFetch } from "./http";
 import {
   cancelNativeStream,
@@ -17,6 +18,7 @@ import { recordPerformanceObservation } from "./observability";
 const GITHUB_API_BASE = "https://api.github.com/repos/tinywind/norea";
 const UPDATE_USER_AGENT_HEADERS = { "User-Agent": "Norea" } as const;
 const DEV_RELEASE_TAG = "dev-0.2";
+const DEV_UPDATE_DOWNLOAD_PROGRESS_EVENT = "dev-update-download-progress";
 const UPDATE_MANIFEST_SCHEMA_VERSION = 1;
 const ANDROID_UPDATE_STREAM_TTL_MS = 30 * 60 * 1000;
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/i;
@@ -76,6 +78,50 @@ export interface UpdateCandidate {
   remoteVersion: string | null;
   sourceUrl: string;
   status: UpdateStatus;
+}
+
+export interface StagedDevUpdate {
+  assetName: string;
+  displayName: string;
+  downloadFileName: string;
+  downloadedAt: number;
+  headSha: string | null;
+  installerPath: string;
+  remoteTime: string | null;
+  runAttempt: string | null;
+  runId: string | null;
+  sha256: string;
+  size: number;
+}
+
+export interface DevUpdateDownloadProgress {
+  receivedBytes: number;
+  totalBytes: number;
+}
+
+export interface StageDevUpdateOptions {
+  onProgress?: (progress: DevUpdateDownloadProgress) => void;
+  signal?: AbortSignal;
+  taskId?: string;
+}
+
+interface StagedDevUpdateMetadataPayload {
+  assetName: string;
+  displayName: string;
+  downloadFileName: string;
+  downloadedAt: number;
+  headSha: string | null;
+  remoteTime: string | null;
+  runAttempt: string | null;
+  runId: string | null;
+  sha256: string;
+  size: number;
+}
+
+interface DevUpdateDownloadProgressEventPayload {
+  receivedBytes: number;
+  taskId: string;
+  totalBytes: number;
 }
 
 export interface UpdateManifestAsset extends UpdateAssetIntegrity {
@@ -153,6 +199,48 @@ interface Semver {
 
 export function getBuildInfo(): Promise<BuildInfo> {
   return invoke<BuildInfo>("get_build_info");
+}
+
+export function isSupportedUpdatePlatform(platform: string): boolean {
+  return SUPPORTED_UPDATE_PLATFORMS.has(platform);
+}
+
+export function getStagedDevUpdate(): Promise<StagedDevUpdate | null> {
+  return invoke<StagedDevUpdate | null>("get_staged_dev_update");
+}
+
+export function installStagedDevUpdate(): Promise<string> {
+  return invoke<string>("install_staged_dev_update");
+}
+
+export function clearStagedDevUpdate(): Promise<void> {
+  return invoke<void>("clear_staged_dev_update");
+}
+
+/** True when the running app is already at or newer than a staged dev build. */
+export function isStagedDevUpdateCurrent(
+  buildInfo: BuildInfo,
+  staged: Pick<StagedDevUpdate, "headSha" | "remoteTime" | "runId">,
+): boolean {
+  if (buildInfo.githubRunId && staged.runId && buildInfo.githubRunId === staged.runId) {
+    return true;
+  }
+  if (
+    buildInfo.buildChannel === "dev" &&
+    buildInfo.gitSha &&
+    staged.headSha &&
+    buildInfo.gitSha === staged.headSha
+  ) {
+    return true;
+  }
+  if (buildInfo.buildTime && staged.remoteTime) {
+    const localTime = Date.parse(buildInfo.buildTime);
+    const remoteTime = Date.parse(staged.remoteTime);
+    if (Number.isFinite(localTime) && Number.isFinite(remoteTime)) {
+      return localTime >= remoteTime;
+    }
+  }
+  return false;
 }
 
 export async function checkOfficialUpdate(
@@ -283,6 +371,234 @@ export async function installUpdate(
     metadata: integrity,
     url: candidate.downloadUrl,
   });
+}
+
+export async function stageDevUpdate(
+  candidate: UpdateCandidate,
+  buildInfo?: BuildInfo | null,
+  options: StageDevUpdateOptions = {},
+): Promise<StagedDevUpdate> {
+  if (buildInfo) assertSupportedUpdatePlatform(buildInfo.platform);
+  const integrity = candidateIntegrityForInstall(candidate);
+  const taskId = options.taskId ?? `dev-update-${Date.now()}`;
+  const stagedMetadata: StagedDevUpdateMetadataPayload = {
+    assetName: candidate.assetName,
+    displayName: candidate.displayName,
+    downloadFileName: candidate.downloadFileName,
+    downloadedAt: Date.now(),
+    headSha: candidate.devRun?.headSha ?? null,
+    remoteTime: candidate.remoteTime,
+    runAttempt: candidate.devRun?.runAttempt ?? null,
+    runId: candidate.devRun?.runId ?? null,
+    sha256: integrity.sha256,
+    size: integrity.size,
+  };
+
+  if (buildInfo?.targetOs === "android") {
+    return stageAndroidDevUpdate(candidate, integrity, stagedMetadata, taskId, options);
+  }
+
+  return stageNativeDevUpdate(candidate, integrity, stagedMetadata, taskId, options);
+}
+
+async function stageNativeDevUpdate(
+  candidate: UpdateCandidate,
+  integrity: UpdateAssetIntegrity,
+  stagedMetadata: StagedDevUpdateMetadataPayload,
+  taskId: string,
+  options: StageDevUpdateOptions,
+): Promise<StagedDevUpdate> {
+  if (options.signal?.aborted) {
+    throw new DOMException("Download was cancelled.", "AbortError");
+  }
+  let unlisten: UnlistenFn | undefined;
+  if (options.onProgress) {
+    try {
+      unlisten = await listen<DevUpdateDownloadProgressEventPayload>(
+        DEV_UPDATE_DOWNLOAD_PROGRESS_EVENT,
+        (event) => {
+          if (event.payload?.taskId !== taskId) return;
+          options.onProgress?.({
+            receivedBytes: event.payload.receivedBytes,
+            totalBytes: event.payload.totalBytes,
+          });
+        },
+      );
+    } catch {
+      // Progress listener is best-effort outside a full Tauri event runtime.
+    }
+  }
+  const onAbort = () => {
+    void invoke("cancel_dev_update_download", { taskId }).catch(() => undefined);
+  };
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const staged = await invoke<StagedDevUpdate>("download_and_stage_dev_update", {
+      fileName: candidate.downloadFileName,
+      metadata: integrity,
+      stagedMetadata,
+      taskId,
+      url: candidate.downloadUrl,
+    });
+    options.onProgress?.({
+      receivedBytes: integrity.size,
+      totalBytes: integrity.size,
+    });
+    return staged;
+  } finally {
+    options.signal?.removeEventListener("abort", onAbort);
+    unlisten?.();
+  }
+}
+
+async function stageAndroidDevUpdate(
+  candidate: UpdateCandidate,
+  integrity: UpdateAssetIntegrity,
+  stagedMetadata: StagedDevUpdateMetadataPayload,
+  taskId: string,
+  options: StageDevUpdateOptions,
+): Promise<StagedDevUpdate> {
+  if (!isAllowedUpdateUrl(candidate.downloadUrl)) {
+    throw new Error("Unsupported update host.");
+  }
+  try {
+    return await stageNativeDevUpdate(
+      candidate,
+      integrity,
+      stagedMetadata,
+      taskId,
+      options,
+    );
+  } catch (error) {
+    if (!shouldUseAndroidRendererDownloadFallback(error)) {
+      throw error;
+    }
+  }
+  return stageAndroidDevUpdateViaRendererStream(
+    candidate,
+    integrity,
+    stagedMetadata,
+    options,
+  );
+}
+
+async function stageAndroidDevUpdateViaRendererStream(
+  candidate: UpdateCandidate,
+  integrity: UpdateAssetIntegrity,
+  stagedMetadata: StagedDevUpdateMetadataPayload,
+  options: StageDevUpdateOptions,
+): Promise<StagedDevUpdate> {
+  if (options.signal?.aborted) {
+    throw new DOMException("Download was cancelled.", "AbortError");
+  }
+  const response = await appFetch(candidate.downloadUrl, {
+    headers: {
+      Accept: "application/octet-stream",
+      ...UPDATE_USER_AGENT_HEADERS,
+    },
+    signal: options.signal,
+  });
+  if (!response.ok) {
+    throw new Error(`Download failed with HTTP ${response.status}.`);
+  }
+
+  const contentLength = parseContentLength(response.headers.get("content-length"));
+  if (contentLength !== null) {
+    validateUpdateDownloadByteLength(contentLength);
+    validateExpectedDownloadSize(contentLength, integrity.size);
+  }
+
+  let streamHandle: string | null = null;
+  try {
+    const stream = await createNativeStream({
+      domain: "update",
+      maxBytes: MAX_UPDATE_BYTES,
+      ttlMs: ANDROID_UPDATE_STREAM_TTL_MS,
+    });
+    streamHandle = stream.handle;
+
+    if (response.body && typeof response.body.getReader === "function") {
+      const reader = response.body.getReader();
+      let receivedBytes = 0;
+      let lastReportedAt = 0;
+      try {
+        while (true) {
+          if (options.signal?.aborted) {
+            await reader.cancel().catch(() => undefined);
+            throw new DOMException("Download was cancelled.", "AbortError");
+          }
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          const nextTotal = receivedBytes + value.byteLength;
+          validateUpdateDownloadByteLength(nextTotal);
+          await writeNativeStream(streamHandle, value, {
+            signal: options.signal,
+            startOffset: receivedBytes,
+          });
+          receivedBytes = nextTotal;
+          const now = Date.now();
+          if (receivedBytes >= integrity.size || now - lastReportedAt >= 150) {
+            lastReportedAt = now;
+            options.onProgress?.({
+              receivedBytes,
+              totalBytes: integrity.size,
+            });
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      validateExpectedDownloadSize(receivedBytes, integrity.size);
+      recordPerformanceObservation("update.download", {
+        byteLength: receivedBytes,
+        channel: candidate.channel,
+        inlineIpcLimit: MAX_INLINE_IPC_BYTES,
+        updateLimit: MAX_UPDATE_BYTES,
+      });
+    } else {
+      const body = await response.arrayBuffer();
+      const bodyBytes = new Uint8Array(body);
+      validateUpdateDownloadByteLength(bodyBytes.byteLength);
+      validateInlineUpdateIpcByteLength(bodyBytes.byteLength);
+      await verifyDownloadedUpdateBytes(bodyBytes, integrity);
+      await writeNativeStream(streamHandle, bodyBytes, {
+        signal: options.signal,
+      });
+      options.onProgress?.({
+        receivedBytes: bodyBytes.byteLength,
+        totalBytes: integrity.size,
+      });
+      recordPerformanceObservation("update.download", {
+        byteLength: bodyBytes.byteLength,
+        channel: candidate.channel,
+        inlineIpcLimit: MAX_INLINE_IPC_BYTES,
+        updateLimit: MAX_UPDATE_BYTES,
+      });
+    }
+
+    await finishNativeStream(streamHandle);
+    const staged = await invoke<StagedDevUpdate>(
+      "stage_downloaded_dev_update_handle",
+      {
+        fileName: candidate.downloadFileName,
+        handle: streamHandle,
+        metadata: integrity,
+        stagedMetadata,
+      },
+    );
+    streamHandle = null;
+    return staged;
+  } catch (error) {
+    if (streamHandle) {
+      try {
+        await cancelNativeStream(streamHandle);
+      } catch {
+        // Staging already failed; native stream cleanup is best-effort.
+      }
+    }
+    throw error;
+  }
 }
 
 async function installAndroidUpdate(
