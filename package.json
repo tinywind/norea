@@ -15,10 +15,16 @@
     "windows:bundle:x86_64": "pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis,msi",
     "windows:bundle:arm64": "pnpm tauri build --target aarch64-pc-windows-msvc --bundles nsis,msi",
     "lint": "biome lint src scripts",
-    "format:check": "biome format biome.json package.json scripts/static-checks.node-test.mjs src/lib/tasks/executor-policy.ts src/lib/tasks/executor-policy.test.ts",
+    "format:check": "biome format biome.json package.json scripts/static-checks.node-test.mjs scripts/verify.mjs scripts/verify.node-test.mjs src/lib/tasks/executor-policy.ts src/lib/tasks/executor-policy.test.ts",
     "tsc": "tsc --noEmit",
     "test": "vitest run",
+    "test:unit": "node scripts/verify.mjs unit",
+    "test:integration": "node scripts/verify.mjs integration",
+    "test:scripts": "node scripts/verify.mjs scripts",
     "test:watch": "vitest",
+    "verify-push": "node scripts/verify.mjs push",
+    "verify-full": "node scripts/verify.mjs full",
+    "verify": "node scripts/verify.mjs full",
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {

@@ -1,10 +1,12 @@
 #!/bin/sh
 set -eu
 
-echo "Running pre-push checks..."
+echo "Running pre-push verification (verify-push)..."
 
-HOOK_DIR=$(dirname "$0")
-"$HOOK_DIR/pre-commit"
+if ! command -v pnpm >/dev/null 2>&1; then
+  echo "pnpm is required for pre-push checks."
+  exit 1
+fi
 
 case "$(uname -s)" in
   CYGWIN*|MINGW*|MSYS*)
@@ -12,60 +14,7 @@ case "$(uname -s)" in
       # shellcheck disable=SC1091
       . "$HOME/.cargo/env"
     fi
-
-    if ! command -v cargo >/dev/null 2>&1; then
-      echo "cargo is required for Windows pre-push checks."
-      exit 1
-    fi
-
-    cargo check --manifest-path src-tauri/Cargo.toml
-    ;;
-  *)
-    echo "Skipping desktop Rust check outside Windows."
     ;;
 esac
 
-if [ "${NOREA_ANDROID_PRE_PUSH:-0}" = "1" ]; then
-  if ! command -v rustup >/dev/null 2>&1; then
-    echo "rustup is required for Android pre-push builds."
-    exit 1
-  fi
-  if ! command -v sdkmanager >/dev/null 2>&1; then
-    echo "sdkmanager is required for Android pre-push builds."
-    exit 1
-  fi
-
-  ANDROID_SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-  if [ -z "$ANDROID_SDK_DIR" ]; then
-    echo "ANDROID_HOME or ANDROID_SDK_ROOT is required for Android pre-push builds."
-    exit 1
-  fi
-
-  if [ -z "${NDK_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
-    export NDK_HOME="$ANDROID_NDK_HOME"
-  fi
-  if [ -z "${NDK_HOME:-}" ] && [ -d "$ANDROID_SDK_DIR/ndk" ]; then
-    NDK_HOME=$(find "$ANDROID_SDK_DIR/ndk" -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)
-    export NDK_HOME
-  fi
-  if [ -z "${NDK_HOME:-}" ]; then
-    echo "NDK_HOME or ANDROID_NDK_HOME is required for Android pre-push builds."
-    exit 1
-  fi
-  export ANDROID_HOME="$ANDROID_SDK_DIR"
-  export ANDROID_SDK_ROOT="$ANDROID_SDK_DIR"
-  export ANDROID_NDK_HOME="$NDK_HOME"
-
-  rustup target add \
-    aarch64-linux-android \
-    armv7-linux-androideabi \
-    i686-linux-android \
-    x86_64-linux-android
-
-  if [ ! -d src-tauri/gen/android ]; then
-    pnpm tauri android init --ci --skip-targets-install
-  fi
-  pnpm android:apk:release
-else
-  echo "Skipping Android release APK build. Set NOREA_ANDROID_PRE_PUSH=1 to run it."
-fi
+pnpm verify-push

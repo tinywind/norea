@@ -162,12 +162,18 @@ release target that script produces.
 
 | Change | Check |
 | --- | --- |
-| TypeScript or React | `pnpm tsc`, `pnpm test` |
+| Fast push gate (pre-push hook / PR CI) | `pnpm verify-push` (`lint`, `format:check`, `tsc`, `test:unit`, `test:scripts`, plus Windows `cargo check`) |
+| Full verification (explicit / manual CI) | `pnpm verify-full` (alias `pnpm verify`: `verify-push` + `test:integration` + `build` + Windows Rust checks; set `NOREA_VERIFY_ANDROID=1` after Android SDK/build setup for Android JVM tests) |
+| TypeScript or React | `pnpm tsc`, `pnpm test:unit` (or `pnpm test` for all Vitest suites) |
 | Rust host | `cargo check`, `cargo test --lib` from `src-tauri` |
 | Windows desktop native integration | `pnpm tauri build --debug` |
 | Android APK/release workflow | Targeted `pnpm exec tauri android build --apk --target <target>` plus device smoke when behavior is Android-only |
-| Data, backup, migration, or local-file behavior | Relevant unit tests plus compatibility review against `docs/release-compatibility.md` |
+| Data, backup, migration, or local-file behavior | `pnpm test:integration` and relevant unit tests plus compatibility review against `docs/release-compatibility.md` |
 | Docs only | Link/reference scan and `git diff --check` when requested |
+
+Vitest, Cargo, and Gradle verification commands cap worker parallelism at half
+the available CPU cores by default (override with `NOREA_VERIFY_JOBS` or
+`CARGO_BUILD_JOBS`).
 
 Android and Waydroid post-test cleanup:
 

@@ -11,4 +11,3 @@ fi
 pnpm lint
 pnpm format:check
 pnpm tsc
-pnpm test

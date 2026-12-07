@@ -1,6 +1,8 @@
 # CI for Norea.
 #
-# Fast quality gate for TypeScript and unit tests, including the registered migration/schema contract.
+# Push and pull-request runs execute the fast verify-push gate in one shared Node container.
+# Manual workflow_dispatch runs execute verify-full by default (adding migration, recovery,
+# E2E, live-wire integration, and production frontend build checks).
 # Release artifact workflows perform the platform-specific Tauri builds.
 
 name: CI
@@ -10,6 +12,16 @@ on:
     branches: ["0.2"]
   pull_request:
     branches: ["0.2"]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Verification mode (full or push)"
+        required: false
+        default: "full"
+        type: choice
+        options:
+          - full
+          - push
 
 permissions:
   contents: read
@@ -39,9 +51,16 @@ jobs:
           restore-keys: |
             norea-ci-pnpm-
 
-      - name: Install dependencies in Node container
+      - name: Install dependencies and run verification in shared Node container
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
+          verify_script="verify-push"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${DISPATCH_MODE:-full}" = "full" ]; then
+            verify_script="verify-full"
+          fi
           mkdir -p "$RUNNER_TEMP/container-home" "$RUNNER_TEMP/pnpm-store" "$RUNNER_TEMP/pnpm-global"
           docker run --rm --user "$(id -u):$(id -g)" \
             -v "$GITHUB_WORKSPACE:/workspace" \
@@ -55,6 +74,7 @@ jobs:
             -e NPM_CONFIG_PREFIX=/pnpm-global \
             -e NPM_CONFIG_CACHE=/tmp/home/.npm \
             -e PNPM_VERSION="$PNPM_VERSION" \
+            -e VERIFY_SCRIPT="$verify_script" \
             -e GIT_CONFIG_COUNT=1 \
             -e GIT_CONFIG_KEY_0=safe.directory \
             -e "GIT_CONFIG_VALUE_0=*" \
@@ -64,50 +84,5 @@ jobs:
               npm install --global --no-audit --no-fund "pnpm@${PNPM_VERSION}"
               test "$(pnpm --version)" = "$PNPM_VERSION"
               pnpm install --frozen-lockfile --store-dir "$PNPM_STORE_DIR"
+              pnpm run "$VERIFY_SCRIPT"
             '
-
-      - name: Lint, formatting, and type checks
-        run: |
-          set -euo pipefail
-          docker run --rm --user "$(id -u):$(id -g)" \
-            -v "$GITHUB_WORKSPACE:/workspace" \
-            -v "$RUNNER_TEMP/container-home:/tmp/home" \
-            -v "$RUNNER_TEMP/pnpm-global:/pnpm-global:ro" \
-            -w /workspace \
-            -e CI=true \
-            -e HOME=/tmp/home \
-            "$NODE_IMAGE" \
-            bash -euo pipefail -c '
-              export PATH="/pnpm-global/bin:$PATH"
-              pnpm lint
-              pnpm format:check
-              pnpm tsc
-            '
-
-      - name: Unit and registered migration/schema contract tests
-        run: |
-          set -euo pipefail
-          docker run --rm --user "$(id -u):$(id -g)" \
-            -v "$GITHUB_WORKSPACE:/workspace" \
-            -v "$RUNNER_TEMP/container-home:/tmp/home" \
-            -v "$RUNNER_TEMP/pnpm-global:/pnpm-global:ro" \
-            -w /workspace \
-            -e CI=true \
-            -e HOME=/tmp/home \
-            "$NODE_IMAGE" \
-            bash -euo pipefail -c '
-              export PATH="/pnpm-global/bin:$PATH"
-              pnpm test
-            '
-
-      - name: Build tool preparation tests
-        run: |
-          set -euo pipefail
-          docker run --rm --user "$(id -u):$(id -g)" \
-            -v "$GITHUB_WORKSPACE:/workspace" \
-            -v "$RUNNER_TEMP/container-home:/tmp/home" \
-            -w /workspace \
-            -e CI=true \
-            -e HOME=/tmp/home \
-            "$NODE_IMAGE" \
-            bash -euo pipefail -c 'node --test scripts/*.node-test.mjs'

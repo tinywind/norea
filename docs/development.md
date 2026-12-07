@@ -57,19 +57,45 @@ pnpm hooks:install
 
 ## Automated Checks
 
-Use the smallest relevant check for the change.
+Verification is split into a fast push gate and an explicit full suite, with
+worker parallelism capped at half the available CPU cores by default (override
+with `NOREA_VERIFY_JOBS` or `CARGO_BUILD_JOBS`):
+
+```bash
+pnpm verify-push      # pre-push hook & push/PR CI gate
+pnpm verify-full      # full verification (alias: pnpm verify)
+```
+
+Individual checks when iterating narrowly:
 
 ```bash
 pnpm lint
 pnpm format:check
 pnpm tsc
-pnpm test
+pnpm test:unit        # fast Vitest unit suites (excludes integration/migration/recovery/E2E)
+pnpm test:integration # migration, startup recovery, E2E retention, and live-wire suites
+pnpm test:scripts     # Node unit tests for build/release helper scripts
+pnpm test             # all Vitest suites (unit + integration)
 ```
 
-The hook and frontend CI run the pinned Biome correctness rules across
-TypeScript and build scripts. Formatting starts with the files named in
-`format:check`. Windows x64 CI runs Clippy correctness checks on the app
-library and rustfmt on the metadata journal and document parser.
+- `.githooks/pre-commit` runs fast static checks only (`pnpm lint`,
+  `pnpm format:check`, `pnpm tsc`).
+- `.githooks/pre-push` and push/PR runs of `.github/workflows/ci.yml` run
+  `pnpm verify-push`: Biome lint, Biome format check, `tsc`, fast unit tests
+  (`test:unit`), script tests (`test:scripts`), and on Windows a capped
+  `cargo check`.
+- `pnpm verify-full` (alias `pnpm verify`, and manual `workflow_dispatch` runs
+  of `.github/workflows/ci.yml`) adds `pnpm test:integration` (registered SQLite
+  migrations, startup storage recovery, E2E user-state retention, and live TCP /
+  sibling Fastify wire integration), `pnpm build`, and on Windows `rustfmt`,
+  `cargo clippy`, and `cargo test --lib`. Set `NOREA_VERIFY_ANDROID=1` after
+  preparing the Android SDK and generated Android sources to include the
+  Android JVM unit tests (`./gradlew :app:testUniversalDebugUnitTest`).
+- Formatting starts with the files named in `format:check`. Windows x64 CI runs
+  Clippy correctness checks on the app library and rustfmt on the metadata
+  journal and document parser.
+- Run `pnpm verify-full -- --dry-run` (or `node scripts/verify.mjs full --dry-run`)
+  to inspect the exact step plan without executing it.
 
 Run `pnpm tauri build --debug` on Windows when the change touches native
 desktop integration.
