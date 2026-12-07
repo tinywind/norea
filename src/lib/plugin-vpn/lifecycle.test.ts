@@ -453,6 +453,230 @@ describe("plugin VPN app lifecycle", () => {
       await Promise.resolve();
       expect(checkHealthMock).toHaveBeenCalledTimes(2);
     });
+
+    it.each([
+      "OpenVPN authentication failed",
+      "OpenVPN connection failed (AUTH_FAILED)",
+      "OpenVPN connection failed (CERT_VERIFY_FAIL): unsupported certificate version",
+    ])("immediately fails over a VPN Gate profile on %s without retrying the same relay", async (errorMessage) => {
+      vi.useFakeTimers();
+      const first = saved("a", 1);
+      const second = saved("b", 2);
+      const connectedSecond: PluginVpnStatus = {
+        ...CONNECTED_STATUS,
+        profile: { ...CONNECTED_STATUS.profile!, hash: second.hash, remoteHost: second.ip },
+      };
+      vaultMock.mockResolvedValue({ limit: 20, profiles: [first, second], cleanupError: null });
+      statusMock.mockResolvedValue(statusFor(first));
+      replaceMock.mockImplementationOnce(async () => {
+        statusMock.mockResolvedValue(statusFor(second));
+        return true;
+      });
+      restoreMock
+        .mockRejectedValueOnce(new Error(errorMessage))
+        .mockResolvedValueOnce(connectedSecond);
+      const onRestored = vi.fn();
+      const onError = vi.fn();
+      const onStopped = vi.fn();
+      stop = startPluginVpnLifecycle({ onRestored, onError, onStopped });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(replaceMock.mock.calls).toEqual([[second]]);
+      expect(restoreMock).toHaveBeenCalledTimes(2);
+      expect(onRestored).toHaveBeenCalledExactlyOnceWith(connectedSecond);
+      expect(releaseMock).not.toHaveBeenCalled();
+      expect(onStopped).not.toHaveBeenCalled();
+    });
+
+    it("releases the profile and stops recovery when all VPN Gate relays fail with AUTH_FAILED", async () => {
+      vi.useFakeTimers();
+      const first = saved("a", 1);
+      const second = saved("b", 2);
+      vaultMock.mockResolvedValue({ limit: 20, profiles: [first, second], cleanupError: null });
+      statusMock.mockResolvedValue(statusFor(first));
+      replaceMock.mockImplementationOnce(async () => {
+        statusMock.mockResolvedValue(statusFor(second));
+        return true;
+      });
+      restoreMock
+        .mockRejectedValueOnce(new Error("OpenVPN authentication failed"))
+        .mockRejectedValueOnce(new Error("OpenVPN connection failed (CERT_VERIFY_FAIL)"));
+      const onError = vi.fn();
+      const onStopped = vi.fn();
+      stop = startPluginVpnLifecycle({ onRestored: vi.fn(), onError, onStopped });
+      await vi.advanceTimersByTimeAsync(600_000);
+      // One attempt per failing VPN Gate relay (no 3x retry loop).
+      expect(restoreMock).toHaveBeenCalledTimes(2);
+      expect(replaceMock.mock.calls).toEqual([[second]]);
+      expect(releaseMock).toHaveBeenCalledOnce();
+      expect(onStopped).toHaveBeenCalledOnce();
+      expect(onError).toHaveBeenCalledOnce();
+    });
+
+    it("releases immediately when the only VPN Gate profile fails with AUTH_FAILED", async () => {
+      vi.useFakeTimers();
+      vaultMock.mockResolvedValue({ limit: 20, profiles: [failing], cleanupError: null });
+      statusMock.mockResolvedValue(statusFor(failing));
+      restoreMock.mockRejectedValue(new Error("OpenVPN authentication failed"));
+      const onStopped = vi.fn();
+      stop = startPluginVpnLifecycle({ onRestored: vi.fn(), onError: vi.fn(), onStopped });
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(restoreMock).toHaveBeenCalledTimes(1);
+      expect(replaceMock).not.toHaveBeenCalled();
+      expect(releaseMock).toHaveBeenCalledOnce();
+      expect(onStopped).toHaveBeenCalledOnce();
+    });
+
+    it("fails over immediately when a VPN Gate status error event reports AUTH_FAILED", async () => {
+      vi.useFakeTimers();
+      const first = saved("a", 1);
+      const second = saved("b", 2);
+      const connectedSecond: PluginVpnStatus = {
+        ...CONNECTED_STATUS,
+        profile: { ...CONNECTED_STATUS.profile!, hash: second.hash, remoteHost: second.ip },
+      };
+      vaultMock.mockResolvedValue({ limit: 20, profiles: [first, second], cleanupError: null });
+      restoreMock
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(connectedSecond);
+      const onRestored = vi.fn();
+      const onStopped = vi.fn();
+      stop = startPluginVpnLifecycle({ onRestored, onError: vi.fn(), onStopped });
+      await vi.advanceTimersByTimeAsync(0);
+
+      emitStatus?.({
+        kind: "error",
+        status: {
+          ...CONNECTED_STATUS,
+          phase: "error",
+          profile: { ...CONNECTED_STATUS.profile!, hash: first.hash, remoteHost: first.ip },
+          error: "OpenVPN authentication failed",
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(replaceMock.mock.calls).toEqual([[second]]);
+      expect(restoreMock).toHaveBeenCalledTimes(2);
+      expect(onRestored).toHaveBeenCalledExactlyOnceWith(connectedSecond);
+      expect(onStopped).not.toHaveBeenCalled();
+    });
+
+    it("releases and notifies once when a VPN Gate status error event has AUTH_FAILED with no remaining candidates", async () => {
+      vi.useFakeTimers();
+      const first = saved("a", 1);
+      vaultMock.mockResolvedValue({ limit: 20, profiles: [first], cleanupError: null });
+      restoreMock.mockResolvedValueOnce(null);
+      const onError = vi.fn();
+      const onStopped = vi.fn();
+      stop = startPluginVpnLifecycle({ onRestored: vi.fn(), onError, onStopped });
+      await vi.advanceTimersByTimeAsync(0);
+
+      emitStatus?.({
+        kind: "error",
+        status: {
+          ...CONNECTED_STATUS,
+          phase: "error",
+          profile: { ...CONNECTED_STATUS.profile!, hash: first.hash, remoteHost: first.ip },
+          error: "OpenVPN connection failed (AUTH_FAILED)",
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(replaceMock).not.toHaveBeenCalled();
+      expect(releaseMock).toHaveBeenCalledOnce();
+      expect(onError).toHaveBeenCalledOnce();
+      expect(onStopped).toHaveBeenCalledOnce();
+    });
+
+    it("defers a VPN Gate AUTH_FAILED status error event arriving during restore and switches immediately after", async () => {
+      vi.useFakeTimers();
+      const first = saved("a", 1);
+      const second = saved("b", 2);
+      const connectedSecond: PluginVpnStatus = {
+        ...CONNECTED_STATUS,
+        profile: { ...CONNECTED_STATUS.profile!, hash: second.hash, remoteHost: second.ip },
+      };
+      vaultMock.mockResolvedValue({ limit: 20, profiles: [first, second], cleanupError: null });
+      let finishInitialRestore!: (status: PluginVpnStatus | null) => void;
+      restoreMock
+        .mockReturnValueOnce(new Promise((resolve) => { finishInitialRestore = resolve; }))
+        .mockResolvedValueOnce(connectedSecond);
+      const onRestored = vi.fn();
+      stop = startPluginVpnLifecycle({ onRestored, onError: vi.fn(), onStopped: vi.fn() });
+      await Promise.resolve();
+
+      emitStatus?.({
+        kind: "error",
+        status: {
+          ...CONNECTED_STATUS,
+          phase: "error",
+          profile: { ...CONNECTED_STATUS.profile!, hash: first.hash, remoteHost: first.ip },
+          error: "OpenVPN authentication failed",
+        },
+      });
+      expect(replaceMock).not.toHaveBeenCalled();
+
+      finishInitialRestore(null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(replaceMock.mock.calls).toEqual([[second]]);
+      expect(restoreMock).toHaveBeenCalledTimes(2);
+      expect(onRestored).toHaveBeenCalledExactlyOnceWith(connectedSecond);
+    });
+
+    it("stops without retrying or switching on a non-relay profile configuration error even for a VPN Gate profile", async () => {
+      vi.useFakeTimers();
+      vaultMock.mockResolvedValue({ limit: 20, profiles: [failing, saved("b", 2)], cleanupError: null });
+      statusMock.mockResolvedValue(statusFor(failing));
+      restoreMock.mockRejectedValue(new Error("OpenVPN profile evaluation failed: invalid option"));
+      const onError = vi.fn();
+      const onStopped = vi.fn();
+      stop = startPluginVpnLifecycle({ onRestored: vi.fn(), onError, onStopped });
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(restoreMock).toHaveBeenCalledTimes(1);
+      expect(replaceMock).not.toHaveBeenCalled();
+      expect(releaseMock).not.toHaveBeenCalled();
+      expect(onStopped).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledOnce();
+    });
+
+    it("stops without retrying or switching when a custom profile fails with AUTH_FAILED", async () => {
+      vi.useFakeTimers();
+      const customProfile = {
+        hash: "f".repeat(64),
+        isVpnGateFinder: false,
+        remoteHost: "vpn.example.test",
+        requiresUsernamePassword: true,
+      };
+      vaultMock.mockResolvedValue({ limit: 20, profiles: [saved("b", 2)], cleanupError: null });
+      statusMock.mockResolvedValue({
+        ...ERROR_STATUS,
+        phase: "disabled",
+        profile: customProfile,
+        error: "OpenVPN authentication failed",
+      });
+      restoreMock.mockRejectedValue(new Error("OpenVPN authentication failed"));
+      const onError = vi.fn();
+      const onStopped = vi.fn();
+      stop = startPluginVpnLifecycle({ onRestored: vi.fn(), onError, onStopped });
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(restoreMock).toHaveBeenCalledTimes(1);
+      expect(replaceMock).not.toHaveBeenCalled();
+      expect(releaseMock).not.toHaveBeenCalled();
+      expect(onStopped).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledOnce();
+
+      emitStatus?.({
+        kind: "error",
+        status: {
+          ...ERROR_STATUS,
+          phase: "error",
+          profile: customProfile,
+          error: "OpenVPN connection failed (AUTH_FAILED)",
+        },
+      });
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(restoreMock).toHaveBeenCalledTimes(1);
+      expect(replaceMock).not.toHaveBeenCalled();
+      expect(releaseMock).not.toHaveBeenCalled();
+      expect(onStopped).not.toHaveBeenCalled();
+    });
   });
 
   it("removes resume listeners and ignores completion after teardown", async () => {

@@ -35,6 +35,9 @@ import {
   disconnectPluginVpn,
   importPluginVpnProfile,
   isPluginVpnRecoveryStopped,
+  isPluginVpnRelayAuthError,
+  isRecoverablePluginVpnError,
+  isRetryablePluginVpnError,
   loadPluginVpnFinderServers,
   pluginVpnProfileSucceededAt,
   releasePluginVpnRecoveryProfile,
@@ -316,15 +319,90 @@ describe("plugin VPN", () => {
 
   it.each([
     "AUTH_FAILED",
+    "OpenVPN authentication failed",
+    "OpenVPN connection failed (CERT_VERIFY_FAIL): unsupported certificate version",
     "The OpenVPN username is required",
     "The OpenVPN static challenge response is required",
     "OpenVPN profile evaluation failed: invalid option",
     "OpenVPN profiles that require external PKI are not supported",
-  ])("does not retry a stored configuration failure: %s", async error => {
+  ])("does not retry a stored configuration failure on a custom profile: %s", async error => {
     usePluginVpnStore.getState().setEnabled(true);
     invokeMock.mockResolvedValue({ ...STATUS, error });
     await expect(restorePluginVpnConnection()).resolves.toBeNull();
     expect(invokeMock.mock.calls).toEqual([["plugin_vpn_status"]]);
+  });
+
+  it.each([
+    "OpenVPN authentication failed",
+    "OpenVPN connection failed (AUTH_FAILED)",
+    "OpenVPN connection failed (CERT_VERIFY_FAIL): unsupported certificate version",
+    "TLS certificate verify failed",
+  ])("does not stay latched by a prior VPN Gate relay auth or cert error: %s", async error => {
+    usePluginVpnStore.getState().setEnabled(true);
+    const vpnGateStatus: PluginVpnStatus = {
+      ...STATUS,
+      error,
+      phase: "disabled",
+      profile: { ...STATUS.profile!, isVpnGateFinder: true },
+    };
+    const vpnGateConnected: PluginVpnStatus = {
+      ...vpnGateStatus,
+      error: null,
+      phase: "connected",
+    };
+    invokeMock
+      .mockResolvedValueOnce(vpnGateStatus)
+      .mockResolvedValueOnce(vpnGateConnected);
+    await expect(restorePluginVpnConnection()).resolves.toEqual(vpnGateConnected);
+    expect(invokeMock.mock.calls).toEqual([
+      ["plugin_vpn_status"],
+      ["plugin_vpn_connect", { credentials: EMPTY_CREDENTIALS }],
+    ]);
+  });
+
+  it("still refuses non-relay profile configuration errors on a VPN Gate profile", async () => {
+    usePluginVpnStore.getState().setEnabled(true);
+    invokeMock.mockResolvedValue({
+      ...STATUS,
+      error: "OpenVPN profile evaluation failed: invalid option",
+      profile: { ...STATUS.profile!, isVpnGateFinder: true },
+    });
+    await expect(restorePluginVpnConnection()).resolves.toBeNull();
+    expect(invokeMock.mock.calls).toEqual([["plugin_vpn_status"]]);
+  });
+
+  it("distinguishes per-relay VPN Gate auth/cert errors from custom profile errors", () => {
+    const customProfile = STATUS.profile!;
+    const vpnGateProfile = { ...STATUS.profile!, isVpnGateFinder: true };
+
+    for (const error of [
+      "AUTH_FAILED",
+      "OpenVPN connection failed (AUTH_FAILED)",
+      "OpenVPN authentication failed",
+      "OpenVPN connection failed (CERT_VERIFY_FAIL): unsupported certificate version",
+      "TLS certificate verify failed",
+    ]) {
+      expect(isRetryablePluginVpnError(error)).toBe(false);
+      expect(isPluginVpnRelayAuthError(error)).toBe(true);
+      expect(isRecoverablePluginVpnError(error, vpnGateProfile)).toBe(true);
+      expect(isRecoverablePluginVpnError(error, customProfile)).toBe(false);
+      expect(isRecoverablePluginVpnError(error, null)).toBe(false);
+    }
+
+    for (const error of [
+      "The OpenVPN username is required",
+      "OpenVPN profile evaluation failed: invalid option",
+      "OpenVPN profiles that require external PKI are not supported",
+    ]) {
+      expect(isRetryablePluginVpnError(error)).toBe(false);
+      expect(isPluginVpnRelayAuthError(error)).toBe(false);
+      expect(isRecoverablePluginVpnError(error, vpnGateProfile)).toBe(false);
+      expect(isRecoverablePluginVpnError(error, customProfile)).toBe(false);
+    }
+
+    expect(isPluginVpnRelayAuthError(null)).toBe(false);
+    expect(isPluginVpnRelayAuthError("OpenVPN connection failed (CONNECTION_TIMEOUT)")).toBe(false);
+    expect(isRecoverablePluginVpnError("OpenVPN connection failed (CONNECTION_TIMEOUT)", customProfile)).toBe(true);
   });
 
   it("does not start VPN Gate HTTP while offline", async () => {

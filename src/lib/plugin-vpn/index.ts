@@ -584,7 +584,7 @@ export function restorePluginVpnConnection(): Promise<PluginVpnStatus | null> {
     ) {
       return null;
     }
-    if (status.error && !isRetryablePluginVpnError(status.error)) return null;
+    if (status.error && !isRecoverablePluginVpnError(status.error, status.profile)) return null;
     if (status.phase === "error") {
       await invoke<PluginVpnStatus>("plugin_vpn_disconnect", { preserveBlock: true });
       if (!current()) return null;
@@ -606,7 +606,37 @@ export function restorePluginVpnConnection(): Promise<PluginVpnStatus | null> {
   return trackPluginVpnConnection(attempt);
 }
 
+const VPN_GATE_RELAY_AUTH_ERROR =
+  /AUTH_FAILED|CERT_VERIFY_FAIL|authentication failed|certificate/i;
+
+const NON_RETRYABLE_PLUGIN_VPN_ERROR =
+  /AUTH_FAILED|CERT_VERIFY_FAIL|authentication failed|credentials|username.*required|password|private.key|static challenge|certificate|OpenVPN profiles?|invalid.*profile|unsupported directive/i;
+
 export function isRetryablePluginVpnError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return !/AUTH_FAILED|CERT_VERIFY_FAIL|authentication failed|credentials|username.*required|password|private.key|static challenge|certificate|OpenVPN profiles?|invalid.*profile|unsupported directive/i.test(message);
+  return !NON_RETRYABLE_PLUGIN_VPN_ERROR.test(message);
+}
+
+/**
+ * True for per-relay OpenVPN authentication or certificate verification failures
+ * that can happen on a public VPN Gate relay even while other saved relays work.
+ */
+export function isPluginVpnRelayAuthError(error: unknown): boolean {
+  if (error === null || error === undefined) return false;
+  const message = error instanceof Error ? error.message : String(error);
+  return VPN_GATE_RELAY_AUTH_ERROR.test(message);
+}
+
+/**
+ * True when an error on the given profile can be recovered automatically, either
+ * by retrying the same profile or by failing over a public VPN Gate relay.
+ */
+export function isRecoverablePluginVpnError(
+  error: unknown,
+  profile: PluginVpnProfile | null | undefined,
+): boolean {
+  return (
+    isRetryablePluginVpnError(error) ||
+    (profile?.isVpnGateFinder === true && isPluginVpnRelayAuthError(error))
+  );
 }

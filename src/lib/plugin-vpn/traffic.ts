@@ -6,7 +6,7 @@ import {
   checkPluginVpnHealth,
   getPluginVpnStatus,
   isPluginVpnRecoveryStopped,
-  isRetryablePluginVpnError,
+  isRecoverablePluginVpnError,
 } from "./index";
 import { requestPluginVpnRecovery } from "./lifecycle";
 import type { ScraperExecutorId } from "../tasks/scraper-queue";
@@ -121,7 +121,11 @@ export function waitForPluginVpnReady(
               fail(new PluginVpnUnavailableError(false));
               return;
             }
-            if (checked.error && !isRetryablePluginVpnError(checked.error)) {
+            if (isPluginVpnRecoveryStopped()) {
+              fail(new PluginVpnUnavailableError(false, checked.error ?? undefined));
+              return;
+            }
+            if (checked.error && !isRecoverablePluginVpnError(checked.error, checked.profile)) {
               fail(new PluginVpnUnavailableError(false, checked.error));
               return;
             }
@@ -142,7 +146,11 @@ export function waitForPluginVpnReady(
           fail(new PluginVpnUnavailableError(false));
           return;
         }
-        if (status.error && !isRetryablePluginVpnError(status.error)) {
+        if (isPluginVpnRecoveryStopped()) {
+          fail(new PluginVpnUnavailableError(false, status.error ?? undefined));
+          return;
+        }
+        if (status.error && !isRecoverablePluginVpnError(status.error, status.profile)) {
           fail(new PluginVpnUnavailableError(false, status.error));
           return;
         }
