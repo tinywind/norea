@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.92"
 name = "tauri"
-version = "2.12.5"
+version = "2.13.0"
 authors = ["Tauri Programme within The Commons Conservancy"]
 build = "build.rs"
 links = "Tauri"
@@ -62,11 +62,6 @@ targets = [
     "x86_64-apple-ios",
 ]
 
-[package.metadata.cargo-udeps.ignore]
-normal = ["reqwest"]
-build = ["tauri-build"]
-development = ["quickcheck_macros"]
-
 [features]
 common-controls-v6 = [
     "tray-icon?/muda-common-controls-v6",
@@ -101,10 +96,8 @@ isolation = [
     "tauri-macros/isolation",
     "uuid",
 ]
-linux-libxdo = [
-    "tray-icon/muda-libxdo",
-    "muda/libxdo",
-]
+linux-ksni = ["tray-icon?/ksni"]
+linux-libxdo = []
 macos-private-api = [
     "tauri-runtime/macos-private-api",
     "tauri-runtime-wry?/macos-private-api",
@@ -128,6 +121,10 @@ tracing = [
 ]
 tray-icon = ["dep:tray-icon"]
 unstable = ["tauri-runtime-wry?/unstable"]
+url-pattern = [
+    "tauri-utils/url-pattern",
+    "tauri-macros/url-pattern",
+]
 webview-data-url = [
     "data-url",
     "tauri-utils/html-manipulation-2",
@@ -168,9 +165,6 @@ version = "0.3"
 
 [dependencies.glob]
 version = "0.3"
-
-[dependencies.heck]
-version = "0.5"
 
 [dependencies.http]
 version = "1"
@@ -224,18 +218,18 @@ optional = true
 default-features = false
 
 [dependencies.tauri-macros]
-version = "~2.7.4"
+version = "~2.8.0"
 
 [dependencies.tauri-runtime]
-version = "~2.12.2"
+version = "~2.13.0"
 
 [dependencies.tauri-runtime-wry]
-version = "~2.12.3"
+version = "~2.13.0"
 optional = true
 default-features = false
 
 [dependencies.tauri-utils]
-version = "~2.10.2"
+version = "~2.11.0"
 features = ["resources"]
 
 [dependencies.thiserror]
@@ -295,12 +289,8 @@ version = "0.3"
 [build-dependencies.heck]
 version = "0.5"
 
-[build-dependencies.tauri-build]
-version = "2.7.4"
-default-features = false
-
 [build-dependencies.tauri-utils]
-version = "~2.10.2"
+version = "~2.11.0"
 features = ["build-2"]
 
 [target.'cfg(all(target_vendor = "apple", not(target_os = "macos")))'.dependencies.libc]
@@ -322,6 +312,9 @@ version = "1.0.9"
 version = "1"
 features = ["serde"]
 
+[target.'cfg(any(target_os = "android", all(target_vendor = "apple", not(target_os = "macos"))))'.dependencies.heck]
+version = "0.5"
+
 [target.'cfg(any(target_os = "android", all(target_vendor = "apple", not(target_os = "macos"))))'.dependencies.reqwest]
 version = "0.13"
 features = [
@@ -337,16 +330,16 @@ optional = true
 default-features = false
 
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies.gtk]
-version = "0.18"
+version = "0.19"
 features = ["v3_24"]
 
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies.webkit2gtk]
-version = "2"
+version = "3"
 features = ["v2_40"]
 optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "windows", target_os = "macos"))'.dependencies.muda]
-version = "0.20"
+version = "0.22"
 features = [
     "serde",
     "gtk3",
@@ -354,12 +347,16 @@ features = [
 default-features = false
 
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "windows", target_os = "macos"))'.dependencies.tray-icon]
-version = "0.25"
+version = "0.27"
 features = [
     "serde",
     "libappindicator",
 ]
 optional = true
+default-features = false
+
+[target."cfg(false)".build-dependencies.tauri-build]
+version = "2.8.0"
 default-features = false
 
 [target.'cfg(target_os = "android")'.dependencies.jni]
@@ -426,6 +423,9 @@ features = [
     "Win32_System_LibraryLoader",
     "Win32_Graphics_Gdi",
 ]
+
+[lints.cargo]
+unused_dependencies = "deny"
 
 [lints.clippy]
 assigning_clones = "warn"

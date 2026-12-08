@@ -12,7 +12,7 @@ use std::{
   os::{raw::c_void, windows::ffi::OsStringExt},
   path::PathBuf,
   ptr,
-  rc::Rc,
+  rc::{Rc, Weak},
 };
 
 use windows::{
@@ -20,7 +20,7 @@ use windows::{
     Foundation::{DRAGDROP_E_INVALIDHWND, HWND, LPARAM, POINT, POINTL},
     Graphics::Gdi::ScreenToClient,
     System::{
-      Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL},
+      Com::{CoTaskMemFree, DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL},
       Ole::{
         CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl,
         RegisterDragDrop, RevokeDragDrop,
@@ -28,28 +28,40 @@ use windows::{
       SystemServices::MODIFIERKEYS_FLAGS,
     },
     UI::{
-      Shell::{DragFinish, DragQueryFileW, HDROP},
-      WindowsAndMessaging::EnumChildWindows,
+      Shell::{
+        DragFinish, DragQueryFileW, HDROP, IShellItemArray, SHCreateShellItemArrayFromDataObject,
+        SIGDN_FILESYSPATH,
+      },
+      WindowsAndMessaging::{EnumChildWindows, IsChild},
     },
   },
   core::{BOOL, implement},
 };
 
-#[derive(Default)]
 pub(crate) struct DragDropController {
-  drop_targets: Vec<IDropTarget>,
+  /// The webview container window. Its descendants are the windows the drop targets are
+  /// registered on.
+  hwnd: HWND,
+  /// The windows we registered a drop target on, and their targets.
+  drop_targets: Vec<(HWND, IDropTarget)>,
+  /// The only strong reference to the handler. The drop targets hold weak ones, because OLE
+  /// can keep a target alive forever: revoking fails with `DRAGDROP_E_NOTREGISTERED` when the
+  /// registration on a window owned by the WebView2 browser process is already gone.
+  handler: Rc<dyn Fn(DragDropEvent) -> bool>,
 }
 
 impl DragDropController {
   #[inline]
   pub(crate) fn new(hwnd: HWND, handler: Box<dyn Fn(DragDropEvent) -> bool>) -> Self {
-    let mut controller = DragDropController::default();
-
-    let handler = Rc::new(handler);
+    let mut controller = DragDropController {
+      hwnd,
+      drop_targets: Vec::new(),
+      handler: Rc::from(handler),
+    };
 
     // Enumerate child windows to find the WebView2 "window" and override!
     {
-      let mut callback = |hwnd| controller.inject_in_hwnd(hwnd, handler.clone());
+      let mut callback = |hwnd| controller.inject_in_hwnd(hwnd);
       let mut trait_obj: &mut dyn FnMut(HWND) -> bool = &mut callback;
       let closure_pointer_pointer: *mut c_void = unsafe { std::mem::transmute(&mut trait_obj) };
       let lparam = LPARAM(closure_pointer_pointer as _);
@@ -66,28 +78,56 @@ impl DragDropController {
   }
 
   #[inline]
-  fn inject_in_hwnd(&mut self, hwnd: HWND, handler: Rc<dyn Fn(DragDropEvent) -> bool>) -> bool {
-    let drag_drop_target: IDropTarget = DragDropTarget::new(hwnd, handler).into();
+  fn inject_in_hwnd(&mut self, hwnd: HWND) -> bool {
+    let drag_drop_target: IDropTarget =
+      DragDropTarget::new(hwnd, Rc::downgrade(&self.handler)).into();
     if unsafe { RevokeDragDrop(hwnd) } != Err(DRAGDROP_E_INVALIDHWND.into())
       && unsafe { RegisterDragDrop(hwnd, &drag_drop_target) }.is_ok()
     {
-      self.drop_targets.push(drag_drop_target);
+      self.drop_targets.push((hwnd, drag_drop_target));
     }
 
     true
   }
 }
 
+impl Drop for DragDropController {
+  /// Revokes every drop target registered on a window that is still a descendant of the
+  /// container.
+  ///
+  /// A registered window must be revoked before it is destroyed, otherwise OLE keeps its
+  /// reference to the target forever. So this must run while the descendants of the container
+  /// still exist: at the latest from the `WM_DESTROY` of the container.
+  fn drop(&mut self) {
+    for (hwnd, _) in self.drop_targets.drain(..) {
+      // A window WebView2 has already destroyed cannot be revoked anymore, and its handle may
+      // have been reused by an unrelated window.
+      if !unsafe { IsChild(self.hwnd, hwnd) }.as_bool() {
+        continue;
+      }
+      let _ = unsafe { RevokeDragDrop(hwnd) };
+    }
+  }
+}
+
+enum FileDropSource {
+  HDrop(HDROP),
+  ShellItemArray,
+}
+
 #[implement(IDropTarget)]
 pub struct DragDropTarget {
   hwnd: HWND,
-  listener: Rc<dyn Fn(DragDropEvent) -> bool>,
+  // Held as a `Weak` on purpose: `RevokeDragDrop` can fail (e.g. with
+  // `DRAGDROP_E_NOTREGISTERED` on `Chrome_WidgetWin_1`), in which case this target stays
+  // alive. With an `Rc` the handler and everything it captured would stay alive with it.
+  listener: Weak<dyn Fn(DragDropEvent) -> bool>,
   cursor_effect: UnsafeCell<DROPEFFECT>,
   enter_is_valid: UnsafeCell<bool>, /* If the currently hovered item is not valid there must not be any `HoveredFileCancelled` emitted */
 }
 
 impl DragDropTarget {
-  pub fn new(hwnd: HWND, listener: Rc<dyn Fn(DragDropEvent) -> bool>) -> DragDropTarget {
+  pub fn new(hwnd: HWND, listener: Weak<dyn Fn(DragDropEvent) -> bool>) -> DragDropTarget {
     Self {
       hwnd,
       listener,
@@ -96,10 +136,21 @@ impl DragDropTarget {
     }
   }
 
+  /// Calls the handler, unless its webview is already gone.
+  fn emit(&self, event: DragDropEvent) {
+    if let Some(listener) = self.listener.upgrade() {
+      listener(event);
+    }
+  }
+
+  /// Calls `callback` for every dropped file-system path.
+  ///
+  /// Returns the source of the paths, or `None` when the data holds no file paths.
+  /// A `FileDropSource::HDrop` handle must be released with `DragFinish` on drop.
   unsafe fn iterate_filenames<F>(
     data_obj: windows_core::Ref<'_, IDataObject>,
     mut callback: F,
-  ) -> Option<HDROP>
+  ) -> Option<FileDropSource>
   where
     F: FnMut(PathBuf),
   {
@@ -136,7 +187,14 @@ impl DragDropTarget {
             callback(OsString::from_wide(&path_buf[0..character_count]).into());
           }
 
-          Some(hdrop)
+          Some(FileDropSource::HDrop(hdrop))
+        }
+        // File Explorer cannot build CF_HDROP when any dragged path is
+        // MAX_PATH (260) characters or longer: GetData fails with
+        // ERROR_INSUFFICIENT_BUFFER (0x8007007A), even with long paths
+        // enabled. The shell item array has no such limit.
+        Err(_) if Self::iterate_shell_items(&data_obj, &mut callback) => {
+          Some(FileDropSource::ShellItemArray)
         }
         Err(_error) => {
           #[cfg(feature = "tracing")]
@@ -156,6 +214,41 @@ impl DragDropTarget {
       }
     }
   }
+
+  /// Reads file-system paths from the shell item array in `data_obj`.
+  /// Returns true when at least one path was found.
+  unsafe fn iterate_shell_items<F>(
+    data_obj: &windows_core::Ref<'_, IDataObject>,
+    callback: &mut F,
+  ) -> bool
+  where
+    F: FnMut(PathBuf),
+  {
+    let Some(data_obj) = data_obj.as_ref() else {
+      return false;
+    };
+    unsafe {
+      let Ok(items) = SHCreateShellItemArrayFromDataObject::<_, IShellItemArray>(data_obj) else {
+        return false;
+      };
+      let count = items.GetCount().unwrap_or(0);
+
+      let mut found = false;
+      for i in 0..count {
+        let Ok(item) = items.GetItemAt(i) else {
+          continue;
+        };
+        // Fails for items with no file-system path (virtual or device items).
+        let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) else {
+          continue;
+        };
+        callback(OsString::from_wide(name.as_wide()).into());
+        CoTaskMemFree(Some(name.0 as _));
+        found = true;
+      }
+      found
+    }
+  }
 }
 
 #[allow(non_snake_case)]
@@ -170,12 +263,21 @@ impl IDropTarget_Impl for DragDropTarget_Impl {
     let mut pt = POINT { x: pt.x, y: pt.y };
     let _ = unsafe { ScreenToClient(self.hwnd, &mut pt) };
 
-    let mut paths = Vec::new();
-    let hdrop = unsafe { DragDropTarget::iterate_filenames(pDataObj, |path| paths.push(path)) };
+    // Reset the state left by the previous drag. Otherwise a drag with no
+    // file paths that follows an accepted one keeps `enter_is_valid` set and
+    // still emits `Over` and a `Drop` with no paths.
+    unsafe {
+      *self.enter_is_valid.get() = false;
+      *self.cursor_effect.get() = DROPEFFECT_NONE;
+    }
 
-    let enter_is_valid = hdrop.is_some();
+    let mut paths = Vec::new();
+    let source = unsafe { DragDropTarget::iterate_filenames(pDataObj, |path| paths.push(path)) };
+
+    let enter_is_valid = source.is_some();
 
     if !enter_is_valid {
+      unsafe { *pdwEffect = DROPEFFECT_NONE };
       return Ok(());
     };
 
@@ -183,7 +285,7 @@ impl IDropTarget_Impl for DragDropTarget_Impl {
       *self.enter_is_valid.get() = enter_is_valid;
     }
 
-    (self.listener)(DragDropEvent::Enter {
+    self.emit(DragDropEvent::Enter {
       paths,
       position: (pt.x as _, pt.y as _),
     });
@@ -211,7 +313,7 @@ impl IDropTarget_Impl for DragDropTarget_Impl {
     if unsafe { *self.enter_is_valid.get() } {
       let mut pt = POINT { x: pt.x, y: pt.y };
       let _ = unsafe { ScreenToClient(self.hwnd, &mut pt) };
-      (self.listener)(DragDropEvent::Over {
+      self.emit(DragDropEvent::Over {
         position: (pt.x as _, pt.y as _),
       });
     }
@@ -222,7 +324,7 @@ impl IDropTarget_Impl for DragDropTarget_Impl {
 
   fn DragLeave(&self) -> windows::core::Result<()> {
     if unsafe { *self.enter_is_valid.get() } {
-      (self.listener)(DragDropEvent::Leave);
+      self.emit(DragDropEvent::Leave);
     }
     Ok(())
   }
@@ -239,13 +341,13 @@ impl IDropTarget_Impl for DragDropTarget_Impl {
       let _ = unsafe { ScreenToClient(self.hwnd, &mut pt) };
 
       let mut paths = Vec::new();
-      let hdrop = unsafe { DragDropTarget::iterate_filenames(pDataObj, |path| paths.push(path)) };
-      (self.listener)(DragDropEvent::Drop {
+      let source = unsafe { DragDropTarget::iterate_filenames(pDataObj, |path| paths.push(path)) };
+      self.emit(DragDropEvent::Drop {
         paths,
         position: (pt.x as _, pt.y as _),
       });
 
-      if let Some(hdrop) = hdrop {
+      if let Some(FileDropSource::HDrop(hdrop)) = source {
         unsafe { DragFinish(hdrop) };
       }
     }
