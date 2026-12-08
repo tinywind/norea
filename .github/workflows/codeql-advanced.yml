@@ -36,8 +36,8 @@ jobs:
             build-mode: manual
     env:
       CI: "true"
-      NODE_IMAGE: node:24-bookworm
-      PYTHON_IMAGE: python:3.14-slim
+      NODE_IMAGE: node:26-trixie-slim
+      PYTHON_IMAGE: python:3.14-slim-trixie
       ANDROID_BUILDER_IMAGE: norea-android-builder:local
       CODEQL_ACTION_DIFF_INFORMED_QUERIES: "false"
       ANDROID_SDK_PLATFORM: android-36

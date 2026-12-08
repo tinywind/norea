@@ -190,10 +190,10 @@ Pushes to `0.2` create workflow artifacts retained for 30 days and refresh the
 matching GitHub Release.
 
 Linux CI, cache cleanup, Android release builds, and CodeQL jobs execute
-Node.js, pnpm, Python, Rust, JDK 17, and Android SDK tooling inside Docker Hub
-containers (`node:24-bookworm`, `python:3.14-slim`, and
-`.github/docker/android-builder.Dockerfile` assembled from `node:24-bookworm`,
-`eclipse-temurin:17-jdk-jammy`, and `rust:1-slim-bookworm`). Windows workflows
+Node.js, pnpm, Python, Rust, JDK 27, and Android SDK tooling inside Docker Hub
+containers (`node:26-trixie-slim`, `python:3.14-slim-trixie`, and
+`.github/docker/android-builder.Dockerfile` assembled from `node:26-trixie-slim`,
+`eclipse-temurin:27-jdk`, and `rust:1-slim-bookworm`). Windows workflows
 continue to run natively on `windows-latest` because MSVC, the Windows SDK,
 LLVM, and Tauri Windows bundlers require native Windows runner tooling.
 
@@ -211,7 +211,7 @@ retries, because the Gradle Plugin Portal intermittently fails to serve the
 `kotlin-dsl` plugin during the main build.
 
 Advanced CodeQL jobs prepare a verified language-specific CLI archive with
-`node scripts/prepare-codeql.mjs` inside `node:24-bookworm` before
+`node scripts/prepare-codeql.mjs` inside `node:26-trixie-slim` before
 initialization. The script pins CLI 2.27.4 and official asset hashes, and
 passes the local archive through the action's `tools` input (or to the CodeQL
 CLI inside the Android builder container for `java-kotlin`). Update those pins

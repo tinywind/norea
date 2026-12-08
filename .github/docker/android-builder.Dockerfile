@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
 # Android CI/release builder assembled from official Docker Hub images.
-FROM node:24-bookworm AS node_toolchain
+FROM node:26-trixie-slim AS node_toolchain
 ARG PNPM_VERSION=10.27.0
-RUN --mount=type=cache,id=npm-node24,target=/root/.npm,sharing=locked \
+RUN --mount=type=cache,id=npm-node26,target=/root/.npm,sharing=locked \
     npm install --global --no-audit --no-fund "pnpm@${PNPM_VERSION}" \
     && test "$(pnpm --version)" = "${PNPM_VERSION}"
 
-FROM eclipse-temurin:17-jdk-jammy AS jdk_toolchain
+FROM eclipse-temurin:27-jdk AS jdk_toolchain
 RUN chmod -R a+rX /opt/java/openjdk
 
 FROM rust:1-slim-bookworm
@@ -33,7 +33,7 @@ RUN --mount=type=cache,id=apt-debian12-cache,target=/var/cache/apt,sharing=locke
 RUN rustup target add aarch64-linux-android x86_64-linux-android \
     && chmod -R a+rX /usr/local/rustup /usr/local/cargo
 
-# Copy Temurin JDK 17 from official Docker Hub eclipse-temurin image.
+# Copy Temurin JDK 27 from official Docker Hub eclipse-temurin image.
 COPY --from=jdk_toolchain /opt/java/openjdk /opt/java/openjdk
 
 ENV JAVA_HOME=/opt/java/openjdk \
@@ -81,7 +81,7 @@ RUN --mount=type=cache,id=android-sdk-cache,target=/root/.android/cache,sharing=
       "${ANDROID_HOME}/build-tools" \
       "${ANDROID_HOME}/cmake"
 
-# Copy Node.js 24 and pinned pnpm from the official Docker Hub node image.
+# Copy Node.js 26 and pinned pnpm from the official Docker Hub node image.
 ARG PNPM_VERSION=10.27.0
 COPY --from=node_toolchain /usr/local/bin/node /usr/local/bin/node
 COPY --from=node_toolchain /usr/local/lib/node_modules /usr/local/lib/node_modules

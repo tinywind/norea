@@ -17,7 +17,7 @@ env:
   CACHE_MAX_TOTAL_BYTES: "8589934592"
   RUST_CACHE_KEY_PREFIX: "v0-rust-"
   RUST_CACHE_MAX_AGE_DAYS: "3"
-  NODE_IMAGE: node:24-bookworm
+  NODE_IMAGE: node:26-trixie-slim
 
 jobs:
   cleanup:

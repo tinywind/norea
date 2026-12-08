@@ -32,7 +32,7 @@ concurrency:
 
 env:
   CI: "true"
-  NODE_IMAGE: node:24-bookworm
+  NODE_IMAGE: node:26-trixie-slim
   PNPM_VERSION: "10.27.0"
 
 jobs:

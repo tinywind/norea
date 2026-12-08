@@ -30,7 +30,7 @@ concurrency:
 
 env:
   CI: "true"
-  NODE_IMAGE: node:24-bookworm
+  NODE_IMAGE: node:26-trixie-slim
   ANDROID_BUILDER_IMAGE: norea-android-builder:local
   ANDROID_SDK_PLATFORM: android-36
   ANDROID_NATIVE_PLATFORM: android-24
