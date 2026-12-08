@@ -4018,22 +4018,9 @@ mod tests {
             .invoke_handler(tauri::generate_handler![crate::app_logging::write_frontend_log])
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .expect("test app");
-        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
-            .build()
-            .expect("test WebView");
-
-        let mut cases = vec![("https://source.test/chapter", false)];
-        #[cfg(any(target_os = "windows", target_os = "android"))]
-        cases.extend([
-            ("http://tauri.localhost/scraper.html", true),
-            ("https://tauri.localhost/scraper.html", true),
-        ]);
-        #[cfg(not(any(target_os = "windows", target_os = "android")))]
-        cases.push(("tauri://localhost/scraper.html", true));
-
-        for (url, allowed) in cases {
-            let response = tauri::test::get_ipc_response(
-                &webview,
+        let invoke = |webview: &tauri::WebviewWindow<tauri::test::MockRuntime>, url: &str| {
+            tauri::test::get_ipc_response(
+                webview,
                 tauri::webview::InvokeRequest {
                     cmd: "write_frontend_log".into(),
                     callback: tauri::ipc::CallbackFn(0),
@@ -4046,8 +4033,45 @@ mod tests {
                     headers: Default::default(),
                     invoke_key: tauri::test::INVOKE_KEY.to_string(),
                 },
-            );
+            )
+        };
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("test WebView");
+
+        let mut cases = vec![("https://source.test/chapter", false)];
+        #[cfg(any(target_os = "windows", target_os = "android"))]
+        cases.extend([
+            ("http://tauri.localhost/scraper.html", true),
+            ("https://tauri.localhost/scraper.html", false),
+        ]);
+        #[cfg(not(any(target_os = "windows", target_os = "android")))]
+        cases.push(("tauri://localhost/scraper.html", true));
+
+        for (url, allowed) in cases {
+            let response = invoke(&webview, url);
             assert_eq!(response.is_ok(), allowed, "{url}: {response:?}");
+        }
+
+        #[cfg(any(target_os = "windows", target_os = "android"))]
+        {
+            let https_webview =
+                tauri::WebviewWindowBuilder::new(&app, "main-https", Default::default())
+                    .use_https_scheme(true)
+                    .build()
+                    .expect("test HTTPS WebView");
+            for (url, allowed) in [
+                ("https://source.test/chapter", false),
+                ("http://tauri.localhost/scraper.html", false),
+                ("https://tauri.localhost/scraper.html", true),
+            ] {
+                let response = invoke(&https_webview, url);
+                assert_eq!(
+                    response.is_ok(),
+                    allowed,
+                    "https WebView {url}: {response:?}"
+                );
+            }
         }
     }
 
