@@ -4230,21 +4230,25 @@ pub async fn sync_novel_from_source_in_tx(
             novel_id,
             previous_path,
         });
-        if composition.is_some() {
-            flush_dirty_with_migration_in_tx(metadata_root, conn, ctx, None, migrated).await?;
+        let fetched = if composition.is_some() {
+            FetchedChapterCatalog {
+                novel_id,
+                chapters: ChaptersMap::default(),
+                replaced_chapter_numbers: Vec::new(),
+            }
         } else {
             let mut chapters_map = ChaptersMap::default();
             for ch in &input.chapters {
                 chapters_map.insert(format_f64_js(ch.chapter_number), ch.name.clone());
             }
-            let fetched = FetchedChapterCatalog {
+            FetchedChapterCatalog {
                 novel_id,
                 chapters: chapters_map,
                 replaced_chapter_numbers,
-            };
-            flush_dirty_with_migration_in_tx(metadata_root, conn, ctx, Some(&fetched), migrated)
-                .await?;
-        }
+            }
+        };
+        flush_dirty_with_migration_in_tx(metadata_root, conn, ctx, Some(&fetched), migrated)
+            .await?;
     }
 
     let reconciled_changed = reconciled.as_ref().is_some_and(|r| r.changed);

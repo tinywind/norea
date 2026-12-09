@@ -12,7 +12,8 @@ import {
   SettingsSection,
 } from "../SettingsPrimitives";
 import { IconButton } from "../IconButton";
-import { CleanupIcon, FolderIcon } from "../ui/icons";
+import { CleanupIcon, FolderIcon, RescanIcon } from "../ui/icons";
+import { startWorkMetadataRecovery } from "../../db/client";
 import {
   getChapterMediaStorageRoot,
   selectChapterMediaStorageRoot,
@@ -23,6 +24,7 @@ import { isAndroidRuntime } from "../../lib/tauri-runtime";
 import { useTranslation } from "../../i18n";
 import { useBrowseStore } from "../../store/browse";
 import { useContentSyncStore } from "../../store/content-sync";
+import { useStorageRecoveryStore } from "../../store/storage-recovery";
 import {
   AUTOMATIC_ACTIVE_WINDOW_CHOICES,
   FINISHED_CHAPTER_KEEP_CHOICES,
@@ -108,6 +110,7 @@ export async function chooseStorageFolder(queryClient: QueryClient): Promise<str
 function MediaStorageSettings({ isBusy }: { isBusy: boolean }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const recoveryStatus = useStorageRecoveryStore((state) => state.status);
   const [mediaStorageRoot, setMediaStorageRoot] = useState<string | null>(null);
   const [mediaStorageBusy, setMediaStorageBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -182,6 +185,27 @@ function MediaStorageSettings({ isBusy }: { isBusy: boolean }) {
           </IconButton>
         </SettingsFieldRow>
       </div>
+      <SettingsFieldRow
+        label={t("settings.data.mediaStorage.rebuildIndex.label")}
+        description={t("settings.data.mediaStorage.rebuildIndex.description")}
+      >
+        <IconButton
+          label={t("settings.data.mediaStorage.rebuildIndex.button")}
+          size="lg"
+          loading={recoveryStatus === "scanning"}
+          disabled={
+            isBusy ||
+            mediaStorageBusy ||
+            !mediaStorageRoot ||
+            recoveryStatus === "scanning"
+          }
+          onClick={() => {
+            startWorkMetadataRecovery(true);
+          }}
+        >
+          <RescanIcon />
+        </IconButton>
+      </SettingsFieldRow>
       <AllFilesAccessSetting />
     </SettingsSection>
   );

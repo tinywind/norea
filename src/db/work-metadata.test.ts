@@ -2041,3 +2041,80 @@ it.each(["verified", "different source", "kept target"])("applies composition fi
   }
   expect(storage.files.get(bodyPath)).toEqual(body);
 });
+
+it("self-heals missing novel.json during an incremental source refresh while keeping non-fetch guard", async () => {
+  save({ ...fixture(), chapters: { "1": "Opening", "2": "Second" } });
+  await initializeWorkMetadata(db);
+  storage.files.delete(path);
+
+  await db.execute("UPDATE novel SET name='Blocked edit' WHERE id=1");
+  await expect(flushWorkMetadata(db)).rejects.toThrow("authoritative file disappeared");
+  await db.execute("UPDATE novel SET name='Disk title' WHERE id=1; DELETE FROM work_metadata_dirty");
+
+  const plugin = {
+    id: "source",
+    parseNovel: async () => ({
+      novelId: "book",
+      name: "Disk title",
+      author: "Writer",
+      status: "Ongoing",
+      path: "/book",
+      chapters: [{ chapterNumber: 3, name: "Third", path: "/chapter/3" }],
+    }),
+  } as unknown as Plugin;
+
+  await syncNovelFromSource(plugin, { name: "Disk title", path: "/book" }, {
+    novelId: 1,
+    chapterRefreshMode: "since",
+  });
+
+  const healed = (await listStoredNovelMetadata()).find((item) => item.directory === "contents/source/book");
+  expect(healed?.metadata.chapters).toEqual({ "1": "Opening", "2": "Second", "3": "Third" });
+  expect(sqlite.prepare("SELECT directory FROM work_metadata_file_cache WHERE novel_id=1").get()).toEqual({
+    directory: "contents/source/book",
+  });
+});
+
+it("prunes missing works and recreates metadata for chapter-only directories on rebuild", async () => {
+  const gone = fixture();
+  gone.identity = { pluginId: "source", novelId: "gone", novelPath: "/gone" };
+  gone.novel.name = "Gone Work";
+  const gonePath = "contents/source/gone/novel.json";
+
+  save({ ...fixture(), chapters: { "1": "Opening", "2": "Removed chapter" } });
+  storage.files.set(gonePath, [...new TextEncoder().encode(JSON.stringify({ ...gone, chapters: { "1": "Gone 1" } }))]);
+  storage.chapters.set(path, ["contents/source/book/1/content.html", "contents/source/book/2/content.html"]);
+  storage.chapters.set(gonePath, ["contents/source/gone/1/content.html"]);
+  await initializeWorkMetadata(db);
+  sqlite.exec("UPDATE chapter SET progress=70,bookmark=1 WHERE novel_id=2");
+
+  // Book loses novel.json + chapter 2, but chapter 1 stays on disk.
+  storage.files.delete(path);
+  storage.chapters.set(path, ["contents/source/book/1/content.html"]);
+  // Gone loses novel.json and all chapter folders on disk.
+  storage.files.delete(gonePath);
+  storage.chapters.delete(gonePath);
+
+  await initializeWorkMetadata(db, { rebuild: true });
+
+  // Book's novel.json is recreated cleanly and chapter 1 stays downloaded while chapter 2 clears.
+  expect(storage.files.has(path)).toBe(true);
+  expect(sqlite.prepare("SELECT chapter_number,is_downloaded FROM chapter WHERE novel_id=1 ORDER BY position").all()).toEqual([
+    { chapter_number: "1", is_downloaded: 1 },
+    { chapter_number: "2", is_downloaded: 0 },
+  ]);
+
+  // Gone's stale file/directory cache rows are pruned, download flag cleared, reading progress kept.
+  expect(sqlite.prepare("SELECT * FROM work_metadata_file_cache WHERE novel_id=2").all()).toEqual([]);
+  expect(sqlite.prepare("SELECT * FROM work_metadata_directory_cache WHERE novel_id=2").all()).toEqual([]);
+  expect(sqlite.prepare("SELECT progress,bookmark,is_downloaded FROM chapter WHERE novel_id=2").get()).toEqual({
+    progress: 70,
+    bookmark: 1,
+    is_downloaded: 0,
+  });
+
+  // Subsequent local edit on the pruned work succeeds cleanly.
+  await db.execute("UPDATE novel SET name='Edited After Rebuild' WHERE id=2");
+  await expect(flushWorkMetadata(db)).resolves.toBeUndefined();
+  expect(storage.files.has(gonePath)).toBe(true);
+});

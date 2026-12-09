@@ -2063,18 +2063,19 @@ pub async fn flush_dirty_with_migration_in_tx(
 
         let mut previous: Option<NovelMetadataV1Dto> = None;
         let mut file_changed = false;
+        let mut file_missing = false;
         if let Some((_, ref known_dir, ref known_fp)) = known {
             let relative = format!("{known_dir}/novel.json");
-            let bytes = crate::chapter_media::read_work_metadata_bytes_at(&root, &relative)?
-                .ok_or_else(|| {
-                    "work metadata: authoritative file disappeared; reload before editing"
-                        .to_string()
-                })?;
-            let (mut parsed, _) = parse_novel_metadata_bytes(&bytes)?;
-            parsed.cover =
-                discover_stored_novel_cover_at(&root, known_dir, parsed.cover.as_ref())?;
-            file_changed = stored_novel_metadata_fingerprint(&parsed)? != *known_fp;
-            previous = Some(parsed);
+            if let Some(bytes) = crate::chapter_media::read_work_metadata_bytes_at(&root, &relative)?
+            {
+                let (mut parsed, _) = parse_novel_metadata_bytes(&bytes)?;
+                parsed.cover =
+                    discover_stored_novel_cover_at(&root, known_dir, parsed.cover.as_ref())?;
+                file_changed = stored_novel_metadata_fingerprint(&parsed)? != *known_fp;
+                previous = Some(parsed);
+            } else {
+                file_missing = true;
+            }
         }
 
         let novel_row = sqlx::query(
@@ -2093,6 +2094,11 @@ pub async fn flush_dirty_with_migration_in_tx(
             return Err(
                 "work metadata: file changed outside the cache; refresh from the source before editing"
                     .to_string(),
+            );
+        }
+        if file_missing && novel_row.is_some() && novel_id_opt != fetched.map(|f| f.novel_id) {
+            return Err(
+                "work metadata: authoritative file disappeared; reload before editing".to_string(),
             );
         }
 
@@ -2231,7 +2237,7 @@ pub async fn flush_dirty_with_migration_in_tx(
 
         let composition = get_chapter_composition_in_tx(&mut *conn, novel_id).await?;
         let mut source_catalog = ChaptersMap::new();
-        if file_changed {
+        if file_changed || file_missing {
             for row in &chapter_rows {
                 let ch_num: Option<String> = row.get("chapter_number");
                 let ch_name: String = row.get("name");
@@ -3983,6 +3989,373 @@ fn merge_effects(target: &mut DbMutationEffects, next: DbMutationEffects) {
     target.chapter_directories.extend(next.chapter_directories);
 }
 
+enum MissingCachedWorkOutcome {
+    Unchanged,
+    Pruned,
+    PrunedWithChapters {
+        mapped: Vec<(i64, String)>,
+    },
+    Recreated {
+        mapped: Vec<(i64, String)>,
+        chapters_count: usize,
+    },
+}
+
+fn has_stored_chapter_body_at(root: &Path, relative_dir: &str) -> bool {
+    if relative_dir
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
+        return false;
+    }
+    let dir = root.join(relative_dir);
+    for filename in ["content.pdf", "content.html", "content.partial.html"] {
+        if std::fs::symlink_metadata(dir.join(filename))
+            .is_ok_and(|meta| meta.file_type().is_file() && meta.len() > 0)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+async fn clear_novel_download_flags_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: i64,
+) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE chapter SET \
+           is_downloaded = 0, \
+           media_repair_needed = 0, \
+           stored_content_type = NULL, \
+           content_bytes = 0, \
+           media_bytes = 0, \
+           media_bytes_checked_at = NULL \
+         WHERE novel_id = ?1 \
+           AND (is_downloaded <> 0 OR media_repair_needed <> 0 OR stored_content_type IS NOT NULL \
+                OR content_bytes <> 0 OR media_bytes <> 0 OR media_bytes_checked_at IS NOT NULL)",
+    )
+    .bind(novel_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(|err| format!("db work metadata: clear missing work downloads: {err}"))?;
+    Ok(())
+}
+
+async fn reconcile_missing_cached_work_in_tx(
+    root: &Path,
+    conn: &mut SqliteConnection,
+    ctx: &mut TxContext,
+    cached: &CachedMetadataFileRowDto,
+    mut chapters: Vec<StoredNovelChapterDto>,
+) -> Result<MissingCachedWorkOutcome, String> {
+    let current_known: Option<(i64, String, String)> = sqlx::query_as(
+        "SELECT novel_id, directory, fingerprint FROM work_metadata_file_cache \
+         WHERE plugin_id = ?1 AND path = ?2",
+    )
+    .bind(&cached.plugin_id)
+    .bind(&cached.path)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|err| format!("db work metadata: recheck stale file cache: {err}"))?;
+
+    if current_known
+        != Some((
+            cached.novel_id,
+            cached.directory.clone(),
+            cached.fingerprint.clone(),
+        ))
+    {
+        return Ok(MissingCachedWorkOutcome::Unchanged);
+    }
+
+    let relative_meta = format!("{}/novel.json", cached.directory);
+    if crate::chapter_media::read_work_metadata_bytes_at(root, &relative_meta)?.is_some() {
+        return Ok(MissingCachedWorkOutcome::Unchanged);
+    }
+
+    let novel_row = sqlx::query(
+        "SELECT id, plugin_id, source_novel_id, path, name, cover, author, artist, \
+                summary, status, genres, rating, is_local \
+         FROM novel WHERE plugin_id = ?1 AND path = ?2",
+    )
+    .bind(&cached.plugin_id)
+    .bind(&cached.path)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|err| format!("db work metadata: load stale cached novel: {err}"))?;
+
+    let Some(novel) = novel_row else {
+        let removed_chapters: Vec<i64> = sqlx::query_scalar(
+            "SELECT chapter_id FROM work_metadata_directory_cache WHERE novel_id = ?1",
+        )
+        .bind(cached.novel_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|err| format!("db work metadata: load orphan stale chapter dirs: {err}"))?;
+        for ch_id in removed_chapters {
+            ctx.record_chapter_directory(ChapterDirectoryUpdateDto {
+                chapter_id: ch_id,
+                directory: None,
+            });
+        }
+        sqlx::query("DELETE FROM work_metadata_directory_cache WHERE novel_id = ?1")
+            .bind(cached.novel_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|err| format!("db work metadata: delete orphan stale chapter dirs: {err}"))?;
+        sqlx::query("DELETE FROM work_metadata_file_cache WHERE plugin_id = ?1 AND path = ?2")
+            .bind(&cached.plugin_id)
+            .bind(&cached.path)
+            .execute(&mut *conn)
+            .await
+            .map_err(|err| format!("db work metadata: delete orphan stale file cache: {err}"))?;
+        ctx.record_work_directory(WorkDirectoryUpdateDto {
+            novel_id: cached.novel_id,
+            plugin_id: cached.plugin_id.clone(),
+            novel_path: cached.path.clone(),
+            directory: None,
+            fingerprint: None,
+        });
+        ctx.mark_work_metadata_changed();
+        return Ok(MissingCachedWorkOutcome::Pruned);
+    };
+
+    let novel_id: i64 = novel.get("id");
+    let reconciliation_pending: i64 = sqlx::query_scalar(
+        "SELECT EXISTS( \
+           SELECT 1 FROM content_sync_cache \
+           WHERE cache_key >= 'norea-source-chapter-renumber:' \
+             AND cache_key < 'norea-source-chapter-renumber;' \
+             AND json_extract(payload, '$.work.id') = ?1 \
+         )",
+    )
+    .bind(novel_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|err| format!("db work metadata: check stale work renumber state: {err}"))?;
+    if reconciliation_pending != 0 {
+        return Ok(MissingCachedWorkOutcome::Unchanged);
+    }
+
+    if chapters.is_empty()
+        && !crate::chapter_media::list_work_chapter_files_at(root, &relative_meta, &HashSet::new())?
+            .is_empty()
+    {
+        chapters = list_stored_novel_chapters_at(root, &cached.directory)?;
+    }
+
+    if chapters.is_empty() {
+        clear_novel_download_flags_in_tx(&mut *conn, novel_id).await?;
+        let removed_chapters: Vec<i64> = sqlx::query_scalar(
+            "SELECT chapter_id FROM work_metadata_directory_cache \
+             WHERE novel_id = ?1 OR novel_id = ?2",
+        )
+        .bind(novel_id)
+        .bind(cached.novel_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|err| format!("db work metadata: load pruned chapter dirs: {err}"))?;
+        for ch_id in removed_chapters {
+            ctx.record_chapter_directory(ChapterDirectoryUpdateDto {
+                chapter_id: ch_id,
+                directory: None,
+            });
+        }
+        sqlx::query(
+            "DELETE FROM work_metadata_directory_cache WHERE novel_id = ?1 OR novel_id = ?2",
+        )
+        .bind(novel_id)
+        .bind(cached.novel_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| format!("db work metadata: prune missing work directory cache: {err}"))?;
+        sqlx::query("DELETE FROM work_metadata_file_cache WHERE plugin_id = ?1 AND path = ?2")
+            .bind(&cached.plugin_id)
+            .bind(&cached.path)
+            .execute(&mut *conn)
+            .await
+            .map_err(|err| format!("db work metadata: prune missing work file cache: {err}"))?;
+        ctx.record_work_directory(WorkDirectoryUpdateDto {
+            novel_id,
+            plugin_id: cached.plugin_id.clone(),
+            novel_path: cached.path.clone(),
+            directory: None,
+            fingerprint: None,
+        });
+        ctx.record_cover_changed(novel_id);
+        ctx.mark_work_metadata_changed();
+        return Ok(MissingCachedWorkOutcome::Pruned);
+    }
+
+    let chapters_count = chapters.len();
+    let snapshot = ChapterScanSnapshot {
+        chapters,
+        skipped_chapter_ids: HashSet::new(),
+        defer_native_registration: true,
+    };
+    scan_stored_novel_chapters_to_cache_in_tx(
+        Some(root),
+        &mut *conn,
+        ctx,
+        novel_id,
+        &cached.directory,
+        Some(&snapshot),
+    )
+    .await?;
+
+    let source_novel_id: Option<String> = novel.get("source_novel_id");
+    let can_recreate = source_novel_id.as_deref().is_some_and(|sid| {
+        crate::chapter_media::is_plugin_storage_id(&cached.plugin_id)
+            && crate::chapter_media::is_storage_id(sid)
+            && cached.directory == format!("contents/{}/{sid}", cached.plugin_id)
+    });
+
+    if !can_recreate {
+        sqlx::query("DELETE FROM work_metadata_file_cache WHERE plugin_id = ?1 AND path = ?2")
+            .bind(&cached.plugin_id)
+            .bind(&cached.path)
+            .execute(&mut *conn)
+            .await
+            .map_err(|err| format!("db work metadata: prune invalid cached work: {err}"))?;
+        ctx.record_work_directory(WorkDirectoryUpdateDto {
+            novel_id,
+            plugin_id: cached.plugin_id.clone(),
+            novel_path: cached.path.clone(),
+            directory: None,
+            fingerprint: None,
+        });
+        ctx.mark_work_metadata_changed();
+        let mapped: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT chapter_id, directory FROM work_metadata_directory_cache WHERE novel_id = ?1",
+        )
+        .bind(novel_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|err| format!("db work metadata: load pruned work chapter dirs: {err}"))?;
+        return Ok(MissingCachedWorkOutcome::PrunedWithChapters { mapped });
+    }
+
+    let source_novel_id = source_novel_id.unwrap();
+    let chapter_rows = sqlx::query(
+        "SELECT id, name, chapter_number, position \
+         FROM chapter WHERE novel_id = ?1 ORDER BY position, id",
+    )
+    .bind(novel_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|err| format!("db work metadata: load chapters to recreate metadata: {err}"))?;
+
+    let is_local: i64 = novel.get("is_local");
+    let novel_cover_str: Option<String> = novel.get("cover");
+    let mut cover = discover_stored_novel_cover_at(root, &cached.directory, None)?;
+    let mut local_cover_bytes: Option<Vec<u8>> = None;
+    if is_local != 0 {
+        if novel_cover_str.is_none() {
+            cover = None;
+        } else if cover.is_none() {
+            if let Some((subtype, encoded)) = is_local_cover_data_uri(novel_cover_str.as_deref()) {
+                let extension = if subtype == "jpeg" { "jpg" } else { subtype };
+                cover = Some(WorkMetadataCoverDto {
+                    file_name: format!("cover.{extension}"),
+                    content_type: Some(format!("image/{subtype}")),
+                });
+                local_cover_bytes = Some(
+                    decode_base64(encoded.trim())
+                        .map_err(|err| format!("work metadata: decode local cover: {err}"))?,
+                );
+            }
+        }
+    }
+
+    let composition = get_chapter_composition_in_tx(&mut *conn, novel_id).await?;
+    let final_chapters = if let Some(ref comp) = composition {
+        ChaptersMap::from_entries(chapter_composition_catalog(comp))
+    } else if is_local != 0 {
+        let mut local_map = ChaptersMap::new();
+        for row in &chapter_rows {
+            let ch_id: i64 = row.get("id");
+            let ch_name: String = row.get("name");
+            let ch_num: Option<String> = row.get("chapter_number");
+            let ch_pos: i64 = row.get("position");
+            let key = crate::chapter_media::chapter_number_segment(
+                ch_num.as_deref(),
+                Some(ch_pos),
+                ch_id,
+            )?;
+            local_map.insert(key, ch_name);
+        }
+        local_map
+    } else {
+        let mut source_catalog = ChaptersMap::new();
+        for row in &chapter_rows {
+            let ch_num: Option<String> = row.get("chapter_number");
+            let ch_name: String = row.get("name");
+            if let Some(num_str) = ch_num.as_deref().and_then(canonical_chapter_number_str) {
+                source_catalog.insert(num_str, ch_name);
+            }
+        }
+        source_catalog
+    };
+
+    let metadata = normalize_novel_metadata(&NovelMetadataV1Dto {
+        schema_version: 1,
+        identity: WorkMetadataIdentityDto {
+            plugin_id: cached.plugin_id.clone(),
+            novel_id: source_novel_id,
+            novel_path: cached.path.clone(),
+        },
+        novel: WorkMetadataNovelDto {
+            name: novel.get("name"),
+            author: novel.get("author"),
+            artist: novel.get("artist"),
+            summary: novel.get("summary"),
+            status: novel.get("status"),
+            genres: novel.get("genres"),
+            rating: crate::db::decode_sqlite_opt_f64(&novel, "rating"),
+            is_local: is_local != 0,
+        },
+        cover,
+        chapters: final_chapters,
+        chapter_composition: composition,
+    })?;
+
+    if let Some(ref bytes) = local_cover_bytes {
+        write_stored_novel_cover_in_tx(root, ctx, &cached.directory, &metadata, bytes, true)?;
+    }
+    write_stored_novel_metadata_in_tx(root, ctx, &cached.directory, &metadata, true)?;
+    super::novel_override::publish_missing_override_file_in_tx(
+        root,
+        &mut *conn,
+        ctx,
+        novel_id,
+        &cached.directory,
+    )
+    .await?;
+    remember_stored_novel_metadata_in_tx(&mut *conn, ctx, &cached.directory, &metadata, true)
+        .await?;
+    sqlx::query("DELETE FROM work_metadata_dirty WHERE plugin_id = ?1 AND path = ?2")
+        .bind(&cached.plugin_id)
+        .bind(&cached.path)
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| format!("db work metadata: clear recreated work dirty: {err}"))?;
+    ctx.mark_work_metadata_changed();
+
+    let mapped: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT chapter_id, directory FROM work_metadata_directory_cache WHERE novel_id = ?1",
+    )
+    .bind(novel_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|err| format!("db work metadata: load recreated work chapter dirs: {err}"))?;
+
+    Ok(MissingCachedWorkOutcome::Recreated {
+        mapped,
+        chapters_count,
+    })
+}
+
 pub async fn recover_work_metadata_at<F>(
     pool: &SqlitePool,
     root: Option<PathBuf>,
@@ -4132,12 +4505,17 @@ where
     });
 
     let mut seen_identities = HashSet::<(String, String)>::new();
+    let mut missing_metadata_dirs = HashSet::<String>::new();
     if let Some(ref root_path) = root {
         for candidate_path in candidate_paths {
             recovery_state.ensure_active(token)?;
             let root_for_read = root_path.clone();
             let rel_for_read = candidate_path.clone();
             let raw_bytes = tauri::async_runtime::spawn_blocking(move || {
+                let dir_rel = rel_for_read
+                    .strip_suffix("/novel.json")
+                    .unwrap_or(&rel_for_read);
+                crate::content_sync::cleanup_stale_sync_stages_at(&root_for_read.join(dir_rel));
                 crate::chapter_media::read_work_metadata_bytes_at(&root_for_read, &rel_for_read)
             })
             .await
@@ -4145,6 +4523,11 @@ where
             recovery_state.ensure_active(token)?;
 
             let Some(bytes) = raw_bytes else {
+                let entry_directory = candidate_path
+                    .strip_suffix("/novel.json")
+                    .unwrap_or(&candidate_path)
+                    .to_string();
+                missing_metadata_dirs.insert(entry_directory);
                 progress.completed_works += 1;
                 progress.skipped_works += 1;
                 on_event(WorkMetadataRecoveryEventDto {
@@ -4415,6 +4798,222 @@ where
                 effects: Some(step_effects),
             });
             tokio::task::yield_now().await;
+        }
+
+        for cached in &baseline_restored.files {
+            if seen_identities.contains(&(cached.plugin_id.clone(), cached.path.clone())) {
+                continue;
+            }
+            recovery_state.ensure_active(token)?;
+            let root_for_check = root_path.clone();
+            let dir_for_check = cached.directory.clone();
+            let missing_chapters = tauri::async_runtime::spawn_blocking(move || {
+                let rel_meta = format!("{dir_for_check}/novel.json");
+                if crate::chapter_media::read_work_metadata_bytes_at(&root_for_check, &rel_meta)?
+                    .is_some()
+                {
+                    return Ok::<Option<Vec<StoredNovelChapterDto>>, String>(None);
+                }
+                crate::content_sync::cleanup_stale_sync_stages_at(
+                    &root_for_check.join(&dir_for_check),
+                );
+                let chapters = list_stored_novel_chapters_at(&root_for_check, &dir_for_check)?;
+                Ok(Some(chapters))
+            })
+            .await
+            .map_err(|err| format!("work metadata: inspect missing cached work: {err}"))??;
+            recovery_state.ensure_active(token)?;
+
+            let Some(chapters) = missing_chapters else {
+                continue;
+            };
+
+            let root_tx = root_path.clone();
+            let cached_tx = cached.clone();
+            let tx_envelope = with_write_tx(
+                pool,
+                TxOptions {
+                    publish_metadata: false,
+                    notify_content_sync: false,
+                    metadata_root: MetadataRoot::Path(root_path.clone()),
+                    ..TxOptions::default()
+                },
+                move |conn, ctx| {
+                    Box::pin(async move {
+                        reconcile_missing_cached_work_in_tx(
+                            &root_tx,
+                            &mut *conn,
+                            ctx,
+                            &cached_tx,
+                            chapters,
+                        )
+                        .await
+                    })
+                },
+            )
+            .await?;
+
+            let should_emit = match tx_envelope.value {
+                MissingCachedWorkOutcome::Unchanged => false,
+                MissingCachedWorkOutcome::Pruned => true,
+                MissingCachedWorkOutcome::PrunedWithChapters { mapped } => {
+                    for batch in mapped.chunks(1000) {
+                        recovery_state.ensure_active(token)?;
+                        crate::chapter_media::register_work_chapter_directories_at(
+                            root_path,
+                            batch,
+                            false,
+                        )?;
+                    }
+                    true
+                }
+                MissingCachedWorkOutcome::Recreated {
+                    mapped,
+                    chapters_count,
+                } => {
+                    for batch in mapped.chunks(1000) {
+                        recovery_state.ensure_active(token)?;
+                        crate::chapter_media::register_work_chapter_directories_at(
+                            root_path,
+                            batch,
+                            false,
+                        )?;
+                    }
+                    if missing_metadata_dirs.remove(&cached.directory) {
+                        progress.skipped_works = progress.skipped_works.saturating_sub(1);
+                    }
+                    progress.recovered_works += 1;
+                    progress.recovered_chapters += chapters_count;
+                    true
+                }
+            };
+            if should_emit {
+                let step_effects = tx_envelope.effects.clone();
+                merge_effects(&mut combined_effects, tx_envelope.effects);
+                recovery_state.ensure_active(token)?;
+                on_event(WorkMetadataRecoveryEventDto {
+                    progress: progress.clone(),
+                    effects: Some(step_effects),
+                });
+            }
+            tokio::task::yield_now().await;
+        }
+
+        let baseline_chapter_ids: HashSet<i64> =
+            baseline_restored.chapters.iter().map(|c| c.id).collect();
+        if !baseline_chapter_ids.is_empty() {
+            let orphan_dir_rows: Vec<(i64, i64, String)> = sqlx::query_as(
+                "SELECT chapter_id, novel_id, directory FROM work_metadata_directory_cache \
+                 WHERE novel_id NOT IN (SELECT novel_id FROM work_metadata_file_cache)",
+            )
+            .fetch_all(pool)
+            .await
+            .map_err(|err| format!("db work metadata: list orphan directory cache: {err}"))?;
+            let candidates: Vec<(i64, i64, String)> = orphan_dir_rows
+                .into_iter()
+                .filter(|(ch_id, _, _)| baseline_chapter_ids.contains(ch_id))
+                .collect();
+            if !candidates.is_empty() {
+                recovery_state.ensure_active(token)?;
+                let root_for_orphans = root_path.clone();
+                let missing_orphans = tauri::async_runtime::spawn_blocking(move || {
+                    candidates
+                        .into_iter()
+                        .filter(|(_, _, dir)| !has_stored_chapter_body_at(&root_for_orphans, dir))
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .map_err(|err| format!("work metadata: inspect orphan directory cache: {err}"))?;
+                recovery_state.ensure_active(token)?;
+
+                if !missing_orphans.is_empty() {
+                    let root_tx = root_path.clone();
+                    let tx_envelope = with_write_tx(
+                        pool,
+                        TxOptions {
+                            publish_metadata: false,
+                            notify_content_sync: false,
+                            metadata_root: MetadataRoot::None,
+                            ..TxOptions::default()
+                        },
+                        move |conn, ctx| {
+                            Box::pin(async move {
+                                let mut pruned = false;
+                                for (ch_id, novel_id, dir) in missing_orphans {
+                                    let has_file_cache: Option<i64> = sqlx::query_scalar(
+                                        "SELECT 1 FROM work_metadata_file_cache WHERE novel_id = ?1 LIMIT 1",
+                                    )
+                                    .bind(novel_id)
+                                    .fetch_optional(&mut *conn)
+                                    .await
+                                    .map_err(|err| {
+                                        format!("db work metadata: check orphan work cache: {err}")
+                                    })?;
+                                    if has_file_cache.is_some()
+                                        || has_stored_chapter_body_at(&root_tx, &dir)
+                                    {
+                                        continue;
+                                    }
+                                    let deleted = sqlx::query(
+                                        "DELETE FROM work_metadata_directory_cache \
+                                         WHERE chapter_id = ?1 AND directory = ?2",
+                                    )
+                                    .bind(ch_id)
+                                    .bind(&dir)
+                                    .execute(&mut *conn)
+                                    .await
+                                    .map_err(|err| {
+                                        format!("db work metadata: prune orphan chapter dir: {err}")
+                                    })?;
+                                    if deleted.rows_affected() > 0 {
+                                        sqlx::query(
+                                            "UPDATE chapter SET \
+                                               is_downloaded = 0, \
+                                               media_repair_needed = 0, \
+                                               stored_content_type = NULL, \
+                                               content_bytes = 0, \
+                                               media_bytes = 0, \
+                                               media_bytes_checked_at = NULL \
+                                             WHERE id = ?1 \
+                                               AND (is_downloaded <> 0 OR media_repair_needed <> 0 \
+                                                    OR stored_content_type IS NOT NULL \
+                                                    OR content_bytes <> 0 OR media_bytes <> 0 \
+                                                    OR media_bytes_checked_at IS NOT NULL)",
+                                        )
+                                        .bind(ch_id)
+                                        .execute(&mut *conn)
+                                        .await
+                                        .map_err(|err| {
+                                            format!(
+                                                "db work metadata: clear orphan chapter download: {err}"
+                                            )
+                                        })?;
+                                        ctx.record_chapter_directory(ChapterDirectoryUpdateDto {
+                                            chapter_id: ch_id,
+                                            directory: None,
+                                        });
+                                        pruned = true;
+                                    }
+                                }
+                                if pruned {
+                                    ctx.mark_work_metadata_changed();
+                                }
+                                Ok(pruned)
+                            })
+                        },
+                    )
+                    .await?;
+                    if tx_envelope.value {
+                        let step_effects = tx_envelope.effects.clone();
+                        merge_effects(&mut combined_effects, tx_envelope.effects);
+                        recovery_state.ensure_active(token)?;
+                        on_event(WorkMetadataRecoveryEventDto {
+                            progress: progress.clone(),
+                            effects: Some(step_effects),
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -5113,6 +5712,392 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(abs_dir.join("override.json")).unwrap())
                 .unwrap();
         assert_eq!(disk_override["identity"]["novelPath"], "/new-slug");
+
+        test_db.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn flush_dirty_with_missing_novel_json_self_heals_on_source_fetch_and_preserves_non_fetch_guard() {
+        let test_db = open_test_db().await;
+        let root = test_db.dir.path().join("media");
+        fs::create_dir_all(root.join("contents/source/book/1")).unwrap();
+        fs::write(root.join("contents/source/book/1/content.html"), b"<p>ch1</p>").unwrap();
+
+        let root_init = root.clone();
+        with_write_tx(
+            test_db.db.writer(),
+            TxOptions {
+                metadata_root: MetadataRoot::Path(root_init),
+                ..TxOptions::default()
+            },
+            |conn, ctx| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO novel (id, plugin_id, source_novel_id, path, name, author, in_library) \
+                         VALUES (1, 'source', 'book', '/book', 'Original Title', 'Author A', 1)",
+                    )
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    sqlx::query(
+                        "INSERT INTO chapter (id, novel_id, path, name, chapter_number, position, is_downloaded, stored_content_type, content_bytes) VALUES \
+                         (10, 1, '/ch/1', 'Chapter 1', '1', 1, 1, 'html', 10), \
+                         (11, 1, '/ch/2', 'Chapter 2', '2', 2, 0, NULL, 0)",
+                    )
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    let mut chapters = ChaptersMap::new();
+                    chapters.insert("1".to_string(), "Chapter 1".to_string());
+                    chapters.insert("2".to_string(), "Chapter 2".to_string());
+                    ctx.set_fetched_chapter_catalog(FetchedChapterCatalog {
+                        novel_id: 1,
+                        chapters,
+                        replaced_chapter_numbers: Vec::new(),
+                    });
+                    Ok(())
+                })
+            },
+        )
+        .await
+        .expect("initial publication succeeds");
+
+        let novel_json_path = root.join("contents/source/book/novel.json");
+        assert!(novel_json_path.is_file());
+
+        // Delete novel.json while work_metadata_file_cache still references it.
+        fs::remove_file(&novel_json_path).unwrap();
+
+        // A non-fetched local edit must still reject and roll back.
+        let root_edit = root.clone();
+        let edit_err = with_write_tx(
+            test_db.db.writer(),
+            TxOptions {
+                metadata_root: MetadataRoot::Path(root_edit),
+                ..TxOptions::default()
+            },
+            |conn, _ctx| {
+                Box::pin(async move {
+                    sqlx::query("UPDATE novel SET name = 'Stale Local Edit' WHERE id = 1")
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    Ok(())
+                })
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            edit_err.contains("authoritative file disappeared"),
+            "unexpected error: {edit_err}"
+        );
+        let rolled_back_name: String = sqlx::query_scalar("SELECT name FROM novel WHERE id = 1")
+            .fetch_one(test_db.db.writer())
+            .await
+            .unwrap();
+        assert_eq!(rolled_back_name, "Original Title");
+
+        // An incremental source refresh (e.g. source.checkLibraryUpdates) must self-heal
+        // and recreate novel.json with both existing DB chapters and newly fetched chapters.
+        let root_fetch = root.clone();
+        with_write_tx(
+            test_db.db.writer(),
+            TxOptions {
+                metadata_root: MetadataRoot::Path(root_fetch),
+                ..TxOptions::default()
+            },
+            |conn, ctx| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO chapter (id, novel_id, path, name, chapter_number, position) \
+                         VALUES (12, 1, '/ch/3', 'Chapter 3', '3', 3)",
+                    )
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    let mut incremental = ChaptersMap::new();
+                    incremental.insert("3".to_string(), "Chapter 3".to_string());
+                    ctx.set_fetched_chapter_catalog(FetchedChapterCatalog {
+                        novel_id: 1,
+                        chapters: incremental,
+                        replaced_chapter_numbers: Vec::new(),
+                    });
+                    Ok(())
+                })
+            },
+        )
+        .await
+        .expect("source refresh self-heals missing novel.json");
+
+        assert!(novel_json_path.is_file());
+        let healed: serde_json::Value =
+            serde_json::from_slice(&fs::read(&novel_json_path).unwrap()).unwrap();
+        assert_eq!(healed["novel"]["name"], "Original Title");
+        assert_eq!(healed["chapters"]["1"], "Chapter 1");
+        assert_eq!(healed["chapters"]["2"], "Chapter 2");
+        assert_eq!(healed["chapters"]["3"], "Chapter 3");
+        assert_eq!(
+            fs::read(root.join("contents/source/book/1/content.html")).unwrap(),
+            b"<p>ch1</p>"
+        );
+
+        // Deleting a novel row whose novel.json already disappeared must succeed and clean caches.
+        fs::remove_file(&novel_json_path).unwrap();
+        let root_delete = root.clone();
+        with_write_tx(
+            test_db.db.writer(),
+            TxOptions {
+                metadata_root: MetadataRoot::Path(root_delete),
+                ..TxOptions::default()
+            },
+            |conn, _ctx| {
+                Box::pin(async move {
+                    sqlx::query("DELETE FROM novel WHERE id = 1")
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    Ok(())
+                })
+            },
+        )
+        .await
+        .expect("deleting novel with missing novel.json cleans stale caches");
+
+        let remaining_file_cache: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM work_metadata_file_cache")
+                .fetch_one(test_db.db.writer())
+                .await
+                .unwrap();
+        let remaining_dir_cache: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM work_metadata_directory_cache")
+                .fetch_one(test_db.db.writer())
+                .await
+                .unwrap();
+        assert_eq!(remaining_file_cache, 0);
+        assert_eq!(remaining_dir_cache, 0);
+
+        test_db.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn recovery_rebuild_reconciles_missing_works_and_recreates_metadata_for_chapter_only_dirs() {
+        let test_db = open_test_db().await;
+        let root = test_db.dir.path().join("media");
+        let pool = test_db.db.writer();
+
+        // Work 1: healthy work with novel.json + downloaded chapter 1.
+        fs::create_dir_all(root.join("contents/source/healthy/1")).unwrap();
+        fs::write(root.join("contents/source/healthy/1/content.html"), b"<p>ok</p>").unwrap();
+        let healthy_doc = serde_json::json!({
+            "schemaVersion": 1,
+            "identity": { "pluginId": "source", "novelId": "healthy", "novelPath": "/healthy" },
+            "novel": { "name": "Healthy Work", "isLocal": false },
+            "cover": null,
+            "chapters": { "1": "Ch 1" }
+        });
+        fs::write(
+            root.join("contents/source/healthy/novel.json"),
+            serde_json::to_vec_pretty(&healthy_doc).unwrap(),
+        )
+        .unwrap();
+
+        // Work 2: novel.json missing, chapter 1 exists on disk, chapter 2 gone, stale .stage dir present.
+        fs::create_dir_all(root.join("contents/source/chapters-only/1")).unwrap();
+        fs::write(
+            root.join("contents/source/chapters-only/1/content.html"),
+            b"<p>kept</p>",
+        )
+        .unwrap();
+        let stale_stage = root.join("contents/source/chapters-only/.norea-sync-999-0.stage");
+        fs::create_dir_all(&stale_stage).unwrap();
+        fs::write(stale_stage.join("media.zip"), b"partial").unwrap();
+
+        // Work 3: completely gone from disk, but still cached in DB with downloaded flags & progress.
+        // Work 4: invalid novel.json exists on disk -> must remain skipped & untouched.
+        fs::create_dir_all(root.join("contents/source/invalid")).unwrap();
+        fs::write(root.join("contents/source/invalid/novel.json"), b"{broken").unwrap();
+
+        // Work 5: orphan work_metadata_directory_cache without a work_metadata_file_cache row.
+        sqlx::query(
+            "INSERT INTO novel (id, plugin_id, source_novel_id, path, name, author, in_library) VALUES \
+             (1, 'source', 'healthy', '/healthy', 'Healthy Work', 'Author 1', 1), \
+             (2, 'source', 'chapters-only', '/chapters-only', 'Chapters Only', 'Author 2', 1), \
+             (3, 'source', 'gone', '/gone', 'Gone Work', 'Author 3', 1), \
+             (4, 'source', 'invalid', '/invalid', 'Invalid Work', 'Author 4', 1), \
+             (5, 'source', 'orphan-dirs', '/orphan-dirs', 'Orphan Dirs', 'Author 5', 1)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO chapter (id, novel_id, path, name, chapter_number, position, progress, bookmark, is_downloaded, stored_content_type, content_bytes) VALUES \
+             (11, 1, '/h/1', 'Ch 1', '1', 1, 0, 0, 1, 'html', 9), \
+             (21, 2, '/c/1', 'Ch 1', '1', 1, 50, 0, 1, 'html', 11), \
+             (22, 2, '/c/2', 'Ch 2', '2', 2, 0, 0, 1, 'html', 11), \
+             (31, 3, '/g/1', 'Gone Ch 1', '1', 1, 65, 1, 1, 'html', 120), \
+             (41, 4, '/i/1', 'Invalid Ch 1', '1', 1, 0, 0, 0, NULL, 0), \
+             (51, 5, '/o/1', 'Orphan Ch 1', '1', 1, 25, 0, 1, 'html', 40)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO work_metadata_file_cache (plugin_id, path, novel_id, directory, fingerprint) VALUES \
+             ('source', '/healthy', 1, 'contents/source/healthy', 'fp-healthy'), \
+             ('source', '/chapters-only', 2, 'contents/source/chapters-only', 'fp-chapters-only'), \
+             ('source', '/gone', 3, 'contents/source/gone', 'fp-gone'), \
+             ('source', '/invalid', 4, 'contents/source/invalid', 'fp-invalid')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO work_metadata_directory_cache (chapter_id, novel_id, directory) VALUES \
+             (11, 1, 'contents/source/healthy/1'), \
+             (21, 2, 'contents/source/chapters-only/1'), \
+             (22, 2, 'contents/source/chapters-only/2'), \
+             (31, 3, 'contents/source/gone/1'), \
+             (51, 5, 'contents/source/orphan-dirs/1')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM work_metadata_dirty")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT OR IGNORE INTO work_metadata_cache_state(id) VALUES (1)")
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let state = WorkMetadataRecoveryState::default();
+        let token = state.start_generation();
+        let mut events = Vec::new();
+        let result = recover_work_metadata_at(
+            pool,
+            Some(root.clone()),
+            true,
+            &state,
+            token,
+            |ev| events.push(ev),
+        )
+        .await
+        .expect("rebuild recovery succeeds");
+
+        // Work 1 (healthy) + Work 2 (recreated) recovered; only Work 4 (invalid) remains skipped.
+        assert_eq!(result.value.recovered_works, 2);
+        assert_eq!(result.value.skipped_works, 1);
+
+        // Work 2: novel.json recreated, stale .stage cleaned, ch 2 download flag cleared, ch 1 kept.
+        let recreated_path = root.join("contents/source/chapters-only/novel.json");
+        assert!(recreated_path.is_file(), "novel.json should be recreated when chapter folders exist");
+        assert!(!stale_stage.exists(), "stale .norea-sync-*.stage should be removed");
+        let recreated_json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&recreated_path).unwrap()).unwrap();
+        assert_eq!(recreated_json["novel"]["name"], "Chapters Only");
+        assert_eq!(recreated_json["chapters"]["1"], "Ch 1");
+        assert_eq!(recreated_json["chapters"]["2"], "Ch 2");
+        let work2_chapters: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT id, is_downloaded FROM chapter WHERE novel_id = 2 ORDER BY id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(work2_chapters, vec![(21, 1), (22, 0)]);
+
+        // Work 3 (gone): file cache and directory cache pruned, download flag cleared, progress preserved.
+        let work3_file_cache: Option<String> = sqlx::query_scalar(
+            "SELECT directory FROM work_metadata_file_cache WHERE novel_id = 3",
+        )
+        .fetch_optional(pool)
+        .await
+        .unwrap();
+        assert!(work3_file_cache.is_none());
+        let work3_dir_cache: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM work_metadata_directory_cache WHERE novel_id = 3",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(work3_dir_cache, 0);
+        let work3_chapter: (i64, i64, i64, Option<String>, i64) = sqlx::query_as(
+            "SELECT progress, bookmark, is_downloaded, stored_content_type, content_bytes \
+             FROM chapter WHERE id = 31",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(work3_chapter, (65, 1, 0, None, 0));
+
+        // Work 3 emitted directory-clear effects both in envelope and in progress events.
+        assert!(result.effects.work_directories.iter().any(|u| {
+            u.novel_id == 3 && u.directory.is_none()
+        }));
+        assert!(result.effects.chapter_directories.iter().any(|u| {
+            u.chapter_id == 31 && u.directory.is_none()
+        }));
+        assert!(events.iter().any(|ev| {
+            ev.effects.as_ref().is_some_and(|e| {
+                e.work_directories
+                    .iter()
+                    .any(|u| u.novel_id == 3 && u.directory.is_none())
+            })
+        }));
+
+        // Work 4 (invalid): untouched on disk and in cache.
+        assert_eq!(
+            fs::read(root.join("contents/source/invalid/novel.json")).unwrap(),
+            b"{broken"
+        );
+        let work4_file_cache: Option<String> = sqlx::query_scalar(
+            "SELECT directory FROM work_metadata_file_cache WHERE novel_id = 4",
+        )
+        .fetch_optional(pool)
+        .await
+        .unwrap();
+        assert_eq!(work4_file_cache.as_deref(), Some("contents/source/invalid"));
+
+        // Work 5 (orphan directory cache without file cache): pruned & download flag cleared.
+        let work5_dir_cache: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM work_metadata_directory_cache WHERE novel_id = 5",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(work5_dir_cache, 0);
+        let work5_ch: (i64, i64) =
+            sqlx::query_as("SELECT progress, is_downloaded FROM chapter WHERE id = 51")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(work5_ch, (25, 0));
+
+        // After rebuild pruned Work 3, editing Work 3 in SQLite now succeeds cleanly!
+        let root_after = root.clone();
+        with_write_tx(
+            pool,
+            TxOptions {
+                metadata_root: MetadataRoot::Path(root_after),
+                ..TxOptions::default()
+            },
+            |conn, _ctx| {
+                Box::pin(async move {
+                    sqlx::query("UPDATE novel SET name = 'Recovered Edit' WHERE id = 3")
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    Ok(())
+                })
+            },
+        )
+        .await
+        .expect("editing work after rebuild succeeds cleanly");
+        assert!(root.join("contents/source/gone/novel.json").is_file());
 
         test_db.db.close().await;
     }

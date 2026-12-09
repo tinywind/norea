@@ -9,6 +9,8 @@ import {
 
 const mocks = vi.hoisted(() => ({
   confirm: vi.fn(async () => true),
+  getChapterMediaStorageRoot: vi.fn<() => Promise<string | null>>(async () => null),
+  startWorkMetadataRecovery: vi.fn<(rebuild?: boolean) => void>(),
 }));
 
 vi.mock("@tanstack/react-query", () => ({
@@ -30,8 +32,11 @@ vi.mock("../runtime/StorageRecovery", () => ({ StorageRecoveryBanner: () => null
 vi.mock("./NovelDownloadGoalSettings", () => ({ NovelDownloadGoalSettings: () => null }));
 vi.mock("./DownloadRecoverySettings", () => ({ DownloadRecoverySettings: () => null }));
 vi.mock("../../lib/chapter-media/storage-root", () => ({
-  getChapterMediaStorageRoot: vi.fn(async () => null),
+  getChapterMediaStorageRoot: () => mocks.getChapterMediaStorageRoot(),
   selectChapterMediaStorageRoot: vi.fn(async () => null),
+}));
+vi.mock("../../db/client", () => ({
+  startWorkMetadataRecovery: (rebuild?: boolean) => mocks.startWorkMetadataRecovery(rebuild),
 }));
 vi.mock("../../lib/chapter-content/storage", () => ({
   restartChapterContentStorageMirrorSweep: vi.fn(),
@@ -43,6 +48,8 @@ vi.mock("../../lib/tauri-runtime", () => ({
 
 import { useContentSyncStore } from "../../store/content-sync";
 import { useDownloadGoalSettingsStore } from "../../store/download-goals";
+import { useStorageRecoveryStore } from "../../store/storage-recovery";
+import { IconButton } from "../IconButton";
 import { SettingsFieldRow } from "../SettingsPrimitives";
 import { DownloadsSection } from "./DownloadsSection";
 
@@ -51,6 +58,9 @@ let tree: ReactNode;
 
 beforeEach(() => {
   mocks.confirm.mockReset().mockResolvedValue(true);
+  mocks.getChapterMediaStorageRoot.mockReset().mockResolvedValue(null);
+  mocks.startWorkMetadataRecovery.mockReset();
+  useStorageRecoveryStore.setState({ status: "idle", progress: null, error: null });
   useContentSyncStore.setState({ serverUrl: "" });
   useDownloadGoalSettingsStore.setState({
     automaticGoal: { kind: "keep_ahead", count: 5 },
@@ -125,4 +135,42 @@ it("exposes keep-0, active window choices (7/14/30/unlimited), entire-goal notic
     .filter((el) => el.type === Select)
     .find((el) => el.props.value === "unlimited")!;
   expect(disabledWindowSelect.props.disabled).toBe(true);
+});
+
+it("exposes a Rebuild storage index button that triggers full work metadata recovery", async () => {
+  mocks.getChapterMediaStorageRoot.mockResolvedValue("/storage/emulated/0/Documents/Norea");
+  let mediaTree: ReactNode = null;
+  function Probe() {
+    const rootTree = DownloadsSection({ isBusy: false });
+    const mediaComponent = collectElements(rootTree).find(
+      (el) => typeof el.type === "function" && el.type.name === "MediaStorageSettings",
+    );
+    mediaTree = mediaComponent
+      ? (mediaComponent.type as (props: { isBusy: boolean }) => ReactNode)({ isBusy: false })
+      : null;
+    return null;
+  }
+
+  harness = mountBackNavigationHarness();
+  await harness.render(<Probe />);
+  await vi.waitFor(() => {
+    const button = collectElements(mediaTree).find(
+      (el) => el.type === IconButton && el.props.label === "settings.data.mediaStorage.rebuildIndex.button",
+    );
+    expect(button?.props.disabled).toBe(false);
+  });
+
+  const button = collectElements(mediaTree).find(
+    (el) => el.type === IconButton && el.props.label === "settings.data.mediaStorage.rebuildIndex.button",
+  )!;
+  (button.props.onClick as () => void)();
+  expect(mocks.startWorkMetadataRecovery).toHaveBeenCalledExactlyOnceWith(true);
+
+  useStorageRecoveryStore.setState({ status: "scanning", progress: null, error: null });
+  await harness.render(<Probe />);
+  const scanningButton = collectElements(mediaTree).find(
+    (el) => el.type === IconButton && el.props.label === "settings.data.mediaStorage.rebuildIndex.button",
+  )!;
+  expect(scanningButton.props.loading).toBe(true);
+  expect(scanningButton.props.disabled).toBe(true);
 });

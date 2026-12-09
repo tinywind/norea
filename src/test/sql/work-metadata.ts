@@ -5,7 +5,8 @@ import { getChapterComposition, materializeChapterComposition, setChapterComposi
 import { base64ToBytes, bytesToBase64 } from "../../lib/base64";
 import { chapterStorageDirectoryName, chapterStorageRelativeDir } from "../../lib/chapter-storage-path";
 import { isTauriRuntime } from "../../lib/tauri-runtime";
-import { clearAuthoritativeStorageDirs, rememberAuthoritativeChapterStorageDir, rememberResolvedNovelStorageDir, resolvedNovelStorageDir } from "../../lib/chapter-storage-resolution";
+import { clearAuthoritativeStorageDirs, forgetAuthoritativeChapterStorageDir, forgetResolvedNovelStorageDir, rememberAuthoritativeChapterStorageDir, rememberResolvedNovelStorageDir, resolvedNovelStorageDir } from "../../lib/chapter-storage-resolution";
+import { isStorageId } from "../../lib/storage-id";
 import { availableNovelMetadataDirectory, discoverStoredNovelCover, listStoredNovelChapters, scanStoredNovelMetadata, parseNovelMetadata, readStoredNovelCover, readStoredNovelMetadata, registerNativeWorkChapterDirectories, workMetadataOperation, type NovelMetadataV1 } from "../../lib/work-metadata";
 import { removeStoredNovelCover, withWorkMetadataRollback, workMetadataOperationWithRollback, writeStoredNovelCover, writeStoredNovelMetadata } from "../work-metadata-rollback";
 import { isLocalCoverSource } from "../../lib/local-cover";
@@ -297,6 +298,8 @@ export async function initializeWorkMetadata(db: Database, options: {
   report();
   await restoreWorkMetadataDirectories(db, false, run, options.signal);
   const baselines = snapshotKnownNovelMetadataFiles();
+  const baselineFiles = await run(() => db.select<{ pluginId: string; path: string; novelId: number; directory: string; fingerprint: string }[]>(
+    "SELECT plugin_id AS pluginId,path,novel_id AS novelId,directory,fingerprint FROM work_metadata_file_cache"));
   await run(async () => {
     checkCancelled();
     await db.execute("DELETE FROM work_metadata_cache_state");
@@ -305,15 +308,18 @@ export async function initializeWorkMetadata(db: Database, options: {
     await db.execute("DELETE FROM work_metadata_directory_cache WHERE chapter_id NOT IN (SELECT id FROM chapter)");
   });
   await registerNativeWorkChapterDirectories({}, true);
+  const seenIdentities = new Set<string>();
+  const skippedPaths = new Set<string>();
   const entries = scanStoredNovelMetadata(
     total => { progress.totalWorks = total; report(); },
-    (_path, skipped) => {
-      if (skipped) { progress.completedWorks++; progress.skippedWorks++; report(); }
+    (path, skipped) => {
+      if (skipped) { skippedPaths.add(path); progress.completedWorks++; progress.skippedWorks++; report(); }
     },
     options.signal,
   );
   for await (const entry of entries) {
     checkCancelled();
+    seenIdentities.add(keyFor(entry.metadata.identity.pluginId, entry.metadata.identity.novelPath));
     progress.currentWork = entry.metadata.novel.name;
     report();
     const previous = baselines.get(keyFor(entry.metadata.identity.pluginId, entry.metadata.identity.novelPath));
@@ -366,6 +372,151 @@ export async function initializeWorkMetadata(db: Database, options: {
     }
     checkCancelled();
     progress.completedWorks++;
+    report();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  for (const cached of baselineFiles) {
+    if (seenIdentities.has(keyFor(cached.pluginId, cached.path))) continue;
+    checkCancelled();
+    const relativeMeta = `${cached.directory}/novel.json`;
+    const readCheck = await workMetadataOperation({ operation: "read", path: relativeMeta });
+    if (readCheck.body) continue;
+    const downloadRevision = currentChapterDownloadRevision();
+    const chapters = await listStoredNovelChapters(cached.directory, options.signal);
+    const reconciled = await run(async () => {
+      checkCancelled();
+      return transact(db, async transaction => {
+        const [currentRow] = await transaction.select<{ novelId: number; directory: string; fingerprint: string }[]>(
+          "SELECT novel_id AS novelId,directory,fingerprint FROM work_metadata_file_cache WHERE plugin_id=$1 AND path=$2",
+          [cached.pluginId, cached.path],
+        );
+        if (!currentRow || currentRow.novelId !== cached.novelId || currentRow.directory !== cached.directory || currentRow.fingerprint !== cached.fingerprint) {
+          return null;
+        }
+        const latestRead = await workMetadataOperation({ operation: "read", path: relativeMeta });
+        if (latestRead.body) return null;
+        const [novel] = await transaction.select<CachedNovel[]>(
+          "SELECT id,plugin_id AS pluginId,source_novel_id AS sourceNovelId,path,name,cover,author,artist,summary,status,genres,rating,is_local AS isLocal FROM novel WHERE plugin_id=$1 AND path=$2",
+          [cached.pluginId, cached.path],
+        );
+        if (!novel) {
+          const removed = await transaction.select<{ id: number }[]>("SELECT chapter_id AS id FROM work_metadata_directory_cache WHERE novel_id=$1", [cached.novelId]);
+          await transaction.execute("DELETE FROM work_metadata_directory_cache WHERE novel_id=$1", [cached.novelId]);
+          await transaction.execute("DELETE FROM work_metadata_file_cache WHERE plugin_id=$1 AND path=$2", [cached.pluginId, cached.path]);
+          forgetNovelMetadataFile(cached.pluginId, cached.path);
+          forgetResolvedNovelStorageDir(cached.novelId);
+          for (const row of removed) forgetAuthoritativeChapterStorageDir(row.id);
+          return { kind: "pruned" as const, novelId: cached.novelId };
+        }
+        const [pendingRenumber] = await transaction.select<{ pending: number }[]>(
+          `SELECT EXISTS(SELECT 1 FROM content_sync_cache
+            WHERE cache_key >= 'norea-source-chapter-renumber:' AND cache_key < 'norea-source-chapter-renumber;'
+              AND json_extract(payload, '$.work.id') = $1) AS pending`,
+          [novel.id],
+        );
+        if (pendingRenumber?.pending) return null;
+        let effectiveChapters = chapters;
+        if (!effectiveChapters.length) {
+          effectiveChapters = await listStoredNovelChapters(cached.directory, options.signal);
+        }
+        if (!effectiveChapters.length) {
+          await transaction.execute(
+            `UPDATE chapter SET is_downloaded=0,media_repair_needed=0,stored_content_type=NULL,content_bytes=0,media_bytes=0,media_bytes_checked_at=NULL
+             WHERE novel_id=$1 AND (is_downloaded<>0 OR media_repair_needed<>0 OR stored_content_type IS NOT NULL OR content_bytes<>0 OR media_bytes<>0 OR media_bytes_checked_at IS NOT NULL)`,
+            [novel.id],
+          );
+          const removed = await transaction.select<{ id: number }[]>(
+            "SELECT chapter_id AS id FROM work_metadata_directory_cache WHERE novel_id=$1 OR novel_id=$2",
+            [novel.id, cached.novelId],
+          );
+          await transaction.execute("DELETE FROM work_metadata_directory_cache WHERE novel_id=$1 OR novel_id=$2", [novel.id, cached.novelId]);
+          await transaction.execute("DELETE FROM work_metadata_file_cache WHERE plugin_id=$1 AND path=$2", [cached.pluginId, cached.path]);
+          forgetNovelMetadataFile(cached.pluginId, cached.path);
+          forgetResolvedNovelStorageDir(novel.id);
+          for (const row of removed) forgetAuthoritativeChapterStorageDir(row.id);
+          return { kind: "pruned" as const, novelId: novel.id };
+        }
+        await scanStoredNovelChaptersToCache(transaction, novel.id, cached.directory, {
+          chapters: effectiveChapters,
+          downloadRevision,
+          deferNativeRegistration: true,
+        });
+        const canRecreate = Boolean(
+          novel.sourceNovelId &&
+            isStorageId(cached.pluginId) &&
+            isStorageId(novel.sourceNovelId) &&
+            cached.directory === `contents/${cached.pluginId}/${novel.sourceNovelId}`,
+        );
+        if (!canRecreate) {
+          await transaction.execute("DELETE FROM work_metadata_file_cache WHERE plugin_id=$1 AND path=$2", [cached.pluginId, cached.path]);
+          forgetNovelMetadataFile(cached.pluginId, cached.path);
+          forgetResolvedNovelStorageDir(novel.id);
+          const mapped = await transaction.select<{ id: number; directory: string }[]>(
+            "SELECT chapter_id AS id,directory FROM work_metadata_directory_cache WHERE novel_id=$1",
+            [novel.id],
+          );
+          return { kind: "pruned-with-chapters" as const, novelId: novel.id, directories: mapped };
+        }
+        const chapterRows = await transaction.select<{ id: number; name: string; chapterNumber: string | null; position: number }[]>(
+          "SELECT id,name,chapter_number AS chapterNumber,position FROM chapter WHERE novel_id=$1 ORDER BY position,id",
+          [novel.id],
+        );
+        let cover = await discoverStoredNovelCover(cached.directory, null);
+        let localCoverBytes: Uint8Array | null = null;
+        if (novel.isLocal) {
+          if (!novel.cover) cover = null;
+          else if (!cover && isLocalCoverSource(novel.cover)) {
+            const [prefix, encoded] = novel.cover.split(",", 2);
+            const contentType = prefix!.slice(5).split(";")[0]!;
+            const extension = contentType.split("/")[1]!.replace("jpeg", "jpg");
+            cover = { fileName: `cover.${extension}`, contentType };
+            localCoverBytes = base64ToBytes(encoded!);
+          }
+        }
+        const composition = await getChapterComposition(transaction, novel.id);
+        const metadata = parseNovelMetadata({
+          schemaVersion: 1,
+          identity: { pluginId: cached.pluginId, novelId: novel.sourceNovelId!, novelPath: cached.path },
+          novel: {
+            name: novel.name, author: novel.author, artist: novel.artist, summary: novel.summary,
+            status: novel.status, genres: novel.genres, rating: novel.rating, isLocal: Boolean(novel.isLocal),
+          },
+          ...(composition ? { chapterComposition: composition } : {}),
+          cover,
+          chapters: composition
+            ? chapterCompositionCatalog(composition)
+            : novel.isLocal
+              ? Object.fromEntries(chapterRows.map(chapter => [chapterStorageDirectoryName(chapter), chapter.name]))
+              : Object.fromEntries(chapterRows.filter(chapter => chapter.chapterNumber !== null).map(chapter => [String(Number(chapter.chapterNumber)), chapter.name])),
+        });
+        if (localCoverBytes) await writeStoredNovelCover(cached.directory, metadata, localCoverBytes);
+        await writeStoredNovelMetadata(cached.directory, metadata, true);
+        rememberResolvedNovelStorageDir(novel.id, cached.directory);
+        await rememberStoredNovelMetadata(transaction, cached.directory, metadata, true);
+        await transaction.execute("DELETE FROM work_metadata_dirty WHERE plugin_id=$1 AND path=$2", [cached.pluginId, cached.path]);
+        const mapped = await transaction.select<{ id: number; directory: string }[]>(
+          "SELECT chapter_id AS id,directory FROM work_metadata_directory_cache WHERE novel_id=$1",
+          [novel.id],
+        );
+        return { kind: "recreated" as const, novelId: novel.id, directories: mapped, chaptersCount: effectiveChapters.length };
+      });
+    });
+    if (!reconciled) continue;
+    if (reconciled.kind === "pruned") {
+      const { notifyNovelCoverChanged } = await import("../../lib/novel-cover-storage");
+      notifyNovelCoverChanged(reconciled.novelId, { pluginId: cached.pluginId, path: cached.path });
+    } else {
+      for (const row of reconciled.directories) rememberAuthoritativeChapterStorageDir(row.id, row.directory);
+      for (let offset = 0; offset < reconciled.directories.length; offset += 1000) {
+        checkCancelled();
+        await registerNativeWorkChapterDirectories(Object.fromEntries(reconciled.directories.slice(offset, offset + 1000).map(row => [String(row.id), row.directory])));
+      }
+      if (reconciled.kind === "recreated") {
+        if (skippedPaths.delete(relativeMeta)) progress.skippedWorks = Math.max(0, progress.skippedWorks - 1);
+        progress.recoveredWorks++;
+        progress.recoveredChapters += reconciled.chaptersCount;
+      }
+    }
     report();
     await new Promise(resolve => setTimeout(resolve, 0));
   }
@@ -507,15 +658,20 @@ async function flushDirtyWorkMetadata(
     const known = getKnownNovelMetadataFile(identity.pluginId, identity.path);
     let previous: NovelMetadataV1 | undefined;
     let fileChanged = false;
+    let fileMissing = false;
     if (known) {
       const { body } = await workMetadataOperation({ operation: "read", path: `${known.directory}/novel.json` });
-      if (!body) throw new Error("work metadata: authoritative file disappeared; reload before editing");
-      previous = parseNovelMetadata(JSON.parse(new TextDecoder().decode(base64ToBytes(body))));
-      previous.cover = await discoverStoredNovelCover(known.directory, previous.cover);
-      fileChanged = await storedNovelMetadataFingerprint(previous) !== known.fingerprint;
+      if (body) {
+        previous = parseNovelMetadata(JSON.parse(new TextDecoder().decode(base64ToBytes(body))));
+        previous.cover = await discoverStoredNovelCover(known.directory, previous.cover);
+        fileChanged = await storedNovelMetadataFingerprint(previous) !== known.fingerprint;
+      } else {
+        fileMissing = true;
+      }
     }
     const [novel] = await db.select<CachedNovel[]>(`SELECT id,plugin_id AS pluginId,source_novel_id AS sourceNovelId,path,name,cover,author,artist,summary,status,genres,rating,is_local AS isLocal FROM novel WHERE plugin_id=$1 AND path=$2`, [identity.pluginId, identity.path]);
     if (fileChanged && (!novel || fetched?.novelId !== novel.id)) throw new Error("work metadata: file changed outside the cache; refresh from the source before editing");
+    if (fileMissing && novel && fetched?.novelId !== novel.id) throw new Error("work metadata: authoritative file disappeared; reload before editing");
     if (!novel) {
       if (known) await workMetadataOperationWithRollback({ operation: "remove", path: `${known.directory}/novel.json` });
       await db.execute("DELETE FROM work_metadata_directory_cache WHERE novel_id IN (SELECT novel_id FROM work_metadata_file_cache WHERE plugin_id=$1 AND path=$2)", [identity.pluginId, identity.path]);
@@ -557,7 +713,7 @@ async function flushDirtyWorkMetadata(
       localCoverBytes = base64ToBytes(encoded!);
     }
     const composition = await getChapterComposition(db, novel.id);
-    const sourceCatalog = fileChanged
+    const sourceCatalog = fileChanged || fileMissing
       ? Object.fromEntries(chapters.filter(chapter => chapter.chapterNumber !== null).map(chapter => [String(Number(chapter.chapterNumber)), chapter.name]))
       : { ...previous?.chapters };
     if (fetched?.novelId === novel.id) {
