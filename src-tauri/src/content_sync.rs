@@ -446,6 +446,45 @@ pub(crate) fn recover_content_directory(destination: &Path) -> Result<(), String
     recover_content_directory_locked(destination)
 }
 
+fn is_stale_sync_stage_name(name: &str) -> bool {
+    name.starts_with(".norea-sync-") && name.ends_with(".stage")
+}
+
+fn cleanup_stale_sync_stages_in_dir_locked(work_dir: &Path) {
+    let entries = match fs::read_dir(work_dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !is_stale_sync_stage_name(name_str) {
+            continue;
+        }
+        let path = entry.path();
+        let is_real_dir = fs::symlink_metadata(&path)
+            .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink());
+        if !is_real_dir {
+            continue;
+        }
+        if let Err(err) = fs::remove_dir_all(&path) {
+            log::warn!(
+                "[content-sync] failed to remove stale install stage {}: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
+pub(crate) fn cleanup_stale_sync_stages_at(work_dir: &Path) {
+    let Ok(_guard) = INSTALL_LOCK.lock() else {
+        return;
+    };
+    cleanup_stale_sync_stages_in_dir_locked(work_dir);
+}
+
 fn install_directory(source: &Path, destination: &Path) -> Result<(), String> {
     let io_failure = |error| chapter_storage_failure("install downloaded chapter", error);
     let _guard = INSTALL_LOCK
@@ -457,6 +496,7 @@ fn install_directory(source: &Path, destination: &Path) -> Result<(), String> {
         .parent()
         .ok_or_else(|| failure("missing chapter parent"))?;
     fs::create_dir_all(parent).map_err(&io_failure)?;
+    cleanup_stale_sync_stages_in_dir_locked(parent);
     let token = stage_token();
     let stage = parent.join(format!(".norea-sync-{token}.stage"));
     let backup = content_backup_path(destination)?;
@@ -2036,5 +2076,32 @@ mod tests {
         fs::write(dir.path().join("content.pdf"), b"").unwrap();
         let pdf_err = chapter_files(dir.path()).unwrap_err();
         assert!(pdf_err.contains("must not be empty"), "unexpected error: {pdf_err}");
+    }
+
+    #[test]
+    fn install_directory_cleans_up_orphaned_sync_stage_directories() {
+        let root = workspace();
+        let incoming = root.path().join("incoming");
+        fs::create_dir_all(&incoming).unwrap();
+        fs::write(incoming.join("content.html"), "<p>Chapter 1</p>").unwrap();
+
+        let work_dir = root.path().join("contents/fixture/work-1");
+        let orphaned_stage = work_dir.join(".norea-sync-12345-0.stage");
+        fs::create_dir_all(&orphaned_stage).unwrap();
+        fs::write(orphaned_stage.join("media.zip"), b"partial").unwrap();
+        fs::write(work_dir.join("novel.json"), b"{}").unwrap();
+
+        let destination = work_dir.join("1");
+        install_directory(&incoming, &destination).unwrap();
+
+        assert!(
+            !orphaned_stage.exists(),
+            "orphaned .norea-sync-*.stage directory should be removed"
+        );
+        assert!(work_dir.join("novel.json").is_file());
+        assert_eq!(
+            fs::read_to_string(destination.join("content.html")).unwrap(),
+            "<p>Chapter 1</p>"
+        );
     }
 }

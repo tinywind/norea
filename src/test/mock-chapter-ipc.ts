@@ -2005,7 +2005,7 @@ export function createChapterIpcHandler(options: ChapterIpcBridgeOptions) {
               ? { novelId, previousPath: migratedFromPath }
               : undefined;
           if (composition) {
-            await flushWorkMetadata(db, undefined, migrated);
+            await flushWorkMetadata(db, { novelId, chapters: {} }, migrated);
           } else {
             await flushWorkMetadata(
               db,
