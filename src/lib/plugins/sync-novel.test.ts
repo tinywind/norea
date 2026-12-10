@@ -26,6 +26,7 @@ vi.mock("../tauri-runtime", () => ({
 }));
 
 import { saveNovelCoverFromSource } from "../novel-cover-storage";
+import { ChapterNumberReconciliationFullCatalogRequiredError } from "../source-chapter-renumber";
 import { subscribeWorkMetadataChanges } from "../work-metadata";
 import { isSourceAccessRequiredError } from "./source-access";
 import {
@@ -581,6 +582,38 @@ describe("syncNovelFromSource", () => {
     );
     expect(noAnchorPlugin.parseNovelSince).not.toHaveBeenCalled();
     expect(noAnchorPlugin.parseNovel).toHaveBeenCalledWith("/novel");
+  });
+
+  it("falls back from incremental since-sync to full parseNovel when chapter renumbering requires the full catalog", async () => {
+    const plugin = makePlugin({
+      parseNovel: vi.fn(async () => makeDetail([1, 2, 3, 4])),
+      parseNovelSince: vi.fn(async (_path, since) => makeDetail([since, since + 1])),
+    });
+    renumberMock.mockImplementationOnce(async () => {
+      throw new ChapterNumberReconciliationFullCatalogRequiredError();
+    });
+
+    const result = await syncNovelFromSource(
+      plugin,
+      { name: "Novel", path: "/novel" },
+      { chapterRefreshMode: "since", novelId: 7 },
+    );
+
+    expect(plugin.parseNovelSince).toHaveBeenCalledExactlyOnceWith("/novel", 2);
+    expect(plugin.parseNovel).toHaveBeenCalledExactlyOnceWith("/novel");
+    expect(renumberMock).toHaveBeenCalledTimes(2);
+    expect(renumberMock.mock.calls[0]![0]).toMatchObject({ fullCatalog: false });
+    expect(renumberMock.mock.calls[1]![0]).toMatchObject({ fullCatalog: true });
+    expect(invokeMock).toHaveBeenCalledWith("db_novel_sync_from_source", {
+      input: expect.objectContaining({
+        startPosition: 1,
+        chapters: expect.arrayContaining([
+          expect.objectContaining({ chapterNumber: 1 }),
+          expect.objectContaining({ chapterNumber: 4 }),
+        ]),
+      }),
+    });
+    expect(result.chapterCount).toBe(4);
   });
 
   it("refreshes library covers only on change, after 30 days, or on explicit refresh, and propagates challenges", async () => {

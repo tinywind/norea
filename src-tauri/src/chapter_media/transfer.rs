@@ -327,7 +327,10 @@ fn restore_transfer_candidate(source: &Path, candidate: &Path, token: &str) -> R
     }
     let marker = transfer_marker_path(candidate, token)?;
     if candidate == source {
-        return remove_transfer_path(&marker, "chapter media: remove source move marker");
+        if fs::read(&marker).map_err(|error| format!("chapter media: read transfer marker: {error}"))? == MOVE_MARKER {
+            return remove_transfer_path(&marker, "chapter media: remove source move marker");
+        }
+        return Ok(());
     }
     if fs::read(&marker).map_err(|error| format!("chapter media: read transfer marker: {error}"))? == MOVE_MARKER {
         if candidate != source {
@@ -606,6 +609,139 @@ fn validate_transfer_entries(entries: &[ChapterStorageTransferEntry]) -> Result<
     Ok(())
 }
 
+fn prepare_overlapping_chapter_storage_transfer_at_root(
+    root: &Path,
+    entries: Vec<ChapterStorageTransferEntry>,
+    token: &str,
+) -> Result<ChapterStorageTransferPreparation, String> {
+    let rollback_intent = ChapterStorageTransferPreparation {
+        token: token.to_string(),
+        entries: entries
+            .iter()
+            .map(|entry| ChapterStorageTransferPreparedEntry {
+                entry_id: entry.entry_id.clone(),
+                source_relative_dir: entry.source_relative_dir.clone(),
+                target_relative_dir: entry.target_relative_dir.clone(),
+                outcome: ChapterStorageTransferOutcome::CopiedSource,
+                replaced_target: false,
+                content_file: None,
+                content_bytes: 0,
+                media_bytes: 0,
+            })
+            .collect(),
+    };
+    let targets = entries
+        .iter()
+        .map(|entry| safe_chapter_storage_relative_dir(&entry.target_relative_dir))
+        .collect::<Result<HashSet<_>, _>>()?;
+
+    let result = (|| -> Result<ChapterStorageTransferPreparation, String> {
+        let mut staged = Vec::with_capacity(entries.len());
+        // Phase 1: copy every downloaded source into its target's sibling stage before touching
+        // any live chapter directory so overlapping shifts/permutations never lose a source.
+        for entry in entries {
+            let source_relative = safe_chapter_storage_relative_dir(&entry.source_relative_dir)?;
+            let target_relative = safe_chapter_storage_relative_dir(&entry.target_relative_dir)?;
+            let source = root.join(&source_relative);
+            let target = root.join(&target_relative);
+            if storage_metadata(&source, "chapter media: inspect transfer source")?.is_none() {
+                staged.push((entry, source_relative, source, target, None));
+                continue;
+            }
+            let source_artifacts = inspect_transfer_artifacts(&source)?.ok_or_else(|| {
+                "chapter media: transfer source has unfinished content".to_string()
+            })?;
+            let target_parent = target
+                .parent()
+                .ok_or_else(|| "chapter media: transfer target has no parent".to_string())?;
+            fs::create_dir_all(target_parent)
+                .map_err(|err| format!("chapter media: create transfer target parent: {err}"))?;
+            validate_storage_path_ancestors(root, &target_relative)?;
+            let stage = transfer_sibling_path(&target, token, "stage")?;
+            copy_storage_tree(&source, &stage)?;
+            let marker = transfer_marker_path(&stage, token)?;
+            if storage_metadata(&marker, "chapter media: inspect transfer marker")?.is_some() {
+                return Err(
+                    "chapter media: transfer marker already exists in copied source".to_string(),
+                );
+            }
+            fs::write(&marker, token)
+                .map_err(|err| format!("chapter media: write transfer marker: {err}"))?;
+            let staged_artifacts = inspect_transfer_artifacts(&stage)?.ok_or_else(|| {
+                "chapter media: copied transfer stage has no final content".to_string()
+            })?;
+            if staged_artifacts.content_bytes != source_artifacts.content_bytes
+                || staged_artifacts.media_bytes != source_artifacts.media_bytes
+            {
+                return Err(
+                    "chapter media: copied transfer stage failed artifact verification".to_string(),
+                );
+            }
+            staged.push((entry, source_relative, source, target, Some(stage)));
+        }
+
+        // Phase 2a: move every existing source that is also a target into its sibling backup so
+        // every target path is vacant before publishing stages and rollback can restore it.
+        for (_, source_relative, source, _, _) in &staged {
+            if targets.contains(source_relative)
+                && storage_metadata(source, "chapter media: inspect transfer source")?.is_some()
+            {
+                let backup = transfer_sibling_path(source, token, "backup")?;
+                fs::rename(source, &backup).map_err(|err| {
+                    format!("chapter media: backup overlapped transfer source: {err}")
+                })?;
+            }
+        }
+
+        // Phase 2b: publish all staged copies into their now-vacant target paths.
+        let mut prepared_entries = Vec::with_capacity(staged.len());
+        for (entry, _, _, target, stage) in staged {
+            let Some(stage) = stage else {
+                prepared_entries.push(transfer_prepared_entry(
+                    root,
+                    entry,
+                    ChapterStorageTransferOutcome::SourceNotDownloaded,
+                    false,
+                    None,
+                )?);
+                continue;
+            };
+            if storage_metadata(&target, "chapter media: inspect transfer target")?.is_some() {
+                return Err(
+                    "chapter media: transfer target appeared during preparation".to_string(),
+                );
+            }
+            fs::rename(&stage, &target)
+                .map_err(|err| format!("chapter media: publish chapter storage transfer: {err}"))?;
+            let target_artifacts = inspect_transfer_artifacts(&target)?.ok_or_else(|| {
+                "chapter media: published transfer target has no final content".to_string()
+            })?;
+            prepared_entries.push(transfer_prepared_entry(
+                root,
+                entry,
+                ChapterStorageTransferOutcome::CopiedSource,
+                false,
+                Some(target_artifacts),
+            )?);
+        }
+
+        Ok(ChapterStorageTransferPreparation {
+            token: token.to_string(),
+            entries: prepared_entries,
+        })
+    })();
+
+    match result {
+        Ok(preparation) => Ok(preparation),
+        Err(error) => match rollback_chapter_storage_transfer_at_root(root, &rollback_intent) {
+            Ok(()) => Err(error),
+            Err(rollback_error) => Err(format!(
+                "{error}; chapter storage transfer rollback failed: {rollback_error}"
+            )),
+        },
+    }
+}
+
 pub(crate) fn prepare_chapter_storage_transfer_at_root(
     root: &Path,
     entries: Vec<ChapterStorageTransferEntry>,
@@ -617,6 +753,7 @@ pub(crate) fn prepare_chapter_storage_transfer_at_root(
     validate_transfer_entries(&entries)?;
     fs::create_dir_all(root)
         .map_err(|err| format!("chapter media: create storage root for transfer: {err}"))?;
+    let mut has_overlap = false;
     if require_empty_targets || move_source {
         let sources = entries
             .iter()
@@ -625,16 +762,23 @@ pub(crate) fn prepare_chapter_storage_transfer_at_root(
         for entry in &entries {
             let source_relative = safe_chapter_storage_relative_dir(&entry.source_relative_dir)?;
             let target_relative = safe_chapter_storage_relative_dir(&entry.target_relative_dir)?;
-            if sources.contains(&target_relative) {
-                return Err(
-                    "chapter media: transfer sources and targets must be disjoint".to_string(),
-                );
+            let target_is_source = sources.contains(&target_relative);
+            if target_is_source {
+                if move_source {
+                    return Err(
+                        "chapter media: transfer sources and targets must be disjoint".to_string(),
+                    );
+                }
+                has_overlap = true;
             }
             validate_storage_path_ancestors(root, &source_relative)?;
             validate_storage_path_ancestors(root, &target_relative)?;
             let source = root.join(&source_relative);
             let target = root.join(&target_relative);
-            if require_empty_targets && storage_metadata(&target, "chapter media: inspect transfer target")?.is_some() {
+            if require_empty_targets
+                && !target_is_source
+                && storage_metadata(&target, "chapter media: inspect transfer target")?.is_some()
+            {
                 return Err("chapter media: transfer target must be absent".to_string());
             }
             for kind in ["stage", "backup"] {
@@ -663,6 +807,9 @@ pub(crate) fn prepare_chapter_storage_transfer_at_root(
         }
     }
     ensure_contents_nomedia(root)?;
+    if has_overlap {
+        return prepare_overlapping_chapter_storage_transfer_at_root(root, entries, token);
+    }
     let mut direct_moves = Vec::new();
     if move_source {
         for entry in &entries {
@@ -725,40 +872,79 @@ pub(crate) fn finalize_chapter_storage_transfer_at_root(
     preparation: &ChapterStorageTransferPreparation,
 ) -> Result<(), String> {
     validate_transfer_preparation(preparation)?;
+    let targets = preparation
+        .entries
+        .iter()
+        .map(|entry| safe_chapter_storage_relative_dir(&entry.target_relative_dir))
+        .collect::<Result<HashSet<_>, _>>()?;
+
+    let mut validated = Vec::with_capacity(preparation.entries.len());
     for entry in &preparation.entries {
         let source_relative = safe_chapter_storage_relative_dir(&entry.source_relative_dir)?;
         let target_relative = safe_chapter_storage_relative_dir(&entry.target_relative_dir)?;
         validate_storage_path_ancestors(root, &source_relative)?;
         validate_storage_path_ancestors(root, &target_relative)?;
-        let target = root.join(target_relative);
-        let stage = transfer_sibling_path(&target, &preparation.token, "stage")?;
-        let backup = transfer_sibling_path(&target, &preparation.token, "backup")?;
-        if matches!(entry.outcome, ChapterStorageTransferOutcome::CopiedSource | ChapterStorageTransferOutcome::MovedSource) {
+        let source = root.join(&source_relative);
+        let target = root.join(&target_relative);
+        if matches!(
+            entry.outcome,
+            ChapterStorageTransferOutcome::CopiedSource | ChapterStorageTransferOutcome::MovedSource
+        ) {
             if inspect_transfer_artifacts(&target)?.is_none() {
                 return Err(
                     "chapter media: cannot finalize transfer without final target content"
                         .to_string(),
                 );
             }
-            let source = root.join(source_relative);
-            let source_exists =
-                storage_metadata(&source, "chapter media: inspect finalized transfer source")?
-                    .is_some();
-            if entry.outcome == ChapterStorageTransferOutcome::CopiedSource && source_exists && !has_transfer_marker(&target, &preparation.token)? {
-                return Err(
-                    "chapter media: cannot finalize an unmarked transfer target".to_string()
-                );
+            if entry.outcome == ChapterStorageTransferOutcome::CopiedSource {
+                let old_source_present = if targets.contains(&source_relative) {
+                    let source_backup =
+                        transfer_sibling_path(&source, &preparation.token, "backup")?;
+                    storage_metadata(
+                        &source_backup,
+                        "chapter media: inspect finalized transfer backup",
+                    )?
+                    .is_some()
+                } else {
+                    storage_metadata(&source, "chapter media: inspect finalized transfer source")?
+                        .is_some()
+                };
+                if old_source_present && !has_transfer_marker(&target, &preparation.token)? {
+                    return Err(
+                        "chapter media: cannot finalize an unmarked transfer target".to_string(),
+                    );
+                }
             }
-            if entry.outcome == ChapterStorageTransferOutcome::CopiedSource && source_exists {
-                remove_transfer_path(&source, "chapter media: remove finalized transfer source")?;
-            }
-            remove_transfer_path(
-                &transfer_marker_path(&target, &preparation.token)?,
-                "chapter media: remove finalized transfer marker",
-            )?;
+        }
+        validated.push((entry, source_relative, source, target));
+    }
+
+    // Remove old non-target sources, stages, and backups before clearing target markers so
+    // repeated finalization after a mid-cleanup interruption remains verifiable and idempotent.
+    for (entry, source_relative, source, target) in &validated {
+        let stage = transfer_sibling_path(target, &preparation.token, "stage")?;
+        let backup = transfer_sibling_path(target, &preparation.token, "backup")?;
+        if entry.outcome == ChapterStorageTransferOutcome::CopiedSource
+            && !targets.contains(source_relative)
+            && storage_metadata(source, "chapter media: inspect finalized transfer source")?
+                .is_some()
+        {
+            remove_transfer_path(source, "chapter media: remove finalized transfer source")?;
         }
         remove_transfer_path(&stage, "chapter media: remove finalized transfer stage")?;
         remove_transfer_path(&backup, "chapter media: remove finalized transfer backup")?;
+    }
+
+    for (entry, _, _, target) in &validated {
+        if matches!(
+            entry.outcome,
+            ChapterStorageTransferOutcome::CopiedSource | ChapterStorageTransferOutcome::MovedSource
+        ) {
+            remove_transfer_path(
+                &transfer_marker_path(target, &preparation.token)?,
+                "chapter media: remove finalized transfer marker",
+            )?;
+        }
     }
     remove_transfer_path(
         &direct_move_ledger_path(root, &preparation.token)?,
@@ -773,13 +959,21 @@ pub(crate) fn rollback_chapter_storage_transfer_at_root(
     validate_transfer_preparation(preparation)?;
     let direct_moves = read_direct_move_ledger(root, &preparation.token)?;
     for entry in preparation.entries.iter().rev() {
-        if !matches!(entry.outcome, ChapterStorageTransferOutcome::CopiedSource | ChapterStorageTransferOutcome::MovedSource) { continue; }
-        let entry = ChapterStorageTransferEntry {
-            entry_id: entry.entry_id.clone(), source_relative_dir: entry.source_relative_dir.clone(), target_relative_dir: entry.target_relative_dir.clone(),
+        if entry.outcome == ChapterStorageTransferOutcome::KeptTarget {
+            continue;
+        }
+        let raw_entry = ChapterStorageTransferEntry {
+            entry_id: entry.entry_id.clone(),
+            source_relative_dir: entry.source_relative_dir.clone(),
+            target_relative_dir: entry.target_relative_dir.clone(),
         };
-        rollback_transfer_entry(root, &entry, &preparation.token)?;
-        if direct_moves.contains(&entry.entry_id) {
-            restore_direct_move(root, &entry)?;
+        rollback_transfer_entry(root, &raw_entry, &preparation.token)?;
+        if matches!(
+            entry.outcome,
+            ChapterStorageTransferOutcome::CopiedSource | ChapterStorageTransferOutcome::MovedSource
+        ) && direct_moves.contains(&raw_entry.entry_id)
+        {
+            restore_direct_move(root, &raw_entry)?;
         }
     }
     remove_transfer_path(

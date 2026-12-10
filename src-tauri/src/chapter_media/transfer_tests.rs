@@ -544,28 +544,28 @@ fn persisted_renumber_intent_removes_only_its_interrupted_stage() {
 }
 
 #[test]
-fn strict_renumber_rejects_crossed_paths_and_retains_missing_sources() {
+fn move_source_still_rejects_crossed_paths_and_strict_renumber_retains_missing_sources() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let first = "contents/bookkor/novel/1";
-    let second = "contents/bookkor/novel/2";
+    let first = "contents/demo/novel/1";
+    let second = "contents/demo/novel/2";
     let error = prepare_chapter_storage_transfer_at_root(
         dir.path(),
         vec![
             transfer_entry("one", first, second),
             transfer_entry("two", second, first),
         ],
-        "renumber-cycle",
-        true,
+        "move-cycle",
         false,
+        true,
     )
-    .expect_err("cycles must be rejected even when both directories are absent");
+    .expect_err("move_source cycles must stay disjoint");
     assert!(error.contains("disjoint"));
 
     let receipt = prepare_chapter_storage_transfer_at_root(
         dir.path(),
         vec![transfer_entry(
             "one",
-            "contents/bookkor/novel/900001",
+            "contents/demo/novel/900001",
             first,
         )],
         "renumber-not-downloaded",
@@ -578,4 +578,236 @@ fn strict_renumber_rejects_crossed_paths_and_retains_missing_sources() {
         ChapterStorageTransferOutcome::SourceNotDownloaded
     );
     assert!(!dir.path().join(first).exists());
+}
+
+#[test]
+fn strict_renumber_supports_forward_overlapping_shift_with_idempotent_finalize_and_rollback() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ch1 = "contents/demo/novel/1";
+    let ch2 = "contents/demo/novel/2";
+    let ch3 = "contents/demo/novel/3";
+    let ch4 = "contents/demo/novel/4";
+    write_downloaded_chapter(dir.path(), ch1, b"chapter-1");
+    write_downloaded_chapter(dir.path(), ch2, b"chapter-2");
+    write_downloaded_chapter(dir.path(), ch3, b"chapter-3");
+
+    let entries = vec![
+        transfer_entry("1", ch1, ch2),
+        transfer_entry("2", ch2, ch3),
+        transfer_entry("3", ch3, ch4),
+    ];
+
+    // Prepare and rollback: all originals restored intact.
+    let prepared = prepare_chapter_storage_transfer_at_root(
+        dir.path(),
+        entries.clone(),
+        "shift-forward-rollback",
+        true,
+        false,
+    )
+    .expect("prepare overlapping forward shift");
+    assert_eq!(
+        fs::read(dir.path().join(ch2).join("content.html")).unwrap(),
+        b"chapter-1"
+    );
+    assert_eq!(
+        fs::read(dir.path().join(ch3).join("content.html")).unwrap(),
+        b"chapter-2"
+    );
+    assert_eq!(
+        fs::read(dir.path().join(ch4).join("content.html")).unwrap(),
+        b"chapter-3"
+    );
+    rollback_chapter_storage_transfer_at_root(dir.path(), &prepared)
+        .expect("rollback overlapping forward shift");
+    rollback_chapter_storage_transfer_at_root(dir.path(), &prepared)
+        .expect("idempotent repeat rollback");
+    assert_eq!(fs::read(dir.path().join(ch1).join("content.html")).unwrap(), b"chapter-1");
+    assert_eq!(fs::read(dir.path().join(ch2).join("content.html")).unwrap(), b"chapter-2");
+    assert_eq!(fs::read(dir.path().join(ch3).join("content.html")).unwrap(), b"chapter-3");
+    assert!(!dir.path().join(ch4).exists());
+
+    // Prepare and finalize: ch1 removed, ch2..ch4 hold shifted content, repeat finalize is idempotent.
+    let prepared = prepare_chapter_storage_transfer_at_root(
+        dir.path(),
+        entries,
+        "shift-forward-commit",
+        true,
+        false,
+    )
+    .expect("re-prepare overlapping forward shift");
+    finalize_chapter_storage_transfer_at_root(dir.path(), &prepared)
+        .expect("finalize overlapping forward shift");
+    finalize_chapter_storage_transfer_at_root(dir.path(), &prepared)
+        .expect("idempotent repeat finalize");
+    assert!(!dir.path().join(ch1).exists());
+    assert_eq!(fs::read(dir.path().join(ch2).join("content.html")).unwrap(), b"chapter-1");
+    assert_eq!(fs::read(dir.path().join(ch3).join("content.html")).unwrap(), b"chapter-2");
+    assert_eq!(fs::read(dir.path().join(ch4).join("content.html")).unwrap(), b"chapter-3");
+    for target in [ch2, ch3, ch4] {
+        assert!(!has_transfer_marker(&dir.path().join(target), "shift-forward-commit").unwrap());
+        assert!(!transfer_sibling_path(&dir.path().join(target), "shift-forward-commit", "backup").unwrap().exists());
+        assert!(!transfer_sibling_path(&dir.path().join(target), "shift-forward-commit", "stage").unwrap().exists());
+    }
+}
+
+#[test]
+fn strict_renumber_supports_backward_shift_and_mixed_not_downloaded_overlap() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ch1 = "contents/demo/novel/1";
+    let ch2 = "contents/demo/novel/2";
+    let ch3 = "contents/demo/novel/3";
+    let ch4 = "contents/demo/novel/4";
+    // ch1 downloaded, ch2 absent, ch3 downloaded, ch4 absent: shift +1 (1->2, 2->3, 3->4)
+    write_downloaded_chapter(dir.path(), ch1, b"chapter-1");
+    write_downloaded_chapter(dir.path(), ch3, b"chapter-3");
+
+    let entries = vec![
+        transfer_entry("1", ch1, ch2),
+        transfer_entry("2", ch2, ch3),
+        transfer_entry("3", ch3, ch4),
+    ];
+
+    // Rollback must restore ch3 from backup even though entry 2->3 had SourceNotDownloaded!
+    let prepared = prepare_chapter_storage_transfer_at_root(
+        dir.path(),
+        entries.clone(),
+        "mixed-rollback",
+        true,
+        false,
+    )
+    .expect("prepare mixed overlap");
+    assert_eq!(prepared.entries[1].outcome, ChapterStorageTransferOutcome::SourceNotDownloaded);
+    assert!(!dir.path().join(ch3).exists());
+    rollback_chapter_storage_transfer_at_root(dir.path(), &prepared)
+        .expect("rollback mixed overlap");
+    assert_eq!(fs::read(dir.path().join(ch1).join("content.html")).unwrap(), b"chapter-1");
+    assert!(!dir.path().join(ch2).exists());
+    assert_eq!(fs::read(dir.path().join(ch3).join("content.html")).unwrap(), b"chapter-3");
+    assert!(!dir.path().join(ch4).exists());
+
+    // Finalize: ch1 and ch3 absent, ch2=chapter-1, ch4=chapter-3.
+    let prepared = prepare_chapter_storage_transfer_at_root(
+        dir.path(),
+        entries,
+        "mixed-commit",
+        true,
+        false,
+    )
+    .expect("prepare mixed commit");
+    finalize_chapter_storage_transfer_at_root(dir.path(), &prepared)
+        .expect("finalize mixed commit");
+    assert!(!dir.path().join(ch1).exists());
+    assert_eq!(fs::read(dir.path().join(ch2).join("content.html")).unwrap(), b"chapter-1");
+    assert!(!dir.path().join(ch3).exists());
+    assert_eq!(fs::read(dir.path().join(ch4).join("content.html")).unwrap(), b"chapter-3");
+
+    // Backward shift (-1): 2->1, 3->2, 4->3
+    let back_entries = vec![
+        transfer_entry("2", ch2, ch1),
+        transfer_entry("3", ch3, ch2),
+        transfer_entry("4", ch4, ch3),
+    ];
+    let back_prepared = prepare_chapter_storage_transfer_at_root(
+        dir.path(),
+        back_entries,
+        "back-commit",
+        true,
+        false,
+    )
+    .expect("prepare backward shift");
+    finalize_chapter_storage_transfer_at_root(dir.path(), &back_prepared)
+        .expect("finalize backward shift");
+    assert_eq!(fs::read(dir.path().join(ch1).join("content.html")).unwrap(), b"chapter-1");
+    assert!(!dir.path().join(ch2).exists());
+    assert_eq!(fs::read(dir.path().join(ch3).join("content.html")).unwrap(), b"chapter-3");
+    assert!(!dir.path().join(ch4).exists());
+}
+
+#[test]
+fn strict_renumber_supports_bijective_swap_and_recovers_without_receipt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ch1 = "contents/demo/novel/1";
+    let ch2 = "contents/demo/novel/2";
+    write_downloaded_chapter(dir.path(), ch1, b"first");
+    write_downloaded_chapter(dir.path(), ch2, b"second");
+
+    let entries = vec![
+        transfer_entry("1", ch1, ch2),
+        transfer_entry("2", ch2, ch1),
+    ];
+    let token = "swap-intent";
+    let _receipt = prepare_chapter_storage_transfer_at_root(
+        dir.path(),
+        entries.clone(),
+        token,
+        true,
+        false,
+    )
+    .expect("prepare swap");
+
+    // Simulate crash before receipt was saved; recover from durable intent.
+    let intent = ChapterStorageTransferPreparation {
+        token: token.to_string(),
+        entries: entries
+            .iter()
+            .cloned()
+            .map(|entry| {
+                transfer_prepared_entry(
+                    dir.path(),
+                    entry,
+                    ChapterStorageTransferOutcome::CopiedSource,
+                    false,
+                    None,
+                )
+                .unwrap()
+            })
+            .collect(),
+    };
+    rollback_chapter_storage_transfer_at_root(dir.path(), &intent)
+        .expect("rollback swap from durable intent");
+    assert_eq!(fs::read(dir.path().join(ch1).join("content.html")).unwrap(), b"first");
+    assert_eq!(fs::read(dir.path().join(ch2).join("content.html")).unwrap(), b"second");
+
+    // Now prepare and finalize swap.
+    let receipt = prepare_chapter_storage_transfer_at_root(
+        dir.path(),
+        entries,
+        "swap-commit",
+        true,
+        false,
+    )
+    .expect("prepare swap commit");
+    finalize_chapter_storage_transfer_at_root(dir.path(), &receipt)
+        .expect("finalize swap commit");
+    assert_eq!(fs::read(dir.path().join(ch1).join("content.html")).unwrap(), b"second");
+    assert_eq!(fs::read(dir.path().join(ch2).join("content.html")).unwrap(), b"first");
+}
+
+#[test]
+fn strict_renumber_overlapping_shift_still_rejects_unrelated_occupied_target() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ch1 = "contents/demo/novel/1";
+    let ch2 = "contents/demo/novel/2";
+    let ch3 = "contents/demo/novel/3";
+    write_downloaded_chapter(dir.path(), ch1, b"chapter-1");
+    write_downloaded_chapter(dir.path(), ch2, b"chapter-2");
+    write_downloaded_chapter(dir.path(), ch3, b"unrelated-chapter-3");
+
+    // ch1->ch2, ch2->ch3, where ch3 is NOT in sources!
+    let error = prepare_chapter_storage_transfer_at_root(
+        dir.path(),
+        vec![
+            transfer_entry("1", ch1, ch2),
+            transfer_entry("2", ch2, ch3),
+        ],
+        "overlap-target-conflict",
+        true,
+        false,
+    )
+    .expect_err("unrelated occupied target must be rejected before copying");
+    assert!(error.contains("target must be absent"));
+    assert_eq!(fs::read(dir.path().join(ch1).join("content.html")).unwrap(), b"chapter-1");
+    assert_eq!(fs::read(dir.path().join(ch2).join("content.html")).unwrap(), b"chapter-2");
+    assert_eq!(fs::read(dir.path().join(ch3).join("content.html")).unwrap(), b"unrelated-chapter-3");
 }

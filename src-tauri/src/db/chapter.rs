@@ -3293,33 +3293,36 @@ pub fn plan_source_chapter_number_changes(
         });
     }
 
+    if changes.is_empty() {
+        return Ok(changes);
+    }
+
     assert_source_chapter_number_changes_supported(&changes)?;
 
-    let old_numbers: HashSet<&str> = changes.iter().map(|c| c.chapter_number.as_str()).collect();
-    let old_paths: HashSet<&str> = changes
-        .iter()
-        .map(|c| c.source_relative_dir.as_str())
-        .collect();
+    let changed_ids: HashSet<i64> = changes.iter().map(|c| c.id).collect();
     let mut targets: HashSet<&str> = HashSet::new();
+    let mut target_dirs: HashSet<&str> = HashSet::new();
     for change in &changes {
-        if old_numbers.contains(change.next_chapter_number.as_str())
-            || old_paths.contains(change.target_relative_dir.as_str())
-            || !targets.insert(change.next_chapter_number.as_str())
+        if !targets.insert(change.next_chapter_number.as_str())
+            || !target_dirs.insert(change.target_relative_dir.as_str())
         {
             return Err(
-                "Chapter number changes overlap or form a cycle; no chapter numbers were changed."
+                "Chapter number changes target the same chapter number; no chapter numbers were changed."
                     .to_string(),
             );
         }
         if stored.iter().any(|ch| {
             ch.id != change.id
-                && (ch
-                    .chapter_number
-                    .as_deref()
-                    .and_then(canonical_chapter_number_str)
-                    .as_deref()
-                    == Some(change.next_chapter_number.as_str())
-                    || ch.path == change.next_path)
+                && (ch.path == change.next_path
+                    || (!changed_ids.contains(&ch.id)
+                        && (ch
+                            .chapter_number
+                            .as_deref()
+                            .and_then(canonical_chapter_number_str)
+                            .as_deref()
+                            == Some(change.next_chapter_number.as_str())
+                            || ch.directory.as_deref()
+                                == Some(change.target_relative_dir.as_str()))))
         }) {
             return Err(
                 "A chapter number or path is already assigned; no chapter numbers were changed."
@@ -3397,16 +3400,21 @@ pub async fn apply_source_chapter_number_changes_in_tx(
         return Err("Chapter number reconciliation no longer matches this work.".to_string());
     }
     let current = read_renumber_chapters_in_conn(conn, novel_id).await?;
+    let changed_ids: HashSet<i64> = job.changes.iter().map(|c| c.id).collect();
     for change in &job.changes {
         let matched = current.iter().find(|r| r.id == change.id);
         let conflict = current.iter().any(|r| {
             r.id != change.id
                 && (r.path == change.next_path
-                    || r.chapter_number
-                        .as_deref()
-                        .and_then(canonical_chapter_number_str)
-                        .as_deref()
-                        == Some(change.next_chapter_number.as_str()))
+                    || (!changed_ids.contains(&r.id)
+                        && (r
+                            .chapter_number
+                            .as_deref()
+                            .and_then(canonical_chapter_number_str)
+                            .as_deref()
+                            == Some(change.next_chapter_number.as_str())
+                            || r.directory.as_deref()
+                                == Some(change.target_relative_dir.as_str()))))
         });
         let valid = matched.is_some_and(|ch| {
             ch.path == change.path
@@ -6113,6 +6121,308 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.contains("changed a stored novel ID"), "unexpected error: {err}");
+
+        test_db.db.close().await;
+    }
+
+    #[test]
+    fn plan_source_chapter_number_changes_supports_shifts_and_swaps_and_rejects_real_conflicts() {
+        let work = RenumberWorkDto {
+            id: 1,
+            plugin_id: "demo-plugin".to_string(),
+            source_novel_id: "novel-1".to_string(),
+            path: "/novel-1".to_string(),
+        };
+        let stored_row = |id: i64, path: &str, num: &str| StoredRenumberChapterDto {
+            id,
+            path: path.to_string(),
+            chapter_number: Some(num.to_string()),
+            position: id,
+            directory: None,
+            is_downloaded: 0,
+            is_stateless_placeholder: false,
+        };
+        let incoming_item = |path: &str, num: f64| SyncSourceChapterItemDto {
+            path: path.to_string(),
+            name: format!("Ch {num}"),
+            chapter_number: num,
+            source_chapter_id: None,
+            page: None,
+            release_time: None,
+            content_type: None,
+        };
+
+        // Forward shift (+2 from mid-catalog insertion)
+        let forward = plan_source_chapter_number_changes(
+            &work,
+            &[
+                stored_row(1, "/c/1", "1"),
+                stored_row(2, "/c/2", "2"),
+                stored_row(3, "/c/3", "3"),
+            ],
+            &[
+                incoming_item("/c/1", 1.0),
+                incoming_item("/c/new-a", 2.0),
+                incoming_item("/c/new-b", 3.0),
+                incoming_item("/c/2", 4.0),
+                incoming_item("/c/3", 5.0),
+            ],
+        )
+        .expect("forward shift should be planned");
+        assert_eq!(
+            forward
+                .iter()
+                .map(|c| (c.id, c.chapter_number.as_str(), c.next_chapter_number.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(2, "2", "4"), (3, "3", "5")]
+        );
+
+        // Backward shift (-1 when slot 1 is free)
+        let backward = plan_source_chapter_number_changes(
+            &work,
+            &[stored_row(2, "/c/2", "2"), stored_row(3, "/c/3", "3")],
+            &[incoming_item("/c/2", 1.0), incoming_item("/c/3", 2.0)],
+        )
+        .expect("backward shift should be planned");
+        assert_eq!(
+            backward
+                .iter()
+                .map(|c| (c.id, c.chapter_number.as_str(), c.next_chapter_number.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(2, "2", "1"), (3, "3", "2")]
+        );
+
+        // Bijective swap (1 <-> 2)
+        let swap = plan_source_chapter_number_changes(
+            &work,
+            &[stored_row(1, "/c/1", "1"), stored_row(2, "/c/2", "2")],
+            &[incoming_item("/c/1", 2.0), incoming_item("/c/2", 1.0)],
+        )
+        .expect("bijective swap should be planned");
+        assert_eq!(swap.len(), 2);
+
+        // Duplicate target rejected
+        let dup_err = plan_source_chapter_number_changes(
+            &work,
+            &[stored_row(1, "/c/1", "10"), stored_row(2, "/c/2", "20")],
+            &[incoming_item("/c/1", 5.0), incoming_item("/c/2", 5.0)],
+        )
+        .unwrap_err();
+        assert!(dup_err.contains("same chapter number"), "unexpected: {dup_err}");
+
+        // Collision with an unmoved chapter rejected
+        let unmoved_err = plan_source_chapter_number_changes(
+            &work,
+            &[
+                stored_row(1, "/c/1", "1"),
+                stored_row(2, "/c/unmoved", "2"),
+                stored_row(3, "/c/3", "3"),
+            ],
+            &[incoming_item("/c/1", 1.0), incoming_item("/c/3", 2.0)],
+        )
+        .unwrap_err();
+        assert!(unmoved_err.contains("already assigned"), "unexpected: {unmoved_err}");
+    }
+
+    #[tokio::test]
+    async fn sync_novel_from_source_applies_overlapping_chapter_shift_in_db_and_metadata() {
+        let test_db = open_test_db().await;
+        let media_dir = test_db.dir.path().join("media");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        let meta_root = MetadataRoot::Path(media_dir.clone());
+        let tx_opts = TxOptions {
+            metadata_root: meta_root.clone(),
+            ..TxOptions::default()
+        };
+
+        let meta_init = meta_root.clone();
+        let init = with_write_tx(test_db.db.writer(), tx_opts.clone(), move |conn, ctx| {
+            Box::pin(async move {
+                sync_novel_from_source_in_tx(
+                    &meta_init,
+                    conn,
+                    ctx,
+                    &SyncNovelFromSourceInputDto {
+                        plugin_id: "demo-plugin".to_string(),
+                        novel_path: "/works/shift".to_string(),
+                        item_name: "Shift Novel".to_string(),
+                        novel_name: "Shift Novel".to_string(),
+                        source_novel_id: "shift-1".to_string(),
+                        cover: None,
+                        summary: None,
+                        author: None,
+                        artist: None,
+                        status: Some("Ongoing".to_string()),
+                        genres: None,
+                        rating: None,
+                        preserve_missing_metadata: true,
+                        mark_found_by_check: false,
+                        start_position: 1,
+                        expected_novel_id: None,
+                        chapters: vec![
+                            SyncSourceChapterItemDto {
+                                path: "/works/shift/a".to_string(),
+                                name: "Ch 1".to_string(),
+                                chapter_number: 1.0,
+                                source_chapter_id: None,
+                                page: None,
+                                release_time: None,
+                                content_type: None,
+                            },
+                            SyncSourceChapterItemDto {
+                                path: "/works/shift/b".to_string(),
+                                name: "Ch 2".to_string(),
+                                chapter_number: 2.0,
+                                source_chapter_id: None,
+                                page: None,
+                                release_time: None,
+                                content_type: None,
+                            },
+                            SyncSourceChapterItemDto {
+                                path: "/works/shift/c".to_string(),
+                                name: "Ch 3".to_string(),
+                                chapter_number: 3.0,
+                                source_chapter_id: None,
+                                page: None,
+                                release_time: None,
+                                content_type: None,
+                            },
+                        ],
+                        renumber: None,
+                    },
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap()
+        .value;
+
+        let work = RenumberWorkDto {
+            id: init.novel_id,
+            plugin_id: "demo-plugin".to_string(),
+            source_novel_id: "shift-1".to_string(),
+            path: "/works/shift".to_string(),
+        };
+        let mut conn = test_db.db.writer().acquire().await.unwrap();
+        let stored = read_renumber_chapters_in_conn(&mut conn, init.novel_id)
+            .await
+            .unwrap();
+        drop(conn);
+
+        let shifted_incoming = vec![
+            SyncSourceChapterItemDto {
+                path: "/works/shift/inserted".to_string(),
+                name: "Prologue".to_string(),
+                chapter_number: 1.0,
+                source_chapter_id: None,
+                page: None,
+                release_time: None,
+                content_type: None,
+            },
+            SyncSourceChapterItemDto {
+                path: "/works/shift/a".to_string(),
+                name: "Ch 1".to_string(),
+                chapter_number: 2.0,
+                source_chapter_id: None,
+                page: None,
+                release_time: None,
+                content_type: None,
+            },
+            SyncSourceChapterItemDto {
+                path: "/works/shift/b".to_string(),
+                name: "Ch 2".to_string(),
+                chapter_number: 3.0,
+                source_chapter_id: None,
+                page: None,
+                release_time: None,
+                content_type: None,
+            },
+            SyncSourceChapterItemDto {
+                path: "/works/shift/c".to_string(),
+                name: "Ch 3".to_string(),
+                chapter_number: 4.0,
+                source_chapter_id: None,
+                page: None,
+                release_time: None,
+                content_type: None,
+            },
+        ];
+        let planned = plan_source_chapter_number_changes(&work, &stored, &shifted_incoming)
+            .expect("plan overlapping +1 shift");
+        assert_eq!(planned.len(), 3);
+
+        let journal = crate::db::source_renumber::SourceChapterRenumberJournalDto {
+            version: 1,
+            operation_id: "11111111-2222-4333-8444-555555555555".to_string(),
+            phase: crate::db::source_renumber::SourceChapterRenumberPhaseDto::Preparing,
+            work: work.clone(),
+            changes: planned,
+            metadata_body: None,
+            metadata_fingerprint: None,
+            server_url: Some("https://content.test".to_string()),
+            preparation: None,
+            metadata_files: None,
+        };
+
+        let meta_shift = meta_root.clone();
+        with_write_tx(test_db.db.writer(), tx_opts, move |conn, ctx| {
+            Box::pin(async move {
+                sync_novel_from_source_in_tx(
+                    &meta_shift,
+                    conn,
+                    ctx,
+                    &SyncNovelFromSourceInputDto {
+                        plugin_id: "demo-plugin".to_string(),
+                        novel_path: "/works/shift".to_string(),
+                        item_name: "Shift Novel".to_string(),
+                        novel_name: "Shift Novel".to_string(),
+                        source_novel_id: "shift-1".to_string(),
+                        cover: None,
+                        summary: None,
+                        author: None,
+                        artist: None,
+                        status: Some("Ongoing".to_string()),
+                        genres: None,
+                        rating: None,
+                        preserve_missing_metadata: true,
+                        mark_found_by_check: false,
+                        start_position: 1,
+                        expected_novel_id: Some(init.novel_id),
+                        chapters: shifted_incoming,
+                        renumber: Some(journal),
+                    },
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap();
+
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT path, chapter_number FROM chapter WHERE novel_id = ?1 ORDER BY CAST(chapter_number AS INTEGER)",
+        )
+        .bind(init.novel_id)
+        .fetch_all(test_db.db.reader())
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("/works/shift/inserted".to_string(), Some("1".to_string())),
+                ("/works/shift/a".to_string(), Some("2".to_string())),
+                ("/works/shift/b".to_string(), Some("3".to_string())),
+                ("/works/shift/c".to_string(), Some("4".to_string())),
+            ]
+        );
+        let novel_json: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(media_dir.join("contents/demo-plugin/shift-1/novel.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            novel_json["chapters"],
+            serde_json::json!({ "1": "Prologue", "2": "Ch 1", "3": "Ch 2", "4": "Ch 3" })
+        );
 
         test_db.db.close().await;
     }

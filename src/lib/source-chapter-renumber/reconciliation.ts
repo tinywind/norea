@@ -6,9 +6,11 @@ import { runWorkContentStorageOperation } from "../content-sync/storage-operatio
 import { runContentSyncOperation } from "../content-sync/sync";
 import type { ChapterItem } from "../plugins/types";
 import {
+  ChapterNumberReconciliationFullCatalogRequiredError,
   createSourceChapterRenumberJournal,
   finishSourceChapterRenumber,
   flushAndReadRenumberWork,
+  hasSourceChapterNumberChanges,
   inspectSourceRenumberWork,
   listSourceChapterRenumberJournals,
   parseSourceChapterRenumberJournal,
@@ -88,14 +90,18 @@ async function withChapterNumberReconciliation<T>(
   if (!serverMappings && inspected.hasComposition) return publishNormally();
   input.signal?.throwIfAborted();
   if (!input.isCurrent()) return publishNormally();
+  if (!input.fullCatalog) {
+    if (
+      inspected.pendingJournalPayloads.length > 0 ||
+      hasSourceChapterNumberChanges(work, inspected.storedChapters, input.chapters)
+    ) {
+      throw new ChapterNumberReconciliationFullCatalogRequiredError();
+    }
+    return publishNormally();
+  }
   const changes = plan(work, inspected.storedChapters);
   if (!changes.length && !inspected.pendingJournalPayloads.length) {
     return publishNormally();
-  }
-  if (!input.fullCatalog) {
-    throw new Error(
-      "Chapter numbers changed. Refresh the complete chapter list before continuing.",
-    );
   }
 
   const operation = () =>

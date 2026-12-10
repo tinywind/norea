@@ -4,7 +4,10 @@ import { recordNovelCoverFetched } from "../../db/queries/novel-freshness";
 import { knownNovelMetadataDirectory } from "../../db/work-metadata";
 import { type ChapterContentType } from "../chapter-content";
 import { saveNovelCoverFromSource } from "../novel-cover-storage";
-import type { SourceChapterRenumberJournal } from "../source-chapter-renumber";
+import {
+  ChapterNumberReconciliationFullCatalogRequiredError,
+  type SourceChapterRenumberJournal,
+} from "../source-chapter-renumber";
 import { withSourceChapterNumberReconciliation } from "../source-chapter-renumber/reconciliation";
 import { isTauriRuntime } from "../tauri-runtime";
 import { markUpdatesIndexDirty } from "../updates/update-index-events";
@@ -314,96 +317,121 @@ async function performNovelSourceRefresh(
   isCurrent: () => boolean,
 ): Promise<SyncNovelFromSourceResult | null> {
   options.signal?.throwIfAborted();
-  const { detail, duplicateChapters, startPosition, fullCatalog } =
-    await parseNovelForSync(plugin, item, options);
+  let parsed = await parseNovelForSync(plugin, item, options);
   options.signal?.throwIfAborted();
   if (!isCurrent()) return null;
   const preserveMissingMetadata = options.preserveMissingMetadata ?? true;
-  const cover =
-    optionalText(detail.cover) ??
-    (preserveMissingMetadata ? optionalText(item.cover) : null);
-  const novelName = preserveMissingMetadata
-    ? detail.name || item.name
-    : detail.name;
-  if (!optionalText(novelName)) {
-    throw new Error(`Plugin '${plugin.id}' returned an empty novel name.`);
-  }
-  const authoritativeMetadata: SyncNovelFromSourceResult["authoritativeMetadata"] =
-    !preserveMissingMetadata
-      ? {
-          identity: {
+
+  const publishParsed = async (current: ParsedSourceNovelResult) => {
+    const { detail, startPosition, fullCatalog } = current;
+    const cover =
+      optionalText(detail.cover) ??
+      (preserveMissingMetadata ? optionalText(item.cover) : null);
+    const novelName = preserveMissingMetadata
+      ? detail.name || item.name
+      : detail.name;
+    if (!optionalText(novelName)) {
+      throw new Error(`Plugin '${plugin.id}' returned an empty novel name.`);
+    }
+    const authoritativeMetadata: SyncNovelFromSourceResult["authoritativeMetadata"] =
+      !preserveMissingMetadata
+        ? {
+            identity: {
+              pluginId: plugin.id,
+              novelId: detail.novelId,
+              novelPath: item.path,
+            },
+            novel: {
+              name: novelName,
+              author: optionalText(detail.author),
+              artist: optionalText(detail.artist),
+              summary: optionalText(detail.summary),
+              status: detail.status,
+              genres: optionalText(detail.genres),
+              rating: detail.rating ?? null,
+              isLocal: false,
+            },
+            coverUrl: cover,
+          }
+        : undefined;
+
+    const publish = async (renumber: SourceChapterRenumberJournal | null) => {
+      options.signal?.throwIfAborted();
+      if (!isCurrent()) return null;
+      return invokeDbMutation<SyncNovelPublishResult>(
+        "db_novel_sync_from_source",
+        {
+          input: {
             pluginId: plugin.id,
-            novelId: detail.novelId,
             novelPath: item.path,
-          },
-          novel: {
-            name: novelName,
+            itemName: item.name,
+            novelName,
+            sourceNovelId: detail.novelId,
+            cover,
+            summary: optionalText(detail.summary),
             author: optionalText(detail.author),
             artist: optionalText(detail.artist),
-            summary: optionalText(detail.summary),
             status: detail.status,
             genres: optionalText(detail.genres),
             rating: detail.rating ?? null,
-            isLocal: false,
-          },
-          coverUrl: cover,
-        }
-      : undefined;
-
-  const publish = async (renumber: SourceChapterRenumberJournal | null) => {
-    options.signal?.throwIfAborted();
-    if (!isCurrent()) return null;
-    return invokeDbMutation<SyncNovelPublishResult>(
-      "db_novel_sync_from_source",
-      {
-        input: {
-          pluginId: plugin.id,
-          novelPath: item.path,
-          itemName: item.name,
-          novelName,
-          sourceNovelId: detail.novelId,
-          cover,
-          summary: optionalText(detail.summary),
-          author: optionalText(detail.author),
-          artist: optionalText(detail.artist),
-          status: detail.status,
-          genres: optionalText(detail.genres),
-          rating: detail.rating ?? null,
-          preserveMissingMetadata,
-          markFoundByCheck: options.markFoundByCheck ?? false,
-          startPosition,
-          ...(options.novelId !== undefined
-            ? { expectedNovelId: options.novelId }
-            : {}),
-          chapters: detail.chapters.map((chapter) => ({
-            path: chapter.path,
-            name: chapter.name,
-            chapterNumber: chapter.chapterNumber,
-            ...(chapter.sourceChapterId !== undefined
-              ? { sourceChapterId: chapter.sourceChapterId }
+            preserveMissingMetadata,
+            markFoundByCheck: options.markFoundByCheck ?? false,
+            startPosition,
+            ...(options.novelId !== undefined
+              ? { expectedNovelId: options.novelId }
               : {}),
-            page: chapter.page ?? "1",
-            releaseTime: chapter.releaseTime ?? null,
-            contentType: pluginChapterContentType(chapter.contentType),
-          })),
-          renumber,
+            chapters: detail.chapters.map((chapter) => ({
+              path: chapter.path,
+              name: chapter.name,
+              chapterNumber: chapter.chapterNumber,
+              ...(chapter.sourceChapterId !== undefined
+                ? { sourceChapterId: chapter.sourceChapterId }
+                : {}),
+              page: chapter.page ?? "1",
+              releaseTime: chapter.releaseTime ?? null,
+              contentType: pluginChapterContentType(chapter.contentType),
+            })),
+            renumber,
+          },
         },
+      );
+    };
+
+    const result = await withSourceChapterNumberReconciliation(
+      {
+        pluginId: plugin.id,
+        path: item.path,
+        sourceNovelId: detail.novelId,
+        chapters: detail.chapters,
+        fullCatalog,
+        isCurrent,
+        signal: options.signal,
       },
+      publish,
     );
+    return { result, novelName, authoritativeMetadata };
   };
 
-  const result = await withSourceChapterNumberReconciliation(
-    {
-      pluginId: plugin.id,
-      path: item.path,
-      sourceNovelId: detail.novelId,
-      chapters: detail.chapters,
-      fullCatalog,
-      isCurrent,
-      signal: options.signal,
-    },
-    publish,
-  );
+  let published: Awaited<ReturnType<typeof publishParsed>>;
+  try {
+    published = await publishParsed(parsed);
+  } catch (error) {
+    if (
+      parsed.fullCatalog ||
+      !(error instanceof ChapterNumberReconciliationFullCatalogRequiredError)
+    ) {
+      throw error;
+    }
+    options.signal?.throwIfAborted();
+    if (!isCurrent()) return null;
+    parsed = await parseFullNovel(plugin, item.path, options.signal);
+    options.signal?.throwIfAborted();
+    if (!isCurrent()) return null;
+    published = await publishParsed(parsed);
+  }
+
+  const { detail, duplicateChapters } = parsed;
+  const { result, novelName, authoritativeMetadata } = published;
   if (!result) return null;
   if (result.republish) {
     notifyWorkMetadataChanges({ pluginId: plugin.id, novelPath: item.path });

@@ -385,6 +385,7 @@ pub fn validate_source_chapter_renumber_journal(
     let mut ids = HashSet::with_capacity(job.changes.len());
     let mut sources = HashSet::with_capacity(job.changes.len());
     let mut targets = HashSet::with_capacity(job.changes.len());
+    let mut next_paths = HashSet::with_capacity(job.changes.len());
     for change in &job.changes {
         let from = canonical_chapter_number_str(&change.chapter_number);
         let to = canonical_chapter_number_str(&change.next_chapter_number);
@@ -393,6 +394,7 @@ pub fn validate_source_chapter_renumber_journal(
             || !ids.insert(change.id)
             || change.path.is_empty()
             || change.next_path.is_empty()
+            || !next_paths.insert(change.next_path.as_str())
             || from.as_deref() != Some(change.chapter_number.as_str())
             || to.as_deref() != Some(change.next_chapter_number.as_str())
             || change.chapter_number == change.next_chapter_number
@@ -408,9 +410,6 @@ pub fn validate_source_chapter_renumber_journal(
         }
     }
     assert_source_chapter_number_changes_supported(&job.changes)?;
-    if targets.iter().any(|target| sources.contains(target)) {
-        return Err("Stored chapter number mapping overlaps.".to_string());
-    }
     if let Some(ref preparation) = job.preparation {
         validate_renumber_preparation(job, preparation)?;
     }
@@ -1293,6 +1292,208 @@ mod tests {
             std::fs::read(root.join("contents/source/book/cover.png")).unwrap(),
             next_cover
         );
+        test_db.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn source_chapter_renumber_recovery_handles_overlapping_shifts_for_rollback_and_commit() {
+        use crate::chapter_media::{
+            prepare_chapter_storage_transfer_at_root, ChapterStorageTransferEntry,
+        };
+        let test_db = open_test_db().await;
+        let root = test_db.dir.path().to_path_buf();
+        let pool = test_db.db.writer();
+
+        sqlx::query(
+            "INSERT INTO novel (id, plugin_id, source_novel_id, path, name) \
+             VALUES (9, 'source', 'shifted', '/shifted', 'Shifted')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO chapter (id, novel_id, path, name, position, chapter_number, is_downloaded) VALUES \
+             (91, 9, '/ch/1', 'One', 1, '1', 1), \
+             (92, 9, '/ch/2', 'Two', 2, '2', 1)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO work_metadata_file_cache (plugin_id, path, novel_id, directory, fingerprint) \
+             VALUES ('source', '/shifted', 9, 'contents/source/shifted', 'fp-shift')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO work_metadata_directory_cache (chapter_id, novel_id, directory) VALUES \
+             (91, 9, 'contents/source/shifted/1'), \
+             (92, 9, 'contents/source/shifted/2')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let old_meta = br#"{"schemaVersion":1,"identity":{"pluginId":"source","novelId":"shifted","novelPath":"/shifted"},"novel":{"name":"Shifted"},"chapters":{"1":"One","2":"Two"}}"#;
+        std::fs::create_dir_all(root.join("contents/source/shifted/1")).unwrap();
+        std::fs::create_dir_all(root.join("contents/source/shifted/2")).unwrap();
+        std::fs::write(root.join("contents/source/shifted/1/content.html"), b"body-1").unwrap();
+        std::fs::write(root.join("contents/source/shifted/2/content.html"), b"body-2").unwrap();
+        std::fs::write(root.join("contents/source/shifted/novel.json"), old_meta).unwrap();
+
+        let make_entries = || {
+            vec![
+                ChapterStorageTransferEntry {
+                    entry_id: "91".to_string(),
+                    source_relative_dir: "contents/source/shifted/1".to_string(),
+                    target_relative_dir: "contents/source/shifted/2".to_string(),
+                },
+                ChapterStorageTransferEntry {
+                    entry_id: "92".to_string(),
+                    source_relative_dir: "contents/source/shifted/2".to_string(),
+                    target_relative_dir: "contents/source/shifted/3".to_string(),
+                },
+            ]
+        };
+
+        // 1. Uncommitted overlapping shift rolls back completely to 1=body-1, 2=body-2, 3 absent.
+        let op_rb = "overlap-shift-rb";
+        let prep_rb = prepare_chapter_storage_transfer_at_root(&root, make_entries(), op_rb, true, false)
+            .expect("prepare overlapping rollback");
+        let rb_job: SourceChapterRenumberJournalDto = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "operationId": op_rb,
+            "phase": "preparing",
+            "work": { "id": 9, "pluginId": "source", "sourceNovelId": "shifted", "path": "/shifted" },
+            "changes": [
+                {
+                    "id": 91, "path": "/ch/1", "chapterNumber": "1",
+                    "nextPath": "/ch/1", "nextChapterNumber": "2",
+                    "sourceRelativeDir": "contents/source/shifted/1",
+                    "targetRelativeDir": "contents/source/shifted/2",
+                    "isDownloaded": true
+                },
+                {
+                    "id": 92, "path": "/ch/2", "chapterNumber": "2",
+                    "nextPath": "/ch/2", "nextChapterNumber": "3",
+                    "sourceRelativeDir": "contents/source/shifted/2",
+                    "targetRelativeDir": "contents/source/shifted/3",
+                    "isDownloaded": true
+                }
+            ],
+            "metadataBody": encode_base64(old_meta),
+            "metadataFingerprint": "fp-shift",
+            "serverUrl": null,
+            "preparation": {
+                "token": prep_rb.token,
+                "entries": prep_rb.entries.iter().map(|e| serde_json::json!({
+                    "entryId": e.entry_id,
+                    "sourceRelativeDir": e.source_relative_dir,
+                    "targetRelativeDir": e.target_relative_dir,
+                    "outcome": "copiedSource",
+                    "replacedTarget": false,
+                    "contentFile": e.content_file,
+                    "contentBytes": e.content_bytes,
+                    "mediaBytes": e.media_bytes
+                })).collect::<Vec<_>>()
+            }
+        }))
+        .unwrap();
+        with_write_tx(pool, TxOptions::default(), move |conn, _ctx| {
+            Box::pin(async move { save_source_chapter_renumber_journal_in_tx(conn, &rb_job).await })
+        })
+        .await
+        .unwrap();
+
+        recover_source_chapter_renumbers_at_root(&test_db.db, Some(&root), None)
+            .await
+            .expect("rollback overlapping shift journal");
+        assert_eq!(std::fs::read(root.join("contents/source/shifted/1/content.html")).unwrap(), b"body-1");
+        assert_eq!(std::fs::read(root.join("contents/source/shifted/2/content.html")).unwrap(), b"body-2");
+        assert!(!root.join("contents/source/shifted/3").exists());
+
+        // 2. Committed overlapping shift finalizes cleanly and is idempotent on repeated recovery.
+        let op_cm = "overlap-shift-commit";
+        let prep_cm = prepare_chapter_storage_transfer_at_root(&root, make_entries(), op_cm, true, false)
+            .expect("prepare overlapping commit");
+        let cm_job: SourceChapterRenumberJournalDto = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "operationId": op_cm,
+            "phase": "committed",
+            "work": { "id": 9, "pluginId": "source", "sourceNovelId": "shifted", "path": "/shifted" },
+            "changes": [
+                {
+                    "id": 91, "path": "/ch/1", "chapterNumber": "1",
+                    "nextPath": "/ch/1", "nextChapterNumber": "2",
+                    "sourceRelativeDir": "contents/source/shifted/1",
+                    "targetRelativeDir": "contents/source/shifted/2",
+                    "isDownloaded": true
+                },
+                {
+                    "id": 92, "path": "/ch/2", "chapterNumber": "2",
+                    "nextPath": "/ch/2", "nextChapterNumber": "3",
+                    "sourceRelativeDir": "contents/source/shifted/2",
+                    "targetRelativeDir": "contents/source/shifted/3",
+                    "isDownloaded": true
+                }
+            ],
+            "metadataBody": encode_base64(old_meta),
+            "metadataFingerprint": "fp-shift",
+            "serverUrl": null,
+            "preparation": {
+                "token": prep_cm.token,
+                "entries": prep_cm.entries.iter().map(|e| serde_json::json!({
+                    "entryId": e.entry_id,
+                    "sourceRelativeDir": e.source_relative_dir,
+                    "targetRelativeDir": e.target_relative_dir,
+                    "outcome": "copiedSource",
+                    "replacedTarget": false,
+                    "contentFile": e.content_file,
+                    "contentBytes": e.content_bytes,
+                    "mediaBytes": e.media_bytes
+                })).collect::<Vec<_>>()
+            }
+        }))
+        .unwrap();
+        with_write_tx(pool, TxOptions::default(), move |conn, _ctx| {
+            Box::pin(async move {
+                sqlx::query("UPDATE chapter SET chapter_number = '2' WHERE id = 91")
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                sqlx::query("UPDATE chapter SET chapter_number = '3' WHERE id = 92")
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                sqlx::query(
+                    "UPDATE work_metadata_directory_cache SET directory = 'contents/source/shifted/2' WHERE chapter_id = 91",
+                )
+                .execute(&mut *conn)
+                .await
+                .map_err(|err| err.to_string())?;
+                sqlx::query(
+                    "UPDATE work_metadata_directory_cache SET directory = 'contents/source/shifted/3' WHERE chapter_id = 92",
+                )
+                .execute(&mut *conn)
+                .await
+                .map_err(|err| err.to_string())?;
+                save_source_chapter_renumber_journal_in_tx(conn, &cm_job).await
+            })
+        })
+        .await
+        .unwrap();
+
+        recover_source_chapter_renumbers_at_root(&test_db.db, Some(&root), None)
+            .await
+            .expect("finalize overlapping shift journal");
+        recover_source_chapter_renumbers_at_root(&test_db.db, Some(&root), None)
+            .await
+            .expect("idempotent second recovery");
+        assert!(!root.join("contents/source/shifted/1").exists());
+        assert_eq!(std::fs::read(root.join("contents/source/shifted/2/content.html")).unwrap(), b"body-1");
+        assert_eq!(std::fs::read(root.join("contents/source/shifted/3/content.html")).unwrap(), b"body-2");
+
         test_db.db.close().await;
     }
 }
