@@ -2340,9 +2340,6 @@ fn validate_server_chapter_renumber_job(job: &ServerChapterRenumberJobDto) -> Re
             );
         }
     }
-    if old_numbers.iter().any(|num| new_numbers.contains(num)) {
-        return Err("Stored server chapter number mapping overlaps.".to_string());
-    }
     if let Some(ref req) = job.request {
         if req.operation_id != job.operation_id
             || req.expected_work_revision.is_empty()

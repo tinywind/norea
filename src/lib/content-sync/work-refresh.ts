@@ -98,7 +98,9 @@ export async function syncServerNovelOnOpen(
     }
     const local = stored.metadata;
     const remote = result.metadata;
-    const reconciliation = Object.keys(local.chapters).some(number => !Object.hasOwn(remote.chapters, number))
+    const reconciliation = Object.keys(local.chapters).some(
+      number => !Object.hasOwn(remote.chapters, number) || remote.chapters[number] !== local.chapters[number],
+    )
       ? await (await import("./incoming-chapter-number-reconciliation")).prepareIncomingChapterNumberReconciliation({
         server,
         token: result.token,

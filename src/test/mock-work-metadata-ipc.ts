@@ -703,11 +703,6 @@ export function createWorkMetadataIpcHandler(
               const chapters = { ...previous?.chapters };
               for (const mapping of reconciliation.mappings) {
                 delete chapters[mapping.from];
-                if (Object.hasOwn(metadata.chapters, mapping.from)) {
-                  throw new Error(
-                    "Incoming catalog still contains a replaced chapter number.",
-                  );
-                }
               }
               if (previous) previous = { ...previous, chapters };
               await reconcileImportedNovelIdentityInDb(

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
   metadata: new Map<string, number[]>(),
   payloads: new Map<string, string>(),
+  backups: new Map<string, string>(),
   markers: new Map<string, string>(),
   failPrepareResponse: false,
   failCommit: false,
@@ -52,9 +53,26 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: async (command: string, args: R
 } }));
 vi.mock("../chapter-storage-transfer", () => ({
   prepareChapterStorageTransfer: vi.fn(async (entries, options) => {
-    const prepared = entries.map((entry: { sourceRelativeDir: string; targetRelativeDir: string }) => {
-      if (state.payloads.has(entry.targetRelativeDir)) throw new Error("Target collision");
+    const sourceSet = new Set(entries.map((entry: { sourceRelativeDir: string }) => entry.sourceRelativeDir));
+    const targetSet = new Set(entries.map((entry: { targetRelativeDir: string }) => entry.targetRelativeDir));
+    for (const entry of entries as Array<{ sourceRelativeDir: string; targetRelativeDir: string }>) {
+      if (!sourceSet.has(entry.targetRelativeDir) && state.payloads.has(entry.targetRelativeDir)) {
+        throw new Error("Target collision");
+      }
+    }
+    const staged = new Map<string, string>();
+    for (const entry of entries as Array<{ sourceRelativeDir: string; targetRelativeDir: string }>) {
       const body = state.payloads.get(entry.sourceRelativeDir);
+      if (body !== undefined) staged.set(entry.targetRelativeDir, body);
+    }
+    for (const entry of entries as Array<{ sourceRelativeDir: string; targetRelativeDir: string }>) {
+      if (targetSet.has(entry.sourceRelativeDir) && state.payloads.has(entry.sourceRelativeDir)) {
+        state.backups.set(entry.sourceRelativeDir, state.payloads.get(entry.sourceRelativeDir)!);
+        state.payloads.delete(entry.sourceRelativeDir);
+      }
+    }
+    const prepared = (entries as Array<{ entryId: string; sourceRelativeDir: string; targetRelativeDir: string }>).map((entry) => {
+      const body = staged.get(entry.targetRelativeDir);
       if (body !== undefined) {
         state.payloads.set(entry.targetRelativeDir, body);
         state.markers.set(entry.targetRelativeDir, options.token);
@@ -67,28 +85,39 @@ vi.mock("../chapter-storage-transfer", () => ({
     return { token: options.token, entries: prepared };
   }),
   rollbackChapterStorageTransfer: vi.fn(async preparation => {
-    for (const entry of preparation.entries) {
+    for (const entry of [...preparation.entries].reverse()) {
       if (state.markers.get(entry.targetRelativeDir) === preparation.token) {
         state.payloads.delete(entry.targetRelativeDir);
         state.markers.delete(entry.targetRelativeDir);
       }
+      if (state.backups.has(entry.targetRelativeDir)) {
+        state.payloads.set(entry.targetRelativeDir, state.backups.get(entry.targetRelativeDir)!);
+        state.backups.delete(entry.targetRelativeDir);
+      }
     }
   }),
   finalizeChapterStorageTransfer: vi.fn(async preparation => {
+    const targetSet = new Set(preparation.entries.map((entry: { targetRelativeDir: string }) => entry.targetRelativeDir));
     for (const entry of preparation.entries) {
-      if (entry.outcome !== "copiedSource") continue;
-      if (!state.payloads.has(entry.targetRelativeDir)) throw new Error("Missing target payload");
-      state.payloads.delete(entry.sourceRelativeDir);
-      state.markers.delete(entry.targetRelativeDir);
+      if (entry.outcome === "copiedSource") {
+        if (!state.payloads.has(entry.targetRelativeDir)) throw new Error("Missing target payload");
+        if (!targetSet.has(entry.sourceRelativeDir)) {
+          state.payloads.delete(entry.sourceRelativeDir);
+        }
+        state.markers.delete(entry.targetRelativeDir);
+      }
+      state.backups.delete(entry.targetRelativeDir);
     }
   }),
 }));
 
 import {
+  ChapterNumberReconciliationFullCatalogRequiredError,
   applySourceChapterNumberChanges,
   assertSourceChapterNumberChangesSupported,
   commitSourceChapterRenumber,
   createSourceChapterRenumberJournal,
+  hasSourceChapterNumberChanges,
   planSourceChapterNumberChanges,
   readRenumberChapters,
   recoverSourceChapterRenumbers,
@@ -98,6 +127,7 @@ import {
   type SourceChapterRenumberJournal,
   type StoredRenumberChapter,
 } from "./index";
+import { withSourceChapterNumberReconciliation } from "./reconciliation";
 import { flushWorkMetadata, restoreWorkMetadataDirectories, scanStoredNovelChaptersToCache } from "../../test/sql/work-metadata";
 import { withWorkMetadataRollback } from "../../test/work-metadata-rollback";
 import { prepareChapterStorageTransfer, finalizeChapterStorageTransfer, rollbackChapterStorageTransfer } from "../chapter-storage-transfer";
@@ -120,7 +150,7 @@ const personalState = () => sqlite.prepare("SELECT id,progress,bookmark,read_at,
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  state.metadata.clear(); state.payloads.clear(); state.markers.clear();
+  state.metadata.clear(); state.payloads.clear(); state.backups.clear(); state.markers.clear();
   state.failPrepareResponse = false; state.failCommit = false;
   sqlite = new DatabaseSync(":memory:");
   for (const match of readFileSync("src-tauri/src/database.rs", "utf8").matchAll(/include_str!\("([^"]+)"\)/g)) {
@@ -313,11 +343,244 @@ describe("chapter identity planning", () => {
       [{ path: "/first", chapterNumber: 1, sourceChapterId: "1000" }, { path: "/last", chapterNumber: 2, sourceChapterId: "1000" }])).toThrow("ambiguous");
   });
 
-  it("rejects crossed numbering and an occupied destination", () => {
-    expect(() => planSourceChapterNumberChanges(work, [row(1, "/first", "2"), row(2, "/second", "1")],
-      [{ path: "/first", chapterNumber: 1 }, { path: "/second", chapterNumber: 2 }])).toThrow("overlap");
-    expect(() => planSourceChapterNumberChanges(work, [row(1, "/first", "1000"), row(2, "/other", "1")],
-      [{ path: "/first", chapterNumber: 1 }])).toThrow("already assigned");
+  it("allows forward shifts, backward shifts, and bijective swaps while rejecting duplicate targets and unmoved collisions", () => {
+    // Forward shift (+2 from mid-catalog insertion)
+    const forward = planSourceChapterNumberChanges(
+      work,
+      [row(1, "/c1", "1"), row(2, "/c2", "2"), row(3, "/c3", "3"), row(4, "/c4", "4")],
+      [
+        { path: "/c1", chapterNumber: 1 },
+        { path: "/new-a", chapterNumber: 2 },
+        { path: "/new-b", chapterNumber: 3 },
+        { path: "/c2", chapterNumber: 4 },
+        { path: "/c3", chapterNumber: 5 },
+        { path: "/c4", chapterNumber: 6 },
+      ],
+    );
+    expect(forward.map(change => [change.id, change.chapterNumber, change.nextChapterNumber])).toEqual([
+      [2, "2", "4"], [3, "3", "5"], [4, "4", "6"],
+    ]);
+
+    // Backward shift (-1 when slot 1 is free)
+    const backward = planSourceChapterNumberChanges(
+      work,
+      [row(2, "/c2", "2"), row(3, "/c3", "3"), row(4, "/c4", "4")],
+      [{ path: "/c2", chapterNumber: 1 }, { path: "/c3", chapterNumber: 2 }, { path: "/c4", chapterNumber: 3 }],
+    );
+    expect(backward.map(change => [change.id, change.chapterNumber, change.nextChapterNumber])).toEqual([
+      [2, "2", "1"], [3, "3", "2"], [4, "4", "3"],
+    ]);
+
+    // Bijective swap (2-cycle)
+    const swap = planSourceChapterNumberChanges(
+      work,
+      [row(1, "/first", "2"), row(2, "/second", "1")],
+      [{ path: "/first", chapterNumber: 1 }, { path: "/second", chapterNumber: 2 }],
+    );
+    expect(swap.map(change => [change.id, change.chapterNumber, change.nextChapterNumber])).toEqual([
+      [1, "2", "1"], [2, "1", "2"],
+    ]);
+
+    // Reject duplicate target chapter numbers
+    expect(() => planSourceChapterNumberChanges(
+      work,
+      [row(1, "/first", "10"), row(2, "/second", "20")],
+      [{ path: "/first", chapterNumber: 5 }, { path: "/second", chapterNumber: 5 }],
+    )).toThrow("same chapter number");
+
+    // Reject collision with an unmoved stored chapter
+    expect(() => planSourceChapterNumberChanges(
+      work,
+      [row(1, "/first", "1000"), row(2, "/other", "1")],
+      [{ path: "/first", chapterNumber: 1 }],
+    )).toThrow("already assigned");
+
+    // Reject backward shift colliding with a stored chapter that is still unmoved
+    expect(() => planSourceChapterNumberChanges(
+      work,
+      [row(1, "/c1", "1"), row(2, "/deleted-on-source", "2"), row(3, "/c3", "3")],
+      [{ path: "/c1", chapterNumber: 1 }, { path: "/c3", chapterNumber: 2 }],
+    )).toThrow("already assigned");
+  });
+
+  it("detects shifted chapters in a partial slice without throwing target occupancy errors", () => {
+    const stored = [row(1, "/c1", "1"), row(2, "/c2", "2"), row(3, "/c3", "3"), row(4, "/c4", "4")];
+    expect(hasSourceChapterNumberChanges(work, stored, [
+      { path: "/c3", chapterNumber: 4 },
+      { path: "/c4", chapterNumber: 5 },
+    ])).toBe(true);
+    // Partial backward shift onto an earlier stored chapter outside the slice
+    expect(hasSourceChapterNumberChanges(work, stored, [
+      { path: "/c4", chapterNumber: 2 },
+    ])).toBe(true);
+    // Unchanged tail + new chapter
+    expect(hasSourceChapterNumberChanges(work, stored, [
+      { path: "/c4", chapterNumber: 4 },
+      { path: "/c5", chapterNumber: 5 },
+    ])).toBe(false);
+  });
+});
+
+describe("overlapping mid-catalog chapter shifts", () => {
+  async function seedSequentialChapters() {
+    sqlite.exec("DELETE FROM chapter WHERE novel_id=7");
+    sqlite.exec("DELETE FROM work_metadata_directory_cache WHERE novel_id=7");
+    sqlite.exec("DELETE FROM work_metadata_file_cache WHERE novel_id=7");
+    sqlite.exec("DELETE FROM content_sync_cache");
+    state.metadata.clear();
+    state.payloads.clear();
+    state.backups.clear();
+    state.markers.clear();
+    sqlite.exec(
+      "INSERT INTO chapter(id,novel_id,path,name,position,chapter_number,progress,bookmark,read_at,is_downloaded,stored_content_type,content_bytes) VALUES " +
+      "(21,7,'/ch/1','Ch 1',1,'1',100,0,101,1,'html',10)," +
+      "(22,7,'/ch/2','Ch 2',2,'2',50,1,102,0,NULL,0)," +
+      "(23,7,'/ch/3','Ch 3',3,'3',75,0,103,1,'html',12)," +
+      "(24,7,'/ch/4','Ch 4',4,'4',10,1,104,1,'html',14)",
+    );
+    state.payloads.set(directory + "/1", "body-1");
+    state.payloads.set(directory + "/3", "body-3");
+    state.payloads.set(directory + "/4", "body-4");
+    await restoreWorkMetadataDirectories(db, false);
+    await flushWorkMetadata(db, {
+      novelId: 7,
+      chapters: { "1": "Ch 1", "2": "Ch 2", "3": "Ch 3", "4": "Ch 4" },
+    });
+    sqlite.prepare("INSERT INTO content_sync_cache(cache_key,payload) VALUES(?,?)").run(
+      "norea-content-deletions:https://content.test",
+      JSON.stringify([JSON.stringify(["source", "book", ["number", 2]]), JSON.stringify(["source", "book", ["number", 3]])]),
+    );
+  }
+
+  it("reconciles a mid-catalog insertion shift (+2) during full sync without losing downloads or state", async () => {
+    await seedSequentialChapters();
+    const before = personalState();
+    const shiftedChapters: ChapterItem[] = [
+      { path: "/ch/1", chapterNumber: 1, name: "Ch 1" },
+      { path: "/ch/inserted-a", chapterNumber: 2, name: "Inserted A" },
+      { path: "/ch/inserted-b", chapterNumber: 3, name: "Inserted B" },
+      { path: "/ch/2", chapterNumber: 4, name: "Ch 2" },
+      { path: "/ch/3", chapterNumber: 5, name: "Ch 3" },
+      { path: "/ch/4", chapterNumber: 6, name: "Ch 4" },
+      { path: "/ch/new-7", chapterNumber: 7, name: "Ch 7" },
+    ];
+    const shiftPlugin = {
+      id: "source",
+      parseNovel: async () => ({ novelId: "book", path: "/book", name: "Book", status: "Ongoing", chapters: shiftedChapters }),
+    } as unknown as Plugin;
+
+    const result = await syncNovelFromSource(shiftPlugin, { path: "/book", name: "Book" }, { chapterRefreshMode: "full" });
+    expect(result.chapterCount).toBe(7);
+    expect(sqlite.prepare("SELECT id,path,chapter_number,position FROM chapter ORDER BY CAST(chapter_number AS INTEGER)").all()).toEqual([
+      { id: 21, path: "/ch/1", chapter_number: "1", position: 1 },
+      { id: expect.any(Number), path: "/ch/inserted-a", chapter_number: "2", position: 2 },
+      { id: expect.any(Number), path: "/ch/inserted-b", chapter_number: "3", position: 3 },
+      { id: 22, path: "/ch/2", chapter_number: "4", position: 4 },
+      { id: 23, path: "/ch/3", chapter_number: "5", position: 5 },
+      { id: 24, path: "/ch/4", chapter_number: "6", position: 6 },
+      { id: expect.any(Number), path: "/ch/new-7", chapter_number: "7", position: 7 },
+    ]);
+    expect(sqlite.prepare("SELECT id,progress,bookmark,read_at,is_downloaded,stored_content_type,content_bytes,media_bytes FROM chapter WHERE id IN (21,22,23,24) ORDER BY id").all()).toEqual(before);
+    expect([...state.payloads].sort()).toEqual([
+      [directory + "/1", "body-1"],
+      [directory + "/5", "body-3"],
+      [directory + "/6", "body-4"],
+    ]);
+    expect(metadata().chapters).toEqual({
+      "1": "Ch 1", "2": "Inserted A", "3": "Inserted B", "4": "Ch 2", "5": "Ch 3", "6": "Ch 4", "7": "Ch 7",
+    });
+    const deletion = sqlite.prepare("SELECT payload FROM content_sync_cache WHERE cache_key LIKE 'norea-content-deletions:%'").get()!;
+    expect(JSON.parse(deletion.payload as string)).toEqual([
+      JSON.stringify(["source", "book", ["number", 4]]),
+      JSON.stringify(["source", "book", ["number", 5]]),
+    ]);
+  });
+
+  it("reconciles an incremental since-sync shift by automatically falling back to full catalog refresh", async () => {
+    await seedSequentialChapters();
+    const before = personalState();
+    const fullShifted: ChapterItem[] = [
+      { path: "/ch/1", chapterNumber: 1, name: "Ch 1" },
+      { path: "/ch/inserted-a", chapterNumber: 2, name: "Inserted A" },
+      { path: "/ch/inserted-b", chapterNumber: 3, name: "Inserted B" },
+      { path: "/ch/2", chapterNumber: 4, name: "Ch 2" },
+      { path: "/ch/3", chapterNumber: 5, name: "Ch 3" },
+      { path: "/ch/4", chapterNumber: 6, name: "Ch 4" },
+      { path: "/ch/new-7", chapterNumber: 7, name: "Ch 7" },
+    ];
+    // parseNovelSince(path, 4) returns partial slice starting at anchor number 4 (which is now /ch/2)
+    const parseNovelSince = vi.fn(async (_path: string, since: number) => ({
+      novelId: "book", path: "/book", name: "Book", status: "Ongoing" as const,
+      chapters: fullShifted.filter(ch => ch.chapterNumber >= since),
+    }));
+    const parseNovel = vi.fn(async () => ({
+      novelId: "book", path: "/book", name: "Book", status: "Ongoing" as const,
+      chapters: fullShifted,
+    }));
+    const incrementalPlugin = { id: "source", parseNovel, parseNovelSince } as unknown as Plugin;
+
+    const result = await syncNovelFromSource(
+      incrementalPlugin,
+      { path: "/book", name: "Book" },
+      { chapterRefreshMode: "since", markFoundByCheck: true, novelId: 7 },
+    );
+    expect(parseNovelSince).toHaveBeenCalledExactlyOnceWith("/book", 4);
+    expect(parseNovel).toHaveBeenCalledExactlyOnceWith("/book");
+    expect(result.chapterCount).toBe(7);
+    expect(result.newChapters).toBe(3);
+    expect(sqlite.prepare("SELECT id,progress,bookmark,read_at,is_downloaded,stored_content_type,content_bytes,media_bytes FROM chapter WHERE id IN (21,22,23,24) ORDER BY id").all()).toEqual(before);
+    expect([...state.payloads].sort()).toEqual([
+      [directory + "/1", "body-1"],
+      [directory + "/5", "body-3"],
+      [directory + "/6", "body-4"],
+    ]);
+  });
+
+  it("throws ChapterNumberReconciliationFullCatalogRequiredError on partial reconciliation before checking cross-catalog occupancy", async () => {
+    await seedSequentialChapters();
+    await expect(
+      withSourceChapterNumberReconciliation(
+        {
+          pluginId: "source",
+          path: "/book",
+          sourceNovelId: "book",
+          // /ch/4 shifted onto 2, which is held by /ch/2 outside this partial slice
+          chapters: [{ path: "/ch/4", chapterNumber: 2, name: "Ch 4" }],
+          fullCatalog: false,
+          isCurrent: () => true,
+        },
+        async () => "published",
+      ),
+    ).rejects.toBeInstanceOf(ChapterNumberReconciliationFullCatalogRequiredError);
+  });
+
+  it("rolls back overlapping directory copies cleanly if SQLite commit fails", async () => {
+    await seedSequentialChapters();
+    const before = personalState();
+    const beforeMetadata = metadata();
+    state.failCommit = true;
+    const swappedPlugin = {
+      id: "source",
+      parseNovel: async () => ({
+        novelId: "book", path: "/book", name: "Book", status: "Ongoing",
+        chapters: [
+          { path: "/ch/4", chapterNumber: 1, name: "Ch 4" },
+          { path: "/ch/2", chapterNumber: 2, name: "Ch 2" },
+          { path: "/ch/3", chapterNumber: 3, name: "Ch 3" },
+          { path: "/ch/1", chapterNumber: 4, name: "Ch 1" },
+        ],
+      }),
+    } as unknown as Plugin;
+
+    await expect(syncNovelFromSource(swappedPlugin, { path: "/book", name: "Book" })).rejects.toThrow("SQLite commit failure");
+    expect(personalState()).toEqual(before);
+    expect(metadata()).toEqual(beforeMetadata);
+    expect([...state.payloads].sort()).toEqual([
+      [directory + "/1", "body-1"],
+      [directory + "/3", "body-3"],
+      [directory + "/4", "body-4"],
+    ]);
+    expect(state.backups.size).toBe(0);
   });
 });
 

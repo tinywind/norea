@@ -2913,9 +2913,6 @@ fn assert_chapter_number_mappings(
         })
         .collect();
     super::chapter::assert_source_chapter_number_changes_supported(&pseudo_changes)?;
-    if from_set.iter().any(|num| to_set.contains(num)) {
-        return Err("Server chapter number mapping overlaps.".to_string());
-    }
     Ok(())
 }
 
@@ -2988,6 +2985,12 @@ fn plan_server_chapter_number_reconciliation(
     mappings: &[ChapterNumberMappingInputDto],
 ) -> Result<ServerChapterNumberReconciliationPlan, String> {
     assert_chapter_number_mappings(mappings)?;
+    let by_from: HashMap<&str, &ChapterNumberMappingInputDto> =
+        mappings.iter().map(|m| (m.from.as_str(), m)).collect();
+    let by_path: HashMap<&str, &ChapterNumberMappingInputDto> = mappings
+        .iter()
+        .map(|m| (m.chapter_path.as_str(), m))
+        .collect();
     let mut by_number: HashMap<String, Vec<&super::chapter::StoredRenumberChapterDto>> =
         HashMap::new();
     let mut stored_by_path: HashMap<&str, Vec<&super::chapter::StoredRenumberChapterDto>> =
@@ -3032,8 +3035,9 @@ fn plan_server_chapter_number_reconciliation(
             .map_or(0, Vec::len);
         let expected_to_placeholder = format!("norea-folder:{}", mapping.to);
         let target_matches_path = to_row.path == mapping.chapter_path && path_matches == 1;
-        let target_matches_placeholder =
-            to_row.path == expected_to_placeholder && path_matches == 0;
+        let target_matches_placeholder = !by_from.contains_key(mapping.to.as_str())
+            && to_row.path == expected_to_placeholder
+            && path_matches == 0;
         if !target_matches_path && !target_matches_placeholder {
             continue;
         }
@@ -3065,12 +3069,18 @@ fn plan_server_chapter_number_reconciliation(
         .iter()
         .filter(|row| !superseded_ids.contains(&row.id))
         .collect();
-    let by_from: HashMap<&str, &ChapterNumberMappingInputDto> =
-        mappings.iter().map(|m| (m.from.as_str(), m)).collect();
-    let by_path: HashMap<&str, &ChapterNumberMappingInputDto> = mappings
-        .iter()
-        .map(|m| (m.chapter_path.as_str(), m))
-        .collect();
+    let mut satisfied_from: HashSet<&str> = HashSet::new();
+    for row in &remaining {
+        if let Some(path_mapping) = by_path.get(row.path.as_str()) {
+            let number = row
+                .chapter_number
+                .as_deref()
+                .and_then(canonical_chapter_number_str);
+            if number.as_deref() == Some(path_mapping.to.as_str()) {
+                satisfied_from.insert(path_mapping.from.as_str());
+            }
+        }
+    }
     let original: HashMap<i64, &super::chapter::StoredRenumberChapterDto> =
         remaining.iter().map(|r| (r.id, *r)).collect();
 
@@ -3088,6 +3098,10 @@ fn plan_server_chapter_number_reconciliation(
                     "Server chapter mapping does not match the stored chapter number.".to_string(),
                 );
             }
+            if number.as_deref() == Some(path_mapping.to.as_str()) {
+                translated.push((*row).clone());
+                continue;
+            }
         }
         let Some(mapping) = number
             .as_deref()
@@ -3099,6 +3113,10 @@ fn plan_server_chapter_number_reconciliation(
         };
         let legacy_folder = format!("norea-folder:{}", mapping.from);
         if row.path != mapping.chapter_path && row.path != legacy_folder {
+            if satisfied_from.contains(mapping.from.as_str()) {
+                translated.push((*row).clone());
+                continue;
+            }
             return Err("Server chapter mapping conflicts with a stored source path.".to_string());
         }
         let mut copy = (*row).clone();
@@ -3784,12 +3802,6 @@ pub async fn install_stored_novel_metadata_at(
                     }
 
                     for mapping in &rec.mappings {
-                        if metadata.chapters.0.iter().any(|(k, _)| k == &mapping.from) {
-                            return Err(
-                                "Incoming catalog still contains a replaced chapter number."
-                                    .to_string(),
-                            );
-                        }
                         if let Some(ref mut prev) = existing {
                             prev.chapters.0.retain(|(k, _)| k != &mapping.from);
                         }

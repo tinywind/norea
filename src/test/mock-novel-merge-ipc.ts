@@ -274,6 +274,7 @@ export async function applySourceChapterNumberChangesInDb(
     throw new Error("Chapter number reconciliation no longer matches this work.");
   }
   const current = await readRenumberChaptersInDb(db, novelId);
+  const changedIds = new Set(job.changes.map((change) => change.id));
   for (const change of job.changes) {
     const chapter = current.find((row) => row.id === change.id);
     if (
@@ -284,8 +285,10 @@ export async function applySourceChapterNumberChangesInDb(
         (row) =>
           row.id !== change.id &&
           (row.path === change.nextPath ||
-            canonicalChapterNumber(row.chapterNumber) ===
-              change.nextChapterNumber),
+            (!changedIds.has(row.id) &&
+              (canonicalChapterNumber(row.chapterNumber) ===
+                change.nextChapterNumber ||
+                row.directory === change.targetRelativeDir))),
       )
     ) {
       throw new Error(

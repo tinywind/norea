@@ -34,9 +34,11 @@ export interface IncomingChapterNumberReconciliation {
 
 const canonical = (value: unknown) => JSON.stringify(canonicalMetadataValue(value));
 
-/** Only a removed catalog key needs a proof lookup; ordinary additions need no extra request. */
+/** A removed or replaced catalog key needs a proof lookup; ordinary additions need no extra request. */
 export function mayHaveIncomingChapterNumberChanges(current: NovelMetadataV1, incoming: NovelMetadataV1): boolean {
-  return Object.keys(current.chapters).some(number => !Object.hasOwn(incoming.chapters, number));
+  return Object.keys(current.chapters).some(
+    number => !Object.hasOwn(incoming.chapters, number) || incoming.chapters[number] !== current.chapters[number],
+  );
 }
 
 function validateSnapshot(value: MappingSnapshot, expected: WorkCatalogEntry): MappingSnapshot {
@@ -50,7 +52,7 @@ function validateSnapshot(value: MappingSnapshot, expected: WorkCatalogEntry): M
   assertChapterNumberMappings(value.mappings);
   const chapters = value.work.metadata.chapters;
   for (const mapping of value.mappings) {
-    if (Object.hasOwn(chapters, mapping.from) || !Object.hasOwn(chapters, mapping.to)) {
+    if (!Object.hasOwn(chapters, mapping.to)) {
       throw new Error("Incoming chapter number proof does not match the server catalog.");
     }
   }
@@ -111,9 +113,22 @@ export async function prepareIncomingChapterNumberReconciliation({
   const oldNumbers = new Set(proof.mappings.map(mapping => mapping.from));
   const newNumbers = new Set(proof.mappings.map(mapping => mapping.to));
   const mappedPaths = new Set(proof.mappings.map(mapping => mapping.chapterPath));
-  const applicable = proof.mappings.some(mapping =>
-    Object.hasOwn(current.chapters, mapping.from) ||
-    stored.some(chapter => canonicalChapterNumber(chapter.chapterNumber) === mapping.from));
+  const applicable = proof.mappings.some(mapping => {
+    const alreadyAtTarget = stored.some(
+      chapter => chapter.path === mapping.chapterPath && canonicalChapterNumber(chapter.chapterNumber) === mapping.to,
+    );
+    const hasOldRow = stored.some(
+      chapter =>
+        canonicalChapterNumber(chapter.chapterNumber) === mapping.from &&
+        (chapter.path === mapping.chapterPath || chapter.path === "norea-folder:" + mapping.from),
+    );
+    return (
+      hasOldRow ||
+      (!alreadyAtTarget &&
+        (Object.hasOwn(current.chapters, mapping.from) ||
+          stored.some(chapter => canonicalChapterNumber(chapter.chapterNumber) === mapping.from)))
+    );
+  });
   if (!applicable) return; // Historical aliases do not turn an already-correct partial catalog into a rename.
 
   const removed = Object.keys(current.chapters).filter(number => !Object.hasOwn(entry.metadata.chapters, number));

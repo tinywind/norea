@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
   metadata: new Map<string, number[]>(),
   payloads: new Map<string, string>(),
+  backups: new Map<string, string>(),
   markers: new Map<string, string>(),
   failPrepareResponse: false,
   failCommit: false,
@@ -58,11 +59,26 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("../chapter-storage-transfer", () => ({
   prepareChapterStorageTransfer: vi.fn(async (entries, options) => {
     if (!options.requireEmptyTargets || !options.token) throw new Error("Missing strict durable transfer intent");
-    for (const entry of entries) {
-      if (state.payloads.has(entry.targetRelativeDir)) throw new Error("Target collision");
+    const sourceSet = new Set(entries.map((entry: { sourceRelativeDir: string }) => entry.sourceRelativeDir));
+    const targetSet = new Set(entries.map((entry: { targetRelativeDir: string }) => entry.targetRelativeDir));
+    for (const entry of entries as Array<{ sourceRelativeDir: string; targetRelativeDir: string }>) {
+      if (!sourceSet.has(entry.targetRelativeDir) && state.payloads.has(entry.targetRelativeDir)) {
+        throw new Error("Target collision");
+      }
     }
-    const prepared = entries.map((entry: { sourceRelativeDir: string; targetRelativeDir: string }) => {
+    const staged = new Map<string, string>();
+    for (const entry of entries as Array<{ sourceRelativeDir: string; targetRelativeDir: string }>) {
       const body = state.payloads.get(entry.sourceRelativeDir);
+      if (body !== undefined) staged.set(entry.targetRelativeDir, body);
+    }
+    for (const entry of entries as Array<{ sourceRelativeDir: string; targetRelativeDir: string }>) {
+      if (targetSet.has(entry.sourceRelativeDir) && state.payloads.has(entry.sourceRelativeDir)) {
+        state.backups.set(entry.sourceRelativeDir, state.payloads.get(entry.sourceRelativeDir)!);
+        state.payloads.delete(entry.sourceRelativeDir);
+      }
+    }
+    const prepared = (entries as Array<{ entryId: string; sourceRelativeDir: string; targetRelativeDir: string }>).map((entry) => {
+      const body = staged.get(entry.targetRelativeDir);
       if (body !== undefined) {
         state.payloads.set(entry.targetRelativeDir, body);
         state.markers.set(entry.targetRelativeDir, options.token);
@@ -75,19 +91,28 @@ vi.mock("../chapter-storage-transfer", () => ({
     return { token: options.token, entries: prepared };
   }),
   rollbackChapterStorageTransfer: vi.fn(async preparation => {
-    for (const entry of preparation.entries) {
+    for (const entry of [...preparation.entries].reverse()) {
       if (state.markers.get(entry.targetRelativeDir) === preparation.token) {
         state.payloads.delete(entry.targetRelativeDir);
         state.markers.delete(entry.targetRelativeDir);
       }
+      if (state.backups.has(entry.targetRelativeDir)) {
+        state.payloads.set(entry.targetRelativeDir, state.backups.get(entry.targetRelativeDir)!);
+        state.backups.delete(entry.targetRelativeDir);
+      }
     }
   }),
   finalizeChapterStorageTransfer: vi.fn(async preparation => {
+    const targetSet = new Set(preparation.entries.map((entry: { targetRelativeDir: string }) => entry.targetRelativeDir));
     for (const entry of preparation.entries) {
-      if (entry.outcome !== "copiedSource") continue;
-      if (!state.payloads.has(entry.targetRelativeDir)) throw new Error("Missing target payload");
-      state.payloads.delete(entry.sourceRelativeDir);
-      state.markers.delete(entry.targetRelativeDir);
+      if (entry.outcome === "copiedSource") {
+        if (!state.payloads.has(entry.targetRelativeDir)) throw new Error("Missing target payload");
+        if (!targetSet.has(entry.sourceRelativeDir)) {
+          state.payloads.delete(entry.sourceRelativeDir);
+        }
+        state.markers.delete(entry.targetRelativeDir);
+      }
+      state.backups.delete(entry.targetRelativeDir);
     }
   }),
 }));
@@ -149,7 +174,7 @@ const serverChapters = (): ServerChapterSummary[] => allMappings.map((mapping, i
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.stubGlobal("window", new EventTarget());
-  state.metadata.clear(); state.payloads.clear(); state.markers.clear();
+  state.metadata.clear(); state.payloads.clear(); state.backups.clear(); state.markers.clear();
   state.failPrepareResponse = false; state.failCommit = false; state.replaceCoverBeforeCommit = false;
   sqlite = new DatabaseSync(":memory:");
   for (const match of readFileSync("src-tauri/src/database.rs", "utf8").matchAll(/include_str!\("([^"]+)"\)/g)) {
@@ -703,5 +728,72 @@ describe("superseded legacy folder placeholders", () => {
     expect(numbers()).toEqual(beforeNumbers);
     expect(metadata()).toEqual(beforeMetadata);
     expect(prepareChapterStorageTransfer).not.toHaveBeenCalled();
+  });
+
+  it("reconciles overlapping server chapter shifts with inserted chapters and stays idempotent on subsequent syncs", async () => {
+    clearNovelChapters();
+    sqlite.exec("DELETE FROM work_metadata_file_cache WHERE novel_id = 7");
+    state.metadata.clear();
+    state.metadata.set(coverPath, [...oldCover]);
+    sqlite.exec(
+      "INSERT INTO chapter(id,novel_id,path,name,position,chapter_number,progress,bookmark,read_at,is_downloaded,stored_content_type,content_bytes) VALUES " +
+        "(41,7,'/ch/a','Alpha',1,'1',100,1,111,1,'html',10)," +
+        "(42,7,'/ch/b','Beta',2,'2',40,0,222,0,NULL,0)," +
+        "(43,7,'/ch/c','Gamma',3,'3',0,0,NULL,1,'html',12)",
+    );
+    state.payloads.set(directory + "/1", "alpha body");
+    state.payloads.set(directory + "/3", "gamma body");
+    await restoreWorkMetadataDirectories(db, false);
+    await flushWorkMetadata(db, {
+      novelId: 7,
+      chapters: { "1": "Alpha", "2": "Beta", "3": "Gamma" },
+    });
+    await rememberLocalBaseline();
+
+    mappings = [
+      { chapterPath: "/ch/a", from: "1", to: "3" },
+      { chapterPath: "/ch/b", from: "2", to: "4" },
+      { chapterPath: "/ch/c", from: "3", to: "5" },
+    ];
+    remote = {
+      ...remote,
+      sequence: remote.sequence + 1,
+      metadata: {
+        ...remote.metadata,
+        chapters: { "1": "Prologue 1", "2": "Prologue 2", "3": "Alpha", "4": "Beta", "5": "Gamma" },
+      },
+    };
+
+    await pull();
+
+    expect(prepareChapterStorageTransfer).toHaveBeenCalledOnce();
+    expect(numbers()).toEqual([
+      { id: 41, path: "/ch/a", chapter_number: "3", position: 3 },
+      { id: 42, path: "/ch/b", chapter_number: "4", position: 4 },
+      { id: 43, path: "/ch/c", chapter_number: "5", position: 5 },
+      { id: expect.any(Number), path: "norea-folder:1", chapter_number: "1", position: 1 },
+      { id: expect.any(Number), path: "norea-folder:2", chapter_number: "2", position: 2 },
+    ]);
+    expect([...state.payloads].sort()).toEqual([
+      [directory + "/3", "alpha body"],
+      [directory + "/5", "gamma body"],
+    ]);
+    expect(metadata().chapters).toEqual({
+      "1": "Prologue 1", "2": "Prologue 2", "3": "Alpha", "4": "Beta", "5": "Gamma",
+    });
+
+    // Subsequent catalog update with a new chapter must not re-run storage transfer or fail.
+    vi.mocked(prepareChapterStorageTransfer).mockClear();
+    remote = {
+      ...remote,
+      sequence: remote.sequence + 1,
+      metadata: {
+        ...remote.metadata,
+        chapters: { ...remote.metadata.chapters, "6": "Delta" },
+      },
+    };
+    await pull();
+    expect(prepareChapterStorageTransfer).not.toHaveBeenCalled();
+    expect(metadata().chapters["6"]).toBe("Delta");
   });
 });

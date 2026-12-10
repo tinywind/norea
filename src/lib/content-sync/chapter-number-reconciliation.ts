@@ -37,7 +37,6 @@ function validateJob(value: unknown): ServerChapterRenumberJob {
   assertSourceChapterNumberChangesSupported(job.mappings.map(mapping => ({
     chapterNumber: mapping.from, nextChapterNumber: mapping.to, nextPath: mapping.chapterPath,
   })));
-  if ([...oldNumbers].some(number => newNumbers.has(number))) throw new Error("Stored server chapter number mapping overlaps.");
   if (job.request && (job.request.operationId !== job.operationId || !job.request.expectedWorkRevision ||
       JSON.stringify(job.request.mappings) !== JSON.stringify(job.mappings))) {
     throw new Error("Stored server chapter number request does not match its mapping.");

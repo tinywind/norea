@@ -101,6 +101,16 @@ export interface SourceChapterRenumberJournal {
 
 const DECIMAL_CHAPTER_NUMBER_PATTERN = /^\d+(?:\.\d+)?$/;
 
+export const FULL_CATALOG_RENUMBER_REQUIRED_MESSAGE =
+  "Chapter numbers changed. Refresh the complete chapter list before continuing.";
+
+export class ChapterNumberReconciliationFullCatalogRequiredError extends Error {
+  constructor(message = FULL_CATALOG_RENUMBER_REQUIRED_MESSAGE) {
+    super(message);
+    this.name = "ChapterNumberReconciliationFullCatalogRequiredError";
+  }
+}
+
 export function canonicalChapterNumber(value: unknown): string | null {
   if ((typeof value !== "string" && typeof value !== "number") ||
       !DECIMAL_CHAPTER_NUMBER_PATTERN.test(String(value))) return null;
@@ -122,8 +132,7 @@ function only<T>(rows: readonly T[] | undefined): T | undefined {
   return rows?.[0];
 }
 
-/** Exact paths win. Numeric source IDs only recover old, out-of-range folder placeholders. */
-export function planSourceChapterNumberChanges(
+function collectSourceChapterNumberChanges(
   work: RenumberWork,
   stored: readonly StoredRenumberChapter[],
   incoming: readonly Pick<ChapterItem, "path" | "chapterNumber" | "sourceChapterId">[],
@@ -182,17 +191,46 @@ export function planSourceChapterNumberChanges(
       sourceRelativeDir, targetRelativeDir, isDownloaded: Boolean(matched.isDownloaded),
     });
   }
+  return changes;
+}
+
+/**
+ * Checks whether a partial or full incoming chapter slice matches any stored chapter at a
+ * different number, without validating target occupancy against chapters outside the slice.
+ */
+export function hasSourceChapterNumberChanges(
+  work: RenumberWork,
+  stored: readonly StoredRenumberChapter[],
+  incoming: readonly Pick<ChapterItem, "path" | "chapterNumber" | "sourceChapterId">[],
+): boolean {
+  return collectSourceChapterNumberChanges(work, stored, incoming).length > 0;
+}
+
+/** Exact paths win. Numeric source IDs only recover old, out-of-range folder placeholders. */
+export function planSourceChapterNumberChanges(
+  work: RenumberWork,
+  stored: readonly StoredRenumberChapter[],
+  incoming: readonly Pick<ChapterItem, "path" | "chapterNumber" | "sourceChapterId">[],
+): SourceChapterNumberChange[] {
+  const changes = collectSourceChapterNumberChanges(work, stored, incoming);
+  if (!changes.length) return [];
   assertSourceChapterNumberChangesSupported(changes);
-  const oldNumbers = new Set(changes.map(change => change.chapterNumber));
+  const changedIds = new Set(changes.map(change => change.id));
   const targets = new Set<string>();
-  const oldPaths = new Set(changes.map(change => change.sourceRelativeDir));
+  const targetDirs = new Set<string>();
   for (const change of changes) {
-    if (oldNumbers.has(change.nextChapterNumber) || oldPaths.has(change.targetRelativeDir) || targets.has(change.nextChapterNumber)) {
-      throw new Error("Chapter number changes overlap or form a cycle; no chapter numbers were changed.");
+    if (targets.has(change.nextChapterNumber) || targetDirs.has(change.targetRelativeDir)) {
+      throw new Error("Chapter number changes target the same chapter number; no chapter numbers were changed.");
     }
     targets.add(change.nextChapterNumber);
-    if (stored.some(chapter => chapter.id !== change.id &&
-      (canonicalChapterNumber(chapter.chapterNumber) === change.nextChapterNumber || chapter.path === change.nextPath))) {
+    targetDirs.add(change.targetRelativeDir);
+    if (stored.some(chapter => chapter.id !== change.id && (
+      chapter.path === change.nextPath ||
+      (!changedIds.has(chapter.id) && (
+        canonicalChapterNumber(chapter.chapterNumber) === change.nextChapterNumber ||
+        chapter.directory === change.targetRelativeDir
+      ))
+    ))) {
       throw new Error("A chapter number or path is already assigned; no chapter numbers were changed.");
     }
   }
@@ -216,7 +254,6 @@ export function assertChapterNumberMappings(mappings: readonly ChapterNumberMapp
   assertSourceChapterNumberChangesSupported(mappings.map(mapping => ({
     chapterNumber: mapping.from, nextChapterNumber: mapping.to, nextPath: mapping.chapterPath,
   })));
-  if ([...from].some(number => to.has(number))) throw new Error("Server chapter number mapping overlaps.");
 }
 
 export function planServerChapterNumberReconciliation(
@@ -225,6 +262,8 @@ export function planServerChapterNumberReconciliation(
   mappings: readonly ChapterNumberMapping[],
 ): ServerChapterNumberReconciliationPlan {
   assertChapterNumberMappings(mappings);
+  const byFrom = new Map(mappings.map(mapping => [mapping.from, mapping]));
+  const byPath = new Map(mappings.map(mapping => [mapping.chapterPath, mapping]));
   const byNumber = new Map<string, StoredRenumberChapter[]>();
   const storedByPath = new Map<string, StoredRenumberChapter[]>();
   for (const row of stored) {
@@ -250,7 +289,7 @@ export function planServerChapterNumberReconciliation(
     if (fromRow.path !== "norea-folder:" + mapping.from) continue;
     if (fromRow.isDownloaded || !fromRow.isStatelessPlaceholder) continue;
     const targetMatchesPath = toRow.path === mapping.chapterPath && (storedByPath.get(mapping.chapterPath)?.length ?? 0) === 1;
-    const targetMatchesPlaceholder = toRow.path === "norea-folder:" + mapping.to && (storedByPath.get(mapping.chapterPath)?.length ?? 0) === 0;
+    const targetMatchesPlaceholder = !byFrom.has(mapping.to) && toRow.path === "norea-folder:" + mapping.to && (storedByPath.get(mapping.chapterPath)?.length ?? 0) === 0;
     if (!targetMatchesPath && !targetMatchesPlaceholder) continue;
     const expectedSourceDir = chapterStorageRelativeDir(
       { pluginId: work.pluginId, sourceNovelId: work.sourceNovelId },
@@ -261,18 +300,27 @@ export function planServerChapterNumberReconciliation(
     supersededPlaceholderIds.push(fromRow.id);
   }
   const remaining = supersededIdSet.size ? stored.filter(row => !supersededIdSet.has(row.id)) : stored;
-  const byFrom = new Map(mappings.map(mapping => [mapping.from, mapping]));
-  const byPath = new Map(mappings.map(mapping => [mapping.chapterPath, mapping]));
+  const satisfiedFrom = new Set<string>();
+  for (const row of remaining) {
+    const pathMapping = byPath.get(row.path);
+    if (pathMapping && canonicalChapterNumber(row.chapterNumber) === pathMapping.to) {
+      satisfiedFrom.add(pathMapping.from);
+    }
+  }
   const original = new Map(remaining.map(row => [row.id, row]));
   const translated = remaining.map(row => {
     const number = canonicalChapterNumber(row.chapterNumber);
     const pathMapping = byPath.get(row.path);
-    if (pathMapping && number !== pathMapping.from && number !== pathMapping.to) {
-      throw new Error("Server chapter mapping does not match the stored chapter number.");
+    if (pathMapping) {
+      if (number !== pathMapping.from && number !== pathMapping.to) {
+        throw new Error("Server chapter mapping does not match the stored chapter number.");
+      }
+      if (number === pathMapping.to) return row;
     }
     const mapping = number === null ? undefined : byFrom.get(number);
     if (!mapping) return row;
     if (row.path !== mapping.chapterPath && row.path !== "norea-folder:" + mapping.from) {
+      if (satisfiedFrom.has(mapping.from)) return row;
       throw new Error("Server chapter mapping conflicts with a stored source path.");
     }
     return { ...row, path: mapping.chapterPath };
@@ -414,21 +462,22 @@ export function parseSourceChapterRenumberJournal(payload: string): SourceChapte
   const ids = new Set<number>();
   const sources = new Set<string>();
   const targets = new Set<string>();
+  const nextPaths = new Set<string>();
   for (const change of job.changes) {
     const from = canonicalChapterNumber(change.chapterNumber);
     const to = canonicalChapterNumber(change.nextChapterNumber);
     const root = novelStorageRelativeDir({ pluginId: job.work.pluginId, sourceNovelId: job.work.sourceNovelId });
     if (!Number.isSafeInteger(change.id) || change.id <= 0 || ids.has(change.id) ||
         typeof change.path !== "string" || !change.path || typeof change.nextPath !== "string" || !change.nextPath ||
+        nextPaths.has(change.nextPath) ||
         from === null || to === null || from === to || from !== change.chapterNumber || to !== change.nextChapterNumber ||
         change.sourceRelativeDir !== root + "/" + from || change.targetRelativeDir !== root + "/" + to ||
         typeof change.isDownloaded !== "boolean" || sources.has(change.sourceRelativeDir) || targets.has(change.targetRelativeDir)) {
       throw new Error("Stored chapter number mapping is invalid; existing files were retained.");
     }
-    ids.add(change.id); sources.add(change.sourceRelativeDir); targets.add(change.targetRelativeDir);
+    ids.add(change.id); sources.add(change.sourceRelativeDir); targets.add(change.targetRelativeDir); nextPaths.add(change.nextPath);
   }
   assertSourceChapterNumberChangesSupported(job.changes);
-  if ([...targets].some(target => sources.has(target))) throw new Error("Stored chapter number mapping overlaps.");
   if (job.preparation) validateRenumberPreparation(job, job.preparation);
   if (job.phase === "committed" && isTauriRuntime() && !job.preparation) {
     throw new Error("Committed chapter number reconciliation has no storage receipt.");

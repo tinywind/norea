@@ -355,8 +355,10 @@ async function performWorkMetadataSync({
       ) {
         continue;
       }
-      const hasRemovedChapters = Object.keys(current.metadata.chapters).some(number => !Object.hasOwn(metadata.chapters, number));
-      if (!localUnchanged && !hasRemovedChapters) continue;
+      const mayHaveChapterNumberChanges = Object.keys(current.metadata.chapters).some(
+        number => !Object.hasOwn(metadata.chapters, number) || metadata.chapters[number] !== current.metadata.chapters[number],
+      );
+      if (!localUnchanged && !mayHaveChapterNumberChanges) continue;
       const localCover = await readStoredNovelCover(current.directory, current.metadata);
       const expectedFingerprint = await workMetadataFingerprint(current.metadata, localCover);
       if (localUnchanged) {
@@ -364,7 +366,7 @@ async function performWorkMetadataSync({
       } else if (await storedNovelMetadataFingerprint(current.metadata) !== file.fingerprint) {
         continue;
       }
-      const reconciliation = !isPathMigration && hasRemovedChapters
+      const reconciliation = !isPathMigration && mayHaveChapterNumberChanges
         ? await (await import("./incoming-chapter-number-reconciliation")).prepareIncomingChapterNumberReconciliation({
           server,
           token,

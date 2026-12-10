@@ -124,6 +124,20 @@ it("rejects a receipt for a different work and retains the retry request", async
   expect(saved().request).toBeDefined();
 });
 
+it("accepts overlapping shift mappings while still rejecting duplicate targets", async () => {
+  const shiftMappings = [
+    { chapterPath: "/chapter/1", from: "1", to: "2" },
+    { chapterPath: "/chapter/2", from: "2", to: "3" },
+    { chapterPath: "/chapter/3", from: "3", to: "4" },
+  ];
+  memory.set(key, JSON.stringify({ ...initial(), mappings: shiftMappings }));
+  await reconcilePendingChapterNumbers(server, "device");
+  expect(saved()).toMatchObject({
+    status: "completed",
+    request: { operationId, expectedWorkRevision: "before", mappings: shiftMappings },
+  });
+});
+
 it("refuses a stored mapping that would merge distinct old chapter numbers", async () => {
   memory.set(key, JSON.stringify({ ...initial(), mappings: [
     { chapterPath: "/first", from: "1000", to: "1" }, { chapterPath: "/second", from: "2000", to: "1" },

@@ -253,7 +253,9 @@ export async function refreshServerNovel(
     const current = !requireNewWork
       ? await readStoredNovelMetadata(knownNovelMetadataDirectory(metadata.identity) ?? await availableNovelMetadataDirectory(metadata))
       : null;
-    const reconciliation = current && Object.keys(current.metadata.chapters).some(number => !Object.hasOwn(metadata.chapters, number))
+    const reconciliation = current && Object.keys(current.metadata.chapters).some(
+      number => !Object.hasOwn(metadata.chapters, number) || metadata.chapters[number] !== current.metadata.chapters[number],
+    )
       ? await (await import("./incoming-chapter-number-reconciliation")).prepareIncomingChapterNumberReconciliation({
         server,
         token,
