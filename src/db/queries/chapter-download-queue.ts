@@ -7,6 +7,13 @@ export interface StoredQueuedChapterDownload {
   updatedAtMs: number;
 }
 
+export interface VpnOwnedQueueChapter {
+  chapterId: number;
+  vpnPlanId?: string;
+  vpnRangeId?: string;
+  vpnBatchId?: string;
+}
+
 export async function listOrdinaryChapterDownloadJobs(): Promise<
   StoredQueuedChapterDownload[]
 > {
@@ -20,6 +27,17 @@ export async function listPendingVpnDownloadJobs(): Promise<
 > {
   return invokeDbQuery<StoredQueuedChapterDownload[]>(
     "db_download_queue_list_pending_vpn",
+  );
+}
+
+export async function listVpnOwnedChapterDownloads(
+  chapterIds: readonly number[],
+): Promise<VpnOwnedQueueChapter[]> {
+  const uniqueIds = [...new Set(chapterIds.filter((id) => Number.isSafeInteger(id) && id > 0))];
+  if (uniqueIds.length === 0) return [];
+  return invokeDbQuery<VpnOwnedQueueChapter[]>(
+    "db_download_queue_list_vpn_ownership",
+    { chapterIds: uniqueIds },
   );
 }
 

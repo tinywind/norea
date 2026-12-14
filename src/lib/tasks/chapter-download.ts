@@ -10,6 +10,7 @@ import {
   enqueueChapterDownloadQueueJobs,
   leaseChapterDownloadQueueJobs,
   listOrdinaryChapterDownloadJobs,
+  listVpnOwnedChapterDownloads,
   removeChapterDownloadQueueJobs,
   type StoredQueuedChapterDownload,
 } from "../../db/queries/chapter-download-queue";
@@ -24,7 +25,9 @@ import {
 import { withChapterDownloadWrite } from "../chapter-download-writes";
 import {
   ChapterStorageError,
+  DownloadQueueOwnershipConflictError,
   isChapterStorageError,
+  isDownloadQueueOwnershipConflictError,
   retryTransientDatabaseOperation,
   withChapterStorageOperation,
 } from "../chapter-storage-error";
@@ -278,6 +281,7 @@ interface BackendChapterDownloadRegistration {
   write: Promise<void>;
 }
 const backendChapterDownloadRegistrations = new Map<number, BackendChapterDownloadRegistration>();
+const ownershipConflictedBackendWrites = new WeakMap<Promise<void>, Set<number>>();
 const backendChapterDownloadRestorations = new Set<Set<number>>();
 const ordinaryChapterDownloadHandles = new Map<number, TaskHandle<void>>();
 const chapterDownloadHandoverCohorts = new Set<Set<number>>();
@@ -753,7 +757,9 @@ function queueBackendChapterDownloadMutation(
     .catch(() => undefined)
     .then(() => withChapterStorageOperation(context, mutation));
   void backendChapterDownloadQueueMutation.catch((error) => {
-    if (!isAbortError(error)) taskScheduler.reportDownloadFailure(error);
+    if (!isAbortError(error) && !isDownloadQueueOwnershipConflictError(error)) {
+      taskScheduler.reportDownloadFailure(error);
+    }
     console.warn(`[chapter-download] failed to ${context}:`, error);
   });
   return backendChapterDownloadQueueMutation;
@@ -842,6 +848,32 @@ function removeQueuedChapterDownloadJob(
   removeQueuedChapterDownloadJobs([job.id]);
 }
 
+async function resolveVpnOwnedChapterIds(
+  chapterIds: readonly number[],
+): Promise<Set<number>> {
+  const owned = new Set<number>();
+  const remaining: number[] = [];
+  const seen = new Set<number>();
+  for (const id of chapterIds) {
+    if (!Number.isSafeInteger(id) || id <= 0 || seen.has(id)) continue;
+    seen.add(id);
+    if (isInterceptedChapterDownloadQueued(id)) {
+      owned.add(id);
+    } else {
+      remaining.push(id);
+    }
+  }
+  if (remaining.length > 0 && isTauriRuntime()) {
+    const stored = await retryTransientDatabaseOperation(() =>
+      listVpnOwnedChapterDownloads(remaining),
+    );
+    for (const row of stored) {
+      owned.add(row.chapterId);
+    }
+  }
+  return owned;
+}
+
 function queueChapterDownloadJobs(jobs: Iterable<ChapterDownloadJob>, ownerId: string): Promise<void> {
   if (!isTauriRuntime()) return Promise.resolve();
   const recoveryPolicy = getDownloadRecoveryPolicy();
@@ -849,6 +881,7 @@ function queueChapterDownloadJobs(jobs: Iterable<ChapterDownloadJob>, ownerId: s
   for (const job of jobs) {
     const queuedJob = normalizeQueuedChapterDownloadJob(job);
     if (!queuedJob) continue;
+    if (isInterceptedChapterDownloadQueued(queuedJob.id)) continue;
     const status = getChapterDownloadStatus(queuedJob.id);
     if (status?.kind === "queued" || status?.kind === "running") continue;
     jobsById.set(queuedJob.id, queuedJob);
@@ -856,11 +889,36 @@ function queueChapterDownloadJobs(jobs: Iterable<ChapterDownloadJob>, ownerId: s
   const queuedJobs = [...jobsById.values()];
   if (queuedJobs.length === 0) return Promise.resolve();
   const finishQueueWrite = beginChapterDownloadQueueWrite(jobsById.keys());
-  const write = queueBackendChapterDownloadMutation("queue chapter downloads", async () => {
+  let write!: Promise<void>;
+  write = queueBackendChapterDownloadMutation("queue chapter downloads", async () => {
     const pending = queuedJobs.filter((job) => pendingBackendChapterDownloadJobsById.get(job.id) === job);
+    let activePending = pending;
     try {
-      await enqueueBackendChapterDownloadJobs(pending, recoveryPolicy);
-      const discarded = pending.filter((job) => pendingBackendChapterDownloadJobsById.get(job.id) !== job);
+      try {
+        await enqueueBackendChapterDownloadJobs(pending, recoveryPolicy);
+      } catch (error) {
+        if (!isDownloadQueueOwnershipConflictError(error)) throw error;
+        const owned = await listVpnOwnedChapterDownloads(pending.map((job) => job.id));
+        const vpnOwnedIds = new Set(owned.map((row) => row.chapterId));
+        if (vpnOwnedIds.size === 0) {
+          throw new DownloadQueueOwnershipConflictError(error);
+        }
+        ownershipConflictedBackendWrites.set(write, vpnOwnedIds);
+        for (const id of vpnOwnedIds) {
+          if (pendingBackendChapterDownloadJobsById.get(id) && pending.some((job) => job.id === id)) {
+            pendingBackendChapterDownloadJobsById.delete(id);
+          }
+          if (backendChapterDownloadRegistrations.get(id)?.ownerId === ownerId) {
+            backendChapterDownloadRegistrations.delete(id);
+          }
+        }
+        activePending = pending.filter((job) => !vpnOwnedIds.has(job.id));
+        if (activePending.length === 0) {
+          throw new DownloadQueueOwnershipConflictError(error);
+        }
+        await enqueueBackendChapterDownloadJobs(activePending, recoveryPolicy);
+      }
+      const discarded = activePending.filter((job) => pendingBackendChapterDownloadJobsById.get(job.id) !== job);
       if (discarded.length > 0) {
         await removeBackendChapterDownloadJobs(discarded.map((job) => job.id));
         downloadRecovery.forget(
@@ -1412,6 +1470,9 @@ function enqueueChapterDownloadForExecutor(
           signal.throwIfAborted();
           if (waitForBackendQueue) {
             await abortableStep(signal, backendQueueWrite ?? waitForChapterDownloadQueueMutations());
+            if (backendQueueWrite && ownershipConflictedBackendWrites.get(backendQueueWrite)?.has(job.id)) {
+              throw new DownloadQueueOwnershipConflictError();
+            }
           }
           await waitForChapterStorageOperation(job.pluginId, signal);
           signal.throwIfAborted();
@@ -1832,6 +1893,10 @@ function enqueueChapterDownloadForExecutor(
       if (!isTaskUserCancelledError(error) && [...chapterDownloadHandoverCohorts].some(cohort => cohort.has(job.id))) return;
       if (shouldKeepQueuedChapterDownloadJobAfterRejection(error)) return;
       if (!options.vpnWorker && isTauriRuntime()) {
+        if (isDownloadQueueOwnershipConflictError(error)) {
+          removeQueuedChapterDownloadJob(job, queueOwnerId);
+          return;
+        }
         if (isTaskUserCancelledError(error)) forgetFailures([job.id]);
         else if (!isAbortError(error)) {
           const currentJob = latestChapterPath ? chapterDownloadStorageJob(job, latestChapterPath) : job;
@@ -2045,7 +2110,7 @@ export async function retryFailedChapterDownloads(chapterIds: readonly number[])
   const failures = getChapterDownloadFailureSnapshot().filter(
     (row) => wanted.has(row.chapterId) && !isServerChapterMissingWithoutSourceFailure(row.messageSummary),
   );
-  const parsedJobs = failures
+  const candidateJobs = failures
     .map((row) => {
       const job = failedChapterDownloadJob(row.jobJson);
       return job && isServerChapterMissingFailure(row.messageSummary)
@@ -2053,6 +2118,8 @@ export async function retryFailedChapterDownloads(chapterIds: readonly number[])
         : job;
     })
     .filter((job): job is ChapterDownloadJob => job !== null);
+  const vpnOwnedIds = await resolveVpnOwnedChapterIds(candidateJobs.map((job) => job.id));
+  const parsedJobs = candidateJobs.filter((job) => !vpnOwnedIds.has(job.id));
   const parsedRepairJobs = failures
     .map((row) => failedChapterMediaRepairJob(row.jobJson))
     .filter((job): job is ChapterMediaRepairJob => job !== null);
@@ -2475,11 +2542,27 @@ export function enqueueChapterDownloadBatch({
   }
   const batchId = makeChapterDownloadBatchId();
   const recoveryPolicy = persist ? getDownloadRecoveryPolicy() : undefined;
-  const batchJobs = Array.isArray(jobs) ? jobs : null;
+  const rawBatchJobs = Array.isArray(jobs) ? jobs : null;
+  const batchJobs = persist && rawBatchJobs
+    ? rawBatchJobs.filter((job) => !isInterceptedChapterDownloadQueued(job.id))
+    : rawBatchJobs;
+  if (persist && batchJobs && batchJobs.length === 0) {
+    return {
+      id: batchId,
+      materialized: Promise.resolve(),
+      promise: Promise.resolve({ cancelled: 0, failed: 0, succeeded: 0, total: 0 }),
+    };
+  }
+  const effectiveJobs = batchJobs ?? jobs;
   if (!persist && batchJobs && batchJobs.length > 0) {
     downloadRecovery.restore(batchJobs);
   }
-  const total = normalizeChapterDownloadBatchTotal(jobs, requestedTotal);
+  const total = normalizeChapterDownloadBatchTotal(
+    effectiveJobs,
+    batchJobs && rawBatchJobs && batchJobs.length !== rawBatchJobs.length
+      ? batchJobs.length
+      : requestedTotal,
+  );
   const windowSize = normalizeChapterDownloadBatchWindowSize(
     requestedWindowSize,
   );
@@ -2525,6 +2608,10 @@ export function enqueueChapterDownloadBatch({
       settleChapterDownloadBatchJob(batchId, job.id, "cancelled");
       return null;
     }
+    if (persist && isInterceptedChapterDownloadQueued(job.id)) {
+      settleChapterDownloadBatchJob(batchId, job.id, "cancelled");
+      return null;
+    }
     chapterDownloadBatchStates
       .get(batchId)
       ?.materializedChapterIds.add(job.id);
@@ -2555,7 +2642,9 @@ export function enqueueChapterDownloadBatch({
           settleChapterDownloadBatchJob(
             batchId,
             job.id,
-            isAbortError(error) ? "cancelled" : "failed",
+            isAbortError(error) || isDownloadQueueOwnershipConflictError(error)
+              ? "cancelled"
+              : "failed",
           );
         },
       );
@@ -2563,7 +2652,9 @@ export function enqueueChapterDownloadBatch({
       settleChapterDownloadBatchJob(
         batchId,
         job.id,
-        isAbortError(error) ? "cancelled" : "failed",
+        isAbortError(error) || isDownloadQueueOwnershipConflictError(error)
+          ? "cancelled"
+          : "failed",
       );
       return null;
     }
@@ -2580,7 +2671,7 @@ export function enqueueChapterDownloadBatch({
       }
     }))
     : runBoundedTaskBatch({
-      items: jobs,
+      items: effectiveJobs,
       windowSize,
       materializeBatch: taskScheduler.batch.bind(taskScheduler),
       shouldContinue: () =>

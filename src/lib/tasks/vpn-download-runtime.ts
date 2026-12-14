@@ -1044,8 +1044,8 @@ function enqueueSingleChapter(job: ChapterDownloadJob): TaskHandle<void> | null 
   const existingPlanIds = new Set(coordinator.getPlans().filter(plan => plan.ranges.some(range =>
     range.phase !== "cancelled" && range.selectedChapterIds.slice(range.checkpoint).includes(job.id))).map(plan => plan.id));
   const batch = enqueueBatch({ jobs: [job], title: job.novelName ?? job.title });
-  if (!batch) return null;
-  const owner = batches.get(batch.id);
+  if (!batch && !observing) return null;
+  const owner = batch ? batches.get(batch.id) : undefined;
   const id = `vpn-chapter-${crypto.randomUUID()}`;
   let resolve!: () => void, reject!: (error: unknown) => void;
   const promise = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
@@ -1059,22 +1059,27 @@ function enqueueSingleChapter(job: ChapterDownloadJob): TaskHandle<void> | null 
   const cancelled = () => new DOMException("Chapter download cancelled.", "AbortError");
   const check = () => {
     for (const plan of coordinator.getPlans()) {
-      if (!owner?.planIds.has(plan.id) && !existingPlanIds.has(plan.id)) continue;
+      if (batch && !owner?.planIds.has(plan.id) && !existingPlanIds.has(plan.id)) continue;
       for (const range of plan.ranges) {
         const index = range.selectedChapterIds.indexOf(job.id);
         if (index < 0) continue;
-        if (range.checkpoint > index) finish();
-        else if (range.phase === "cancelled") finish(cancelled());
+        if (range.checkpoint > index) { finish(); return; }
+        if (range.phase === "cancelled") { finish(cancelled()); return; }
       }
+    }
+    if (!batch && !ownedUnfinishedChapterIds.has(job.id)) {
+      finish(cancelled());
     }
   };
   unsubscribe = subscribeVpnDownloadRuntime(check);
   chapterObservers.set(id, () => {
-    if (!observing) cancelBatch(batch.id);
+    if (!observing && batch) cancelBatch(batch.id);
     finish(cancelled());
   });
-  void batch.materialized.catch(finish);
-  void batch.promise.then(result => { if (result.cancelled && !settled) finish(cancelled()); else check(); }, finish);
+  if (batch) {
+    void batch.materialized.catch(finish);
+    void batch.promise.then(result => { if (result.cancelled && !settled) finish(cancelled()); else check(); }, finish);
+  }
   void promise.catch(() => undefined);
   check();
   return { id, promise };

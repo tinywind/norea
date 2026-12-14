@@ -3199,4 +3199,53 @@ describe("automatic VPN candidate discovery tracking", () => {
       await runtime.cancelVpnDownloadRun().catch(() => undefined);
     }
   });
+
+  it("observes an already VPN-owned chapter during an interrupted run instead of falling through to ordinary enqueue", async () => {
+    const storedPlan: VpnDownloadPlan = {
+      id: "plan-interrupted-observe",
+      batchId: "batch-interrupted",
+      pluginId: "source-test",
+      novelId: 10,
+      title: "Work",
+      mode: "single",
+      policies: { captcha: "pause", cloudflare: "pause" },
+      createdAt: 1,
+      revision: 0,
+      ranges: [
+        {
+          id: "plan-interrupted-observe-0",
+          startChapterId: 8,
+          endChapterId: 8,
+          chapterIds: [8],
+          selectedChapterIds: [8],
+          profileId: null,
+          profileHash: null,
+          checkpoint: 0,
+          phase: "paused",
+          userPaused: false,
+          pauseReason: "chapter-failed",
+          attemptedProfileIds: [],
+          attemptProfileId: null,
+          generation: 1,
+          challenge: null,
+        },
+      ],
+    };
+    boundary.plans.set(storedPlan.id, storedPlan);
+    boundary.jobs = [
+      { ...jobs[0]!, batchId: storedPlan.batchId, vpnBatchId: storedPlan.batchId, vpnPlanId: storedPlan.id, vpnRangeId: "plan-interrupted-observe-0" },
+    ];
+    const runtime = await import("./vpn-download-runtime");
+    const { interceptChapterDownload } = await import("./chapter-download-batch-interceptor");
+    await runtime.initializeVpnDownloadRuntime();
+    expect(runtime.getVpnDownloadRuntimeSnapshot().run?.status).toBe("interrupted");
+
+    const intercepted = interceptChapterDownload(jobs[0]!);
+    expect(intercepted).not.toBeNull();
+    expect(intercepted!.id).toMatch(/^vpn-chapter-/);
+
+    // Cancelling the plan settles the observer as cancelled without affecting other queues.
+    await runtime.cancelVpnDownloadRun();
+    await expect(intercepted!.promise).rejects.toMatchObject({ name: "AbortError" });
+  });
 });

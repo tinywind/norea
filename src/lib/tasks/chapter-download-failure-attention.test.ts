@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { StoredChapterDownloadFailure } from "../../db/queries/chapter-download-failure";
+import type { VpnDownloadPlan } from "./vpn-download-types";
 import { chapterDownloadFailureAttention } from "./chapter-download-failure-attention";
 
 function row(chapterId: number, patch: Partial<StoredChapterDownloadFailure> = {}): StoredChapterDownloadFailure {
@@ -72,4 +73,47 @@ it("groups legacy transient incomplete-media rows as media-incomplete with repai
     ["media-incomplete", "repair", [1, 2]],
     ["transient", "retry", [3]],
   ]);
+});
+
+it("routes failure rows owned by an active VPN plan to that VPN range even when jobJson lacks VPN fields", () => {
+  const plan = {
+    id: "plan-live",
+    batchId: "batch-live",
+    pluginId: "source",
+    novelId: 10,
+    title: "Novel",
+    mode: "parallel",
+    policies: { captcha: "pause", cloudflare: "pause" },
+    createdAt: 1,
+    revision: 0,
+    ranges: [
+      {
+        id: "plan-live-0",
+        startChapterId: 1,
+        endChapterId: 2,
+        chapterIds: [1, 2],
+        selectedChapterIds: [1, 2],
+        profileId: null,
+        profileHash: null,
+        checkpoint: 1,
+        phase: "paused",
+        userPaused: false,
+        pauseReason: "chapter-failed",
+        attemptedProfileIds: [],
+        attemptProfileId: null,
+        generation: 1,
+        challenge: null,
+      },
+    ],
+  } as VpnDownloadPlan;
+  const [group] = chapterDownloadFailureAttention(
+    [
+      row(1), // already past checkpoint (index 0 < checkpoint 1), so not owned by range
+      row(2), // unfinished in plan-live-0 even though jobJson has no vpnPlanId
+      row(3),
+    ],
+    [plan],
+  ).groups;
+  expect(group?.chapterIds).toEqual([1, 2, 3]);
+  expect(group?.vpnRanges).toEqual([{ planId: "plan-live", rangeId: "plan-live-0" }]);
 });

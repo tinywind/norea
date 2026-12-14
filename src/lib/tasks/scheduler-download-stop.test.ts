@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChapterMediaFinalizationError, ChapterMediaIncompleteError } from "../chapter-media/errors";
-import { ChapterStorageError } from "../chapter-storage-error";
+import { ChapterStorageError, DownloadQueueOwnershipConflictError } from "../chapter-storage-error";
 import { PluginVpnUnavailableError } from "../plugin-vpn/traffic";
 import { DownloadRecoveryHoldError } from "./download-recovery";
 import { TaskScheduler } from "./scheduler";
@@ -356,5 +356,125 @@ describe("download error stop policy", () => {
     expect(sourceBRuns).toEqual(["b-1", "b-2"]);
     expect(scheduler.getSnapshot().pausedSourceIds).toEqual([source.id]);
     expect(blockedA).not.toHaveBeenCalled();
+  });
+
+  it("never halts global or sibling downloads on a VPN download ownership conflict", async () => {
+    vi.useFakeTimers();
+    const scheduler = new TaskScheduler();
+    schedulers.push(scheduler);
+    const conflict = new DownloadQueueOwnershipConflictError(
+      new Error("download queue: upsert job: encountered unexpected or invalid data: ordinary enqueue cannot overwrite VPN download ownership"),
+    );
+
+    const conflicting = scheduler.enqueueSource({
+      kind: "chapter.download",
+      title: "Conflicting VPN chapter",
+      source,
+      run: async () => { throw conflict; },
+    });
+    void conflicting.promise.catch(() => undefined);
+
+    const siblingSameSource = vi.fn(async () => "same-ok");
+    const same = scheduler.enqueueSource({
+      kind: "chapter.download",
+      title: "Same source ordinary chapter",
+      source,
+      run: siblingSameSource,
+    });
+    const otherSourceRun = vi.fn(async () => "other-ok");
+    const other = scheduler.enqueueSource({
+      kind: "chapter.download",
+      title: "Other source ordinary chapter",
+      source: { id: "source-b", name: "Source B" },
+      run: otherSourceRun,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(same.promise).resolves.toBe("same-ok");
+    await expect(other.promise).resolves.toBe("other-ok");
+    expect(siblingSameSource).toHaveBeenCalledOnce();
+    expect(otherSourceRun).toHaveBeenCalledOnce();
+    expect(scheduler.getSnapshot().sourceQueuesPaused).toBe(false);
+    expect(scheduler.getDownloadFailureStops()).toEqual({ sourceErrors: {} });
+  });
+
+  it("does not starve another source off a shared pool executor when the previous owner is paused", async () => {
+    vi.useFakeTimers();
+    const scheduler = new TaskScheduler({ sourceForegroundConcurrency: 1, sourceQueuesPaused: false });
+    schedulers.push(scheduler);
+    const sourceB = { id: "source-b", name: "Source B" };
+
+    const a1 = scheduler.enqueueSource({
+      kind: "chapter.download",
+      title: "A 1",
+      source,
+      run: async () => { throw new Error("HTTP 403 Forbidden"); },
+    });
+    void a1.promise.catch(() => undefined);
+    const a2Run = vi.fn(async () => "a2");
+    const a2 = scheduler.enqueueSource({
+      kind: "chapter.download",
+      title: "A 2",
+      source,
+      run: a2Run,
+    });
+    void a2.promise.catch(() => undefined);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(scheduler.getSnapshot().pausedSourceIds).toEqual([source.id]);
+
+    const b1Run = vi.fn(async () => "b1");
+    const b1 = scheduler.enqueueSource({
+      kind: "chapter.download",
+      title: "B 1",
+      source: sourceB,
+      run: b1Run,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(b1.promise).resolves.toBe("b1");
+    expect(b1Run).toHaveBeenCalledOnce();
+    expect(a2Run).not.toHaveBeenCalled();
+  });
+
+  it("resumes paused ordinary tasks cleanly after lifting a global storage stop", async () => {
+    vi.useFakeTimers();
+    const scheduler = new TaskScheduler({ sourceForegroundConcurrency: 1, sourceQueuesPaused: false });
+    schedulers.push(scheduler);
+    const sourceB = { id: "source-b", name: "Source B" };
+    let attempts = 0;
+
+    const work = scheduler.enqueueSource({
+      kind: "chapter.download",
+      title: "Ordinary chapter",
+      source: sourceB,
+      serverLane: true,
+      canCompleteWithoutSourceAccess: true,
+      run: async (context) => {
+        if (context.executor?.startsWith("server:")) {
+          context.tryStartSourceAccess?.();
+          return;
+        }
+        attempts += 1;
+        if (attempts === 1) {
+          await new Promise<void>((_resolve, reject) => {
+            context.signal.addEventListener("abort", () => reject(context.signal.reason), { once: true });
+          });
+        }
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toBe(1);
+
+    scheduler.reportDownloadFailure(new ChapterStorageError("Write chapter", new Error("No space left on device")));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(scheduler.getSnapshot().sourceQueuesPaused).toBe(true);
+    expect(scheduler.getTask(work.id)?.status).toBe("queued");
+
+    expect(scheduler.resumeSourceQueue()).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(work.promise).resolves.toBeUndefined();
+    expect(attempts).toBe(2);
   });
 });

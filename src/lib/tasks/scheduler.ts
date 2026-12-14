@@ -51,6 +51,7 @@ import {
   canUsePoolExecutorForImmediateInteraction,
 } from "./executor-policy";
 import { isAbortError } from "../abort";
+import { isDownloadQueueOwnershipConflictError } from "../chapter-storage-error";
 import { LOCAL_PLUGIN_ID } from "../plugins/types";
 import { isNetworkUnavailableError } from "../network";
 import { isAndroidRuntime } from "../tauri-runtime";
@@ -1485,6 +1486,7 @@ export class TaskScheduler {
     if (
       isAbortError(error) ||
       isDownloadRecoveryNextProfile(error) ||
+      isDownloadQueueOwnershipConflictError(error) ||
       ((isHttpNotFoundError(error) || isSkippableIncompleteMediaFailure(error)) && !isDownloadRecoveryHold(error))
     ) {
       return;
@@ -2176,8 +2178,29 @@ export class TaskScheduler {
     return this.sourceExecutors.canUseExecutor(
       entry.record.source?.id,
       executorId,
-      (sourceId) => this.hasQueuedSource(sourceId),
+      (sourceId) => this.hasRunnableQueuedPoolSource(sourceId),
     );
+  }
+
+  private hasRunnableQueuedPoolSource(sourceId: string): boolean {
+    const queue = this.sourceQueues.get(sourceId);
+    if (!queue) return false;
+    for (const id of queue) {
+      const entry = this.entries.get(id);
+      if (
+        entry?.record.status === "queued" &&
+        !entry.spec.vpnWorker &&
+        !this.awaitsServerLane(entry) &&
+        !shouldUseImmediateExecutor(entry) &&
+        !usesSearchExecutor(entry) &&
+        this.canStartSourceTask(entry, { allowActiveSource: true }) &&
+        !this.isSourceQueuePaused(entry) &&
+        !(this.isSourceAccessBlocked(entry) && !this.canRunBeforeSourceGates(entry))
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private hasQueuedSource(sourceId: string): boolean {

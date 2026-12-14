@@ -6,7 +6,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DownloadFailureStops } from "../../lib/tasks/download-failure-stop";
 import type { TaskSnapshot } from "../../lib/tasks/task-types";
 
-const mocks = vi.hoisted(() => ({ resume: vi.fn(), navigate: vi.fn(), direct: false, pending: null as string | null, busy: { current: false } }));
+const mocks = vi.hoisted(() => ({
+  resume: vi.fn(),
+  resumeVpnRun: vi.fn(),
+  vpnRunStatus: undefined as string | undefined,
+  navigate: vi.fn(),
+  direct: false,
+  pending: null as string | null,
+  busy: { current: false },
+}));
 vi.mock("react", async original => {
   const react = await original<typeof import("react")>();
   return { ...react,
@@ -16,6 +24,12 @@ vi.mock("react", async original => {
 });
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => mocks.navigate }));
 vi.mock("../../lib/tasks/chapter-download", () => ({ resumeChapterDownloadQueueAfterFailure: mocks.resume }));
+vi.mock("../../lib/tasks/vpn-download-runtime", () => ({
+  getVpnDownloadRuntimeSnapshot: () => ({
+    run: mocks.vpnRunStatus ? { status: mocks.vpnRunStatus } : null,
+  }),
+  resumeVpnDownloadRun: mocks.resumeVpnRun,
+}));
 vi.mock("../../lib/tasks/scheduler", () => ({ taskScheduler: { resumeSourceQueue: vi.fn() } }));
 vi.mock("../../lib/plugins/manager", () => ({ pluginManager: { getPlugin: (id: string) => id === "installed" ? { name: "Installed source" } : undefined } }));
 vi.mock("../../i18n", async original => {
@@ -44,7 +58,15 @@ function elements(node: ReactNode): ReactElement<Props>[] {
   const element = node as ReactElement<Props>;
   return [element, ...elements(element.props.children)];
 }
-beforeEach(() => { vi.clearAllMocks(); mocks.resume.mockReset().mockResolvedValue(true); mocks.direct = false; mocks.pending = null; mocks.busy = { current: false }; });
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.resume.mockReset().mockResolvedValue(true);
+  mocks.resumeVpnRun.mockReset().mockResolvedValue(undefined);
+  mocks.vpnRunStatus = undefined;
+  mocks.direct = false;
+  mocks.pending = null;
+  mocks.busy = { current: false };
+});
 afterEach(() => { vi.restoreAllMocks(); });
 
 it("stays hidden when a snapshot has no failure stop", () => {
@@ -122,4 +144,20 @@ it("opens the error policy row while preserving a history entry back to download
     section: "downloads", label: "Access denied (403)",
   });
   expect(mocks.resume).not.toHaveBeenCalled();
+});
+
+it("resumes a paused VPN run after lifting a global failure stop without starting an interrupted run", async () => {
+  mocks.vpnRunStatus = "paused";
+  const pausedView = direct(snapshot({ sourceErrors: {}, globalError: "Disk is full" }));
+  await elements(pausedView).find(element => element.props.label === "Resume downloads")!.props.onClick!();
+  expect(mocks.resume).toHaveBeenCalledExactlyOnceWith();
+  expect(mocks.resumeVpnRun).toHaveBeenCalledOnce();
+
+  mocks.resume.mockClear();
+  mocks.resumeVpnRun.mockClear();
+  mocks.vpnRunStatus = "interrupted";
+  const interruptedView = direct(snapshot({ sourceErrors: {}, globalError: "Disk is full" }));
+  await elements(interruptedView).find(element => element.props.label === "Resume downloads")!.props.onClick!();
+  expect(mocks.resume).toHaveBeenCalledExactlyOnceWith();
+  expect(mocks.resumeVpnRun).not.toHaveBeenCalled();
 });

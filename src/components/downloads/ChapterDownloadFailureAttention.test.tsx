@@ -3,6 +3,7 @@ import { load } from "cheerio";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { StoredChapterDownloadFailure } from "../../db/queries/chapter-download-failure";
+import type { VpnDownloadPlan } from "../../lib/tasks/vpn-download-types";
 import type { IconButton } from "../IconButton";
 import type { OverflowMenu } from "../ui/OverflowMenu";
 
@@ -49,10 +50,10 @@ function row(chapterId: number, patch: Partial<StoredChapterDownloadFailure>): S
   };
 }
 
-function render() {
+function render(vpnPlans?: readonly VpnDownloadPlan[]) {
   state.menus = [];
   state.buttons = [];
-  return load(renderToStaticMarkup(<MantineProvider><ChapterDownloadFailureAttention /><ChapterDownloadRetryingStatus /></MantineProvider>));
+  return load(renderToStaticMarkup(<MantineProvider><ChapterDownloadFailureAttention vpnPlans={vpnPlans} /><ChapterDownloadRetryingStatus /></MantineProvider>));
 }
 
 function buttonLabels($: ReturnType<typeof load>, selector: string): string[] {
@@ -148,4 +149,50 @@ it("batches VPN range resumes when retrying a chapter failure group", async () =
     { planId: "plan-1", rangeId: "r-2" },
     { planId: "plan-2", rangeId: "r-3" },
   ]);
+});
+
+it("resumes live VPN plan ranges for failure rows whose stored jobJson lacked VPN ownership fields", async () => {
+  state.rows = [
+    row(31, { jobJson: JSON.stringify({ id: 31, pluginId: "foo", chapterPath: "/31", title: "Ch 31" }) }),
+  ];
+  const livePlans = [
+    {
+      id: "plan-live",
+      batchId: "batch-live",
+      pluginId: "foo",
+      novelId: 7,
+      title: "Work",
+      mode: "parallel",
+      policies: { captcha: "pause", cloudflare: "pause" },
+      createdAt: 1,
+      revision: 0,
+      ranges: [
+        {
+          id: "plan-live-0",
+          startChapterId: 31,
+          endChapterId: 31,
+          chapterIds: [31],
+          selectedChapterIds: [31],
+          profileId: null,
+          profileHash: null,
+          checkpoint: 0,
+          phase: "paused",
+          userPaused: false,
+          pauseReason: "chapter-failed",
+          attemptedProfileIds: [],
+          attemptProfileId: null,
+          generation: 1,
+          challenge: null,
+        },
+      ],
+    },
+  ] as VpnDownloadPlan[];
+  render(livePlans);
+  const retryButton = state.buttons.find(button => button.label === "Retry all")!;
+  await retryButton.onClick?.({} as never);
+  expect(state.retryChapters).toHaveBeenCalledExactlyOnceWith([31]);
+  expect(state.resumeRanges).toHaveBeenCalledExactlyOnceWith([
+    { planId: "plan-live", rangeId: "plan-live-0" },
+  ]);
+  expect(state.forget).toHaveBeenCalledExactlyOnceWith([31]);
 });

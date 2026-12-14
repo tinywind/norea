@@ -1020,7 +1020,7 @@ function NeedsAttentionSection({
       ))}
       <DownloadFailureStopNotice snapshot={snapshot} />
       {active ? <VpnDownloadAttention snapshot={vpn} /> : null}
-      {active ? <ChapterDownloadFailureAttention /> : null}
+      {active ? <ChapterDownloadFailureAttention vpnPlans={vpn.plans} /> : null}
       {active ? <DownloadGoalAttention /> : null}
       {active ? <BackupFolderAttention /> : null}
     </section>
