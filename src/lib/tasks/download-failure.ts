@@ -3,7 +3,10 @@ import {
   isTransientMediaHttpStatus,
   isTransientMediaNetworkError,
 } from "../chapter-media/errors";
-import { isTransientDatabaseContentionError } from "../chapter-storage-error";
+import {
+  isDownloadQueueOwnershipConflictError,
+  isTransientDatabaseContentionError,
+} from "../chapter-storage-error";
 import type { ChapterMediaFailure } from "../chapter-media/types";
 import type { CHAPTER_DOWNLOAD_FAILURE_CLASSES } from "../../db/schema";
 import { describeError } from "../errors";
@@ -225,6 +228,9 @@ export function classifyDownloadFailure(error: unknown): DownloadFailure {
 
   if (isTransientDatabaseContentionError(error)) {
     return failure("transient");
+  }
+  if (isDownloadQueueOwnershipConflictError(error)) {
+    return failure("content");
   }
   if (
     (errorCode(error) === "chapter-storage-failed" || errorCode(error) === "chapter-media-finalization-failed") &&

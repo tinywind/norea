@@ -5,6 +5,7 @@ import { useTranslation } from "../../i18n";
 import { pluginManager } from "../../lib/plugins/manager";
 import { describeError } from "../../lib/errors";
 import { resumeChapterDownloadQueueAfterFailure } from "../../lib/tasks/chapter-download";
+import { getVpnDownloadRuntimeSnapshot, resumeVpnDownloadRun } from "../../lib/tasks/vpn-download-runtime";
 import { redactUrlsForLog } from "../../lib/url-log";
 import type { TaskSnapshot } from "../../lib/tasks/task-types";
 import { IconButton } from "../IconButton";
@@ -24,8 +25,14 @@ export function DownloadFailureStopNotice({ snapshot }: {
     busy.current = true;
     setPending(sourceId === undefined ? "global" : `source:${sourceId}`);
     try {
-      if (sourceId === undefined) await resumeChapterDownloadQueueAfterFailure();
-      else await resumeChapterDownloadQueueAfterFailure(sourceId);
+      if (sourceId === undefined) {
+        if (!await resumeChapterDownloadQueueAfterFailure()) return;
+        if (getVpnDownloadRuntimeSnapshot().run?.status === "paused") {
+          await resumeVpnDownloadRun();
+        }
+      } else {
+        await resumeChapterDownloadQueueAfterFailure(sourceId);
+      }
     } catch (error) {
       console.warn("[chapter-download] failed to resume queue:", redactUrlsForLog(describeError(error)));
     } finally {

@@ -16,6 +16,7 @@ import type { DownloadFailureClass } from "../../lib/tasks/download-failure";
 import { useChapterDownloadFailureSnapshot } from "../../lib/tasks/hooks";
 import { enqueueOpenSiteTask } from "../../lib/tasks/source-tasks";
 import { resumeVpnDownloadRanges } from "../../lib/tasks/vpn-download-runtime";
+import type { VpnDownloadPlan } from "../../lib/tasks/vpn-download-types";
 
 const MESSAGE_KEYS: Readonly<Record<DownloadFailureClass, TranslationKey>> = {
   transient: "downloads.failures.transient",
@@ -89,13 +90,17 @@ function renderFailureHeading(
 }
 
 /** Needs attention lines for persisted chapter failures, with recovery and record removal actions per group. */
-export function ChapterDownloadFailureAttention() {
+export function ChapterDownloadFailureAttention({
+  vpnPlans,
+}: {
+  vpnPlans?: readonly VpnDownloadPlan[];
+} = {}) {
   const { locale, t } = useTranslation();
   const rows = useChapterDownloadFailureSnapshot();
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<{ key: string; message: string } | null>(null);
   const busy = useRef(false);
-  const attention = chapterDownloadFailureAttention(rows);
+  const attention = chapterDownloadFailureAttention(rows, vpnPlans);
   if (attention.groups.length === 0) return null;
 
   async function act(pendingKey: string, groupKey: string, action: () => Promise<void>): Promise<void> {

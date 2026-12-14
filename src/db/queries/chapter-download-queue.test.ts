@@ -13,6 +13,7 @@ import {
   leaseChapterDownloadQueueJobs,
   listOrdinaryChapterDownloadJobs,
   listPendingVpnDownloadJobs,
+  listVpnOwnedChapterDownloads,
   removeChapterDownloadQueueJobs,
   setPendingVpnDownloadJobsPaused,
 } from "./chapter-download-queue";
@@ -191,6 +192,22 @@ describe("chapter-download-queue IPC boundary", () => {
       3,
       "chapter_download_queue_lease",
       { limit: 5, excludedPluginIds: ["blocked"], excludedChapterIds: [1] },
+    );
+  });
+
+  it("queries VPN queue ownership with deduplicated positive chapter IDs", async () => {
+    await expect(listVpnOwnedChapterDownloads([])).resolves.toEqual([]);
+    await expect(listVpnOwnedChapterDownloads([0, -3])).resolves.toEqual([]);
+    expect(mockedInvoke).not.toHaveBeenCalled();
+
+    const owned = [
+      { chapterId: 10, vpnPlanId: "plan-1", vpnRangeId: "range-1", vpnBatchId: "run-1" },
+    ];
+    mockedInvoke.mockResolvedValueOnce(owned);
+    await expect(listVpnOwnedChapterDownloads([10, 11, 10, -1])).resolves.toEqual(owned);
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "db_download_queue_list_vpn_ownership",
+      { chapterIds: [10, 11] },
     );
   });
 });

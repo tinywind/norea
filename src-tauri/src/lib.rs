@@ -303,6 +303,7 @@ pub fn run() {
             db::chapter::db_novel_sync_from_source,
             db::download::db_download_queue_list_ordinary,
             db::download::db_download_queue_list_pending_vpn,
+            db::download::db_download_queue_list_vpn_ownership,
             db::download::db_download_queue_enqueue_pending_vpn,
             db::download::db_download_queue_adopt_ordinary,
             db::download::db_download_queue_cancel_pending_vpn_batch,

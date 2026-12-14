@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vitest";
 import {
   ChapterStorageError,
+  DownloadQueueOwnershipConflictError,
+  isDownloadQueueOwnershipConflictError,
   isTransientDatabaseContentionError,
   retryTransientDatabaseOperation,
   withChapterStorageOperation,
@@ -107,4 +109,28 @@ it("aborts transient retry backoff immediately when cancelled", async () => {
 
   await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   expect(access).toHaveBeenCalledTimes(1);
+});
+
+it("recognizes VPN download ownership conflicts and never wraps them as ChapterStorageError", async () => {
+  const raw = new Error(
+    "download queue: upsert job: encountered unexpected or invalid data: ordinary enqueue cannot overwrite VPN download ownership",
+  );
+  const typed = new DownloadQueueOwnershipConflictError(raw);
+  const wrapped = new ChapterStorageError("queue chapter downloads", raw);
+
+  expect(isDownloadQueueOwnershipConflictError(raw)).toBe(true);
+  expect(isDownloadQueueOwnershipConflictError(typed)).toBe(true);
+  expect(isDownloadQueueOwnershipConflictError(wrapped)).toBe(true);
+  expect(isDownloadQueueOwnershipConflictError(new Error("No space left on device"))).toBe(false);
+
+  await expect(
+    withChapterStorageOperation("queue chapter downloads", async () => {
+      throw raw;
+    }),
+  ).rejects.toBe(raw);
+  await expect(
+    withChapterStorageOperation("queue chapter downloads", async () => {
+      throw typed;
+    }),
+  ).rejects.toBe(typed);
 });

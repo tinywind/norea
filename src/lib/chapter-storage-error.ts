@@ -10,6 +10,22 @@ const TRANSIENT_DATABASE_CONTENTION =
 const FATAL_STORAGE_IO_FAILURE =
   /\b(?:no space left on device|disk (?:i\/o error|is full)|input\/output error|permission denied|database or disk is full|database disk image is malformed|SQLITE_(?:FULL|IOERR|CORRUPT|READONLY|CANTOPEN)|read-only file system|os error (?:5|13|28|30)|storage (?:root|folder) (?:is )?(?:unavailable|not available))\b/i;
 
+const DOWNLOAD_QUEUE_OWNERSHIP_CONFLICT =
+  /ordinary enqueue cannot overwrite VPN download ownership/i;
+
+export class DownloadQueueOwnershipConflictError extends Error {
+  readonly code = "download-queue-ownership-conflict" as const;
+
+  constructor(readonly cause?: unknown) {
+    super(
+      cause !== undefined
+        ? describeError(cause)
+        : "ordinary enqueue cannot overwrite VPN download ownership",
+    );
+    this.name = "DownloadQueueOwnershipConflictError";
+  }
+}
+
 export class ChapterStorageError extends Error {
   readonly code = "chapter-storage-failed" as const;
 
@@ -43,6 +59,30 @@ export function isTransientDatabaseContentionError(error: unknown): boolean {
     return false;
   }
   return messages.some((message) => TRANSIENT_DATABASE_CONTENTION.test(message));
+}
+
+/**
+ * Recognizes queue ownership conflicts where an ordinary enqueue collided with
+ * an existing VPN-owned chapter row. This is not a storage outage.
+ */
+export function isDownloadQueueOwnershipConflictError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current !== undefined && current !== null && !seen.has(current)) {
+    seen.add(current);
+    if (
+      typeof current === "object" &&
+      "code" in current &&
+      (current as { code?: unknown }).code === "download-queue-ownership-conflict"
+    ) {
+      return true;
+    }
+    if (DOWNLOAD_QUEUE_OWNERSHIP_CONFLICT.test(describeError(current))) {
+      return true;
+    }
+    current = current instanceof Error ? current.cause : undefined;
+  }
+  return false;
 }
 
 function sleepWithAbort(delayMs: number, signal?: AbortSignal): Promise<void> {
@@ -132,7 +172,13 @@ export async function withChapterStorageOperation<T>(
       if (await waitForTransientDatabaseRetry(error, attempt, options)) {
         continue;
       }
-      if (isAbortError(error) || isChapterStorageError(error)) throw error;
+      if (
+        isAbortError(error) ||
+        isChapterStorageError(error) ||
+        isDownloadQueueOwnershipConflictError(error)
+      ) {
+        throw error;
+      }
       throw new ChapterStorageError(operation, error);
     }
   }

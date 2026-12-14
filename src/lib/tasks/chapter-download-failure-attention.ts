@@ -6,7 +6,7 @@ import {
   type DownloadFailureClass,
 } from "./download-failure";
 
-import type { VpnDownloadRangeTarget } from "./vpn-download-types";
+import type { VpnDownloadPlan, VpnDownloadRangeTarget } from "./vpn-download-types";
 
 export type VpnFailureRange = VpnDownloadRangeTarget;
 
@@ -47,10 +47,29 @@ function challengeHost(url: string | null): string {
   try { return new URL(url).hostname; } catch { return ""; }
 }
 
+function liveVpnRangeMap(vpnPlans?: readonly VpnDownloadPlan[]): Map<number, VpnFailureRange> {
+  const byChapter = new Map<number, VpnFailureRange>();
+  if (!vpnPlans) return byChapter;
+  for (const plan of vpnPlans) {
+    for (const range of plan.ranges) {
+      if (range.phase === "cancelled") continue;
+      for (let index = range.checkpoint; index < range.selectedChapterIds.length; index += 1) {
+        const chapterId = range.selectedChapterIds[index];
+        if (chapterId !== undefined && !byChapter.has(chapterId)) {
+          byChapter.set(chapterId, { planId: plan.id, rangeId: range.id });
+        }
+      }
+    }
+  }
+  return byChapter;
+}
+
 /** Groups persisted failures by source and class, with one action each, as the Needs attention list. */
 export function chapterDownloadFailureAttention(
   rows: readonly StoredChapterDownloadFailure[],
+  vpnPlans?: readonly VpnDownloadPlan[],
 ): ChapterDownloadFailureAttention {
+  const liveVpnRanges = liveVpnRangeMap(vpnPlans);
   const groups = new Map<string, ChapterDownloadFailureGroup & { updatedAt: number; seenRanges: Set<string> }>();
   let retrying = 0;
   for (const row of rows) {
@@ -89,7 +108,7 @@ export function chapterDownloadFailureAttention(
       groups.set(key, group);
     }
     group.chapterIds.push(row.chapterId);
-    const range = vpnRange(row.jobJson);
+    const range = liveVpnRanges.get(row.chapterId) ?? vpnRange(row.jobJson);
     if (range) {
       const rangeKey = JSON.stringify([range.planId, range.rangeId]);
       if (!group.seenRanges.has(rangeKey)) {

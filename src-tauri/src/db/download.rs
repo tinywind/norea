@@ -98,6 +98,18 @@ pub struct StoredQueuedChapterDownloadDto {
     pub updated_at_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct VpnOwnedQueueChapterDto {
+    pub chapter_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn_plan_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn_range_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn_batch_id: Option<String>,
+}
+
 fn to_stored_queued_download(
     row: StoredQueueRowDto,
 ) -> Result<StoredQueuedChapterDownloadDto, String> {
@@ -158,6 +170,53 @@ pub async fn list_pending_vpn_queue_jobs_in_conn(
     .map_err(|err| format!("list pending VPN download jobs: {err}"))?;
 
     rows.into_iter().map(to_stored_queued_download).collect()
+}
+
+pub async fn list_vpn_owned_queue_chapters_in_conn(
+    conn: &mut SqliteConnection,
+    chapter_ids: &[i64],
+) -> Result<Vec<VpnOwnedQueueChapterDto>, String> {
+    let mut seen = HashSet::new();
+    let unique_ids: Vec<i64> = chapter_ids
+        .iter()
+        .copied()
+        .filter(|id| *id > 0 && seen.insert(*id))
+        .collect();
+    if unique_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut owned = Vec::new();
+    for chunk in unique_ids.chunks(TARGET_ID_CHUNK_SIZE) {
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "SELECT \
+               chapter_id, \
+               CAST(json_extract(job_json, '$.vpnPlanId') AS TEXT) AS vpn_plan_id, \
+               CAST(json_extract(job_json, '$.vpnRangeId') AS TEXT) AS vpn_range_id, \
+               CAST(json_extract(job_json, '$.vpnBatchId') AS TEXT) AS vpn_batch_id \
+             FROM chapter_download_queue \
+             WHERE chapter_id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in chunk {
+            separated.push_bind(*id);
+        }
+        separated.push_unseparated(")");
+        query.push(
+            " AND (json_extract(job_json, '$.vpnPlanId') IS NOT NULL \
+               OR json_extract(job_json, '$.vpnRangeId') IS NOT NULL \
+               OR json_extract(job_json, '$.vpnBatchId') IS NOT NULL)",
+        );
+        let mut rows: Vec<VpnOwnedQueueChapterDto> = query
+            .build_query_as()
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|err| format!("list VPN-owned chapter download jobs: {err}"))?;
+        owned.append(&mut rows);
+    }
+
+    owned.sort_by_key(|row| row.chapter_id);
+    Ok(owned)
 }
 
 pub async fn enqueue_pending_vpn_jobs_in_tx(
@@ -1226,6 +1285,18 @@ pub async fn db_download_queue_list_pending_vpn(
 }
 
 #[tauri::command]
+pub async fn db_download_queue_list_vpn_ownership(
+    db: State<'_, AppDatabase>,
+    chapter_ids: Vec<i64>,
+) -> Result<Vec<VpnOwnedQueueChapterDto>, String> {
+    if chapter_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut conn = acquire_writer(db.writer()).await?;
+    list_vpn_owned_queue_chapters_in_conn(&mut conn, &chapter_ids).await
+}
+
+#[tauri::command]
 pub async fn db_download_queue_enqueue_pending_vpn(
     db: State<'_, AppDatabase>,
     batch_id: String,
@@ -1616,5 +1687,61 @@ mod tests {
         .unwrap()
         .value;
         assert_eq!(deleted.rows_affected, 1);
+    }
+
+    #[tokio::test]
+    async fn vpn_ownership_query_returns_only_vpn_owned_rows_across_chunks() {
+        let test_db = open_test_db().await;
+        let pool = test_db.db.writer();
+
+        sqlx::query(
+            r#"
+            INSERT INTO chapter_download_queue (chapter_id, job_json, created_at_ms, updated_at_ms, leased_at_ms, attempt_count)
+            VALUES
+              (1, '{"id":1,"pluginId":"source","chapterPath":"/1","title":"Ordinary"}', 1, 1, NULL, 0),
+              (2, '{"id":2,"pluginId":"source","chapterPath":"/2","title":"Pending","vpnBatchId":"run-a"}', 2, 2, NULL, 0),
+              (3, '{"id":3,"pluginId":"source","chapterPath":"/3","title":"Enrolled","vpnBatchId":"run-a","vpnPlanId":"plan-1","vpnRangeId":"range-1"}', 3, 3, NULL, 0),
+              (600, '{"id":600,"pluginId":"source","chapterPath":"/600","title":"Chunked","vpnPlanId":"plan-2","vpnRangeId":"range-2"}', 4, 4, NULL, 0)
+            "#,
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let mut conn = acquire_writer(pool).await.unwrap();
+        assert!(list_vpn_owned_queue_chapters_in_conn(&mut conn, &[])
+            .await
+            .unwrap()
+            .is_empty());
+
+        let mut query_ids: Vec<i64> = (1..=600).collect();
+        query_ids.push(2);
+        query_ids.push(-5);
+        let owned = list_vpn_owned_queue_chapters_in_conn(&mut conn, &query_ids)
+            .await
+            .unwrap();
+        assert_eq!(
+            owned,
+            vec![
+                VpnOwnedQueueChapterDto {
+                    chapter_id: 2,
+                    vpn_plan_id: None,
+                    vpn_range_id: None,
+                    vpn_batch_id: Some("run-a".to_string()),
+                },
+                VpnOwnedQueueChapterDto {
+                    chapter_id: 3,
+                    vpn_plan_id: Some("plan-1".to_string()),
+                    vpn_range_id: Some("range-1".to_string()),
+                    vpn_batch_id: Some("run-a".to_string()),
+                },
+                VpnOwnedQueueChapterDto {
+                    chapter_id: 600,
+                    vpn_plan_id: Some("plan-2".to_string()),
+                    vpn_range_id: Some("range-2".to_string()),
+                    vpn_batch_id: None,
+                },
+            ],
+        );
     }
 }

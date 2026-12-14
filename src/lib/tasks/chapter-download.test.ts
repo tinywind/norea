@@ -201,6 +201,7 @@ import {
   getChapterDownloadBatchProgress,
   subscribeChapterDownloadBatchProgress,
   isChapterDownloadQueued,
+  retryFailedChapterDownloads,
   startChapterDownloadQueueExecutor,
   subscribeChapterDownloadBatchesSettled,
   waitForChapterDownloadQueueMutations,
@@ -302,6 +303,32 @@ beforeEach(() => {
   );
   tauriMocks.invoke.mockReset().mockImplementation(
     (command: string, args?: Record<string, unknown>) => {
+      if (command === "db_download_queue_list_vpn_ownership") {
+        const chapterIds = new Set(
+          Array.isArray(args?.chapterIds)
+            ? args.chapterIds.filter((id): id is number => typeof id === "number")
+            : [],
+        );
+        const owned: {
+          chapterId: number;
+          vpnPlanId?: string;
+          vpnRangeId?: string;
+          vpnBatchId?: string;
+        }[] = [];
+        for (const [id, raw] of backendQueueValues) {
+          if (!chapterIds.has(id) || raw === null || typeof raw !== "object") continue;
+          const job = raw as Partial<ChapterDownloadJob>;
+          if (job.vpnPlanId != null || job.vpnRangeId != null || job.vpnBatchId != null) {
+            owned.push({
+              chapterId: id,
+              ...(job.vpnPlanId ? { vpnPlanId: job.vpnPlanId } : {}),
+              ...(job.vpnRangeId ? { vpnRangeId: job.vpnRangeId } : {}),
+              ...(job.vpnBatchId ? { vpnBatchId: job.vpnBatchId } : {}),
+            });
+          }
+        }
+        return Promise.resolve(owned);
+      }
       if (command === "chapter_download_queue_enqueue") {
         const jobs = Array.isArray(args?.jobs) ? args.jobs : [];
         for (const job of jobs) {
@@ -5016,5 +5043,159 @@ describe("composed chapter source routing", () => {
       kind: "chapter.repairMedia",
       subject: { chapterId: 12, novelId: 11, pluginId: "source-b" },
     });
+  });
+
+  it("skips VPN-owned chapters during Retry all even when stored failure jobJson lacks VPN fields", async () => {
+    vi.mocked(isTauriRuntime).mockReturnValue(true);
+    backendQueueValues.set(21, {
+      id: 21,
+      pluginId: "source-a",
+      chapterPath: "/work/21/",
+      title: "Chapter 21",
+      vpnPlanId: "plan-1",
+      vpnRangeId: "range-1",
+    });
+    installChapterDownloadBatchInterceptor({
+      enqueue: () => null,
+      cancel: () => false,
+      isQueued: (id) => id === 22,
+    });
+    vi.mocked(getChapterById).mockImplementation(async (chapterId: number) => ({
+      id: chapterId,
+      novelId: 11,
+      path: `/work/${chapterId}/`,
+      name: `Chapter ${chapterId}`,
+      chapterNumber: String(chapterId),
+      position: chapterId,
+      isDownloaded: false,
+      sourceContentType: "html",
+      contentType: "html",
+    }) as never);
+    vi.mocked(getNovelById).mockResolvedValue({
+      id: 11,
+      pluginId: "source-a",
+      pluginName: "Source A",
+      sourceNovelId: "work-11",
+      path: "/work/",
+      name: "Work",
+      cover: null,
+      summary: null,
+      author: null,
+      artist: null,
+      status: null,
+      genres: null,
+      rating: null,
+      inLibrary: true,
+      isLocal: false,
+      createdAt: 1,
+      updatedAt: 1,
+      libraryAddedAt: 1,
+      lastReadAt: null,
+      statusOverride: null,
+    });
+    failureMocks.snapshot.mockReturnValue([
+      {
+        chapterId: 21,
+        pluginId: "source-a",
+        failureClass: "transient",
+        messageSummary: "Timed out",
+        challengeUrl: null,
+        attempts: 1,
+        nextRetryAt: null,
+        updatedAt: 1,
+        jobJson: JSON.stringify({
+          id: 21,
+          pluginId: "source-a",
+          novelId: 11,
+          chapterPath: "/work/21/",
+          title: "Chapter 21",
+        }),
+      },
+      {
+        chapterId: 22,
+        pluginId: "source-a",
+        failureClass: "transient",
+        messageSummary: "Timed out",
+        challengeUrl: null,
+        attempts: 1,
+        nextRetryAt: null,
+        updatedAt: 2,
+        jobJson: JSON.stringify({
+          id: 22,
+          pluginId: "source-a",
+          novelId: 11,
+          chapterPath: "/work/22/",
+          title: "Chapter 22",
+        }),
+      },
+      {
+        chapterId: 23,
+        pluginId: "source-a",
+        failureClass: "transient",
+        messageSummary: "Timed out",
+        challengeUrl: null,
+        attempts: 1,
+        nextRetryAt: null,
+        updatedAt: 3,
+        jobJson: JSON.stringify({
+          id: 23,
+          pluginId: "source-a",
+          novelId: 11,
+          chapterPath: "/work/23/",
+          title: "Chapter 23",
+        }),
+      },
+    ]);
+
+    expect(await retryFailedChapterDownloads([21, 22, 23])).toBe(1);
+    await waitForChapterDownloadQueueMutations();
+
+    expect(failureMocks.forget).toHaveBeenCalledWith([23]);
+    expect(backendQueueValues.get(21)).toMatchObject({ vpnPlanId: "plan-1", vpnRangeId: "range-1" });
+    expect(backendQueueValues.has(22)).toBe(false);
+    expect(backendQueueValues.get(23)).toMatchObject({ id: 23, pluginId: "source-a" });
+    expect(taskScheduler.reportDownloadFailure).not.toHaveBeenCalled();
+  });
+
+  it("recovers mixed ordinary batches from VPN ownership conflicts without triggering a global storage stop", async () => {
+    vi.mocked(isTauriRuntime).mockReturnValue(true);
+    backendQueueValues.set(31, {
+      id: 31,
+      pluginId: "source-a",
+      chapterPath: "/work/31/",
+      title: "Chapter 31",
+      vpnPlanId: "plan-1",
+      vpnRangeId: "range-1",
+    });
+    const original = tauriMocks.invoke.getMockImplementation()!;
+    tauriMocks.invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "chapter_download_queue_enqueue") {
+        const jobs = Array.isArray(args?.jobs) ? (args.jobs as ChapterDownloadJob[]) : [];
+        if (jobs.some((item) => {
+          const existing = backendQueueValues.get(item.id) as Partial<ChapterDownloadJob> | undefined;
+          return existing && (existing.vpnPlanId != null || existing.vpnRangeId != null || existing.vpnBatchId != null);
+        })) {
+          return Promise.reject(
+            new Error("download queue: upsert job: encountered unexpected or invalid data: ordinary enqueue cannot overwrite VPN download ownership"),
+          );
+        }
+      }
+      return original(command, args);
+    });
+
+    const handle = enqueueChapterDownloadBatch({
+      jobs: [
+        { id: 31, pluginId: "source-a", novelId: 11, chapterPath: "/work/31/", title: "Chapter 31" },
+        { id: 32, pluginId: "source-b", novelId: 12, chapterPath: "/work/32/", title: "Chapter 32" },
+      ],
+      title: "Mixed batch",
+      materializeAllTasks: true,
+    });
+    await handle.materialized;
+    await waitForChapterDownloadQueueMutations();
+
+    expect(backendQueueValues.get(31)).toMatchObject({ vpnPlanId: "plan-1", vpnRangeId: "range-1" });
+    expect(backendQueueValues.get(32)).toMatchObject({ id: 32, pluginId: "source-b" });
+    expect(taskScheduler.reportDownloadFailure).not.toHaveBeenCalled();
   });
 });
