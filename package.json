@@ -71,7 +71,8 @@
   "packageManager": "pnpm@10.27.0",
   "pnpm": {
     "overrides": {
-      "@esbuild-kit/core-utils>esbuild": "^0.28.2"
+      "@esbuild-kit/core-utils>esbuild": "^0.28.2",
+      "css-what": "^8.1.0"
     }
   }
 }
