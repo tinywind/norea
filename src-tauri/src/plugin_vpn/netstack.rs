@@ -53,6 +53,9 @@ pub(super) const ZOMBIE_TUNNEL_ERROR: &str =
     "VPN tunnel stopped carrying traffic (consecutive DNS/TCP timeouts)";
 pub(super) const CONNECT_LIVENESS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const TUNNEL_LIVENESS_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+// VPN Gate relays keep answering OpenVPN pings after their in-tunnel data path
+// stops forwarding, so an idle tunnel needs its own data-path probe.
+const IDLE_LIVENESS_PROBE_INTERVAL: Duration = Duration::from_secs(60);
 const LIVENESS_PROBE_HEDGE_DELAY: Duration = Duration::from_millis(1_500);
 const LIVENESS_PROBE_TARGETS: &[(&str, u16)] = &[
     ("one.one.one.one", 443),
@@ -479,47 +482,55 @@ impl Netstack {
             );
             return Err(ZOMBIE_TUNNEL_ERROR.to_string());
         }
-        if self.active_liveness_probe
-            && self
+        self.start_active_liveness_probe("after dial timeout");
+        Ok(())
+    }
+
+    fn liveness_elapsed(&self) -> Duration {
+        let recorded = Duration::from_millis(self.last_liveness_ms.load(Ordering::Acquire));
+        self.started_at.elapsed().saturating_sub(recorded)
+    }
+
+    fn probe_idle_tunnel_if_due(&self) -> bool {
+        self.liveness_elapsed() >= IDLE_LIVENESS_PROBE_INTERVAL
+            && self.start_active_liveness_probe("while idle")
+    }
+
+    fn start_active_liveness_probe(&self, trigger: &'static str) -> bool {
+        if !self.active_liveness_probe
+            || self
                 .probe_in_flight
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
+                .is_err()
         {
-            if let Ok(runtime) = Handle::try_current() {
-                let commands = self.commands.clone();
-                let flag = self.probe_in_flight.clone();
-                runtime.spawn(async move {
-                    let _guard = ProbeFlagGuard(flag);
-                    match probe_tunnel_liveness_via_commands(
-                        &commands,
-                        TUNNEL_LIVENESS_PROBE_TIMEOUT,
-                    )
-                    .await
-                    {
-                        Ok(()) => {
-                            log::debug!(
-                                "plugin VPN tunnel passed active liveness probe after dial timeout"
-                            );
-                        }
-                        Err(detail) => {
-                            log::warn!(
-                                "plugin VPN tunnel failed active liveness probe after dial timeout: {detail}"
-                            );
-                            let _ = commands
-                                .send(Command::FailZombie {
-                                    reason: format!(
-                                        "active liveness probe failed after dial timeout: {detail}"
-                                    ),
-                                })
-                                .await;
-                        }
-                    }
-                });
-            } else {
-                self.probe_in_flight.store(false, Ordering::Release);
-            }
+            return false;
         }
-        Ok(())
+        let Ok(runtime) = Handle::try_current() else {
+            self.probe_in_flight.store(false, Ordering::Release);
+            return false;
+        };
+        let commands = self.commands.clone();
+        let flag = self.probe_in_flight.clone();
+        runtime.spawn(async move {
+            let _guard = ProbeFlagGuard(flag);
+            match probe_tunnel_liveness_via_commands(&commands, TUNNEL_LIVENESS_PROBE_TIMEOUT).await
+            {
+                Ok(()) => {
+                    log::debug!("plugin VPN tunnel passed active liveness probe {trigger}");
+                }
+                Err(detail) => {
+                    log::warn!(
+                        "plugin VPN tunnel failed active liveness probe {trigger}: {detail}"
+                    );
+                    let _ = commands
+                        .send(Command::FailZombie {
+                            reason: format!("active liveness probe failed {trigger}: {detail}"),
+                        })
+                        .await;
+                }
+            }
+        });
+        true
     }
 
     async fn run(mut self) -> Result<(), String> {
@@ -530,6 +541,7 @@ impl Netstack {
                 .poll(now, &mut self.device, &mut self.sockets);
             self.process_resolutions()?;
             self.process_connections()?;
+            self.probe_idle_tunnel_if_due();
             if self.device.failed.load(Ordering::Acquire) {
                 return Err("OpenVPN stopped accepting network packets".to_string());
             }
@@ -1373,6 +1385,27 @@ mod tests {
     }
 
     fn dns_test_stack_with_servers(dns_servers: Vec<IpAddr>, sink: Arc<dyn PacketSink>) -> Netstack {
+        test_stack(dns_servers, sink, StdInstant::now(), false)
+    }
+
+    fn idle_probe_test_stack(idle_for: Duration, active_liveness_probe: bool) -> Netstack {
+        let started_at = StdInstant::now()
+            .checked_sub(idle_for)
+            .expect("test start instant");
+        test_stack(
+            vec![IpAddr::V4(Ipv4Addr::new(10, 8, 0, 53))],
+            Arc::new(DiscardSink),
+            started_at,
+            active_liveness_probe,
+        )
+    }
+
+    fn test_stack(
+        dns_servers: Vec<IpAddr>,
+        sink: Arc<dyn PacketSink>,
+        started_at: StdInstant,
+        active_liveness_probe: bool,
+    ) -> Netstack {
         let (commands, receiver) = mpsc::channel(4);
         let (_, inbound) = mpsc::channel(4);
         Netstack::new(
@@ -1388,9 +1421,9 @@ mod tests {
             commands,
             receiver,
             inbound,
-            StdInstant::now(),
+            started_at,
             Arc::new(AtomicU64::new(0)),
-            false,
+            active_liveness_probe,
         ).expect("test stack")
     }
 
@@ -1893,6 +1926,90 @@ mod tests {
                 .expect("failure payload");
             assert_eq!(failure, ZOMBIE_TUNNEL_ERROR);
             network.stop();
+        });
+    }
+
+    async fn next_command(stack: &mut Netstack) -> Command {
+        tokio::time::timeout(Duration::from_secs(2), stack.command_receiver.recv())
+            .await
+            .expect("netstack command arrives")
+            .expect("netstack command channel open")
+    }
+
+    async fn wait_for_probe_to_settle(stack: &Netstack) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while stack.probe_in_flight.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("idle probe settles");
+    }
+
+    #[test]
+    fn idle_probe_waits_for_the_idle_interval_and_skips_manual_profiles() {
+        let fresh = idle_probe_test_stack(Duration::ZERO, true);
+        assert!(!fresh.probe_idle_tunnel_if_due());
+
+        let manual = idle_probe_test_stack(IDLE_LIVENESS_PROBE_INTERVAL, false);
+        assert!(!manual.probe_idle_tunnel_if_due());
+
+        let mut recently_active = idle_probe_test_stack(IDLE_LIVENESS_PROBE_INTERVAL, true);
+        recently_active.record_tunnel_liveness();
+        assert!(!recently_active.probe_idle_tunnel_if_due());
+    }
+
+    #[test]
+    fn idle_tunnel_that_stopped_carrying_traffic_fails_as_zombie() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        runtime.block_on(async {
+            let mut stack = idle_probe_test_stack(IDLE_LIVENESS_PROBE_INTERVAL, true);
+            assert!(stack.probe_idle_tunnel_if_due());
+            assert!(!stack.probe_idle_tunnel_if_due(), "only one idle probe runs at a time");
+
+            for expected_host in ["one.one.one.one", "dns.google"] {
+                let Command::Probe { host, reply, .. } = next_command(&mut stack).await else {
+                    panic!("expected a liveness probe dial");
+                };
+                assert_eq!(host, expected_host);
+                let _ = reply.send(Err(ProxyConnectError::dns("VPN DNS lookup timed out")));
+            }
+
+            let command = next_command(&mut stack).await;
+            let Command::FailZombie { reason } = &command else {
+                panic!("expected the idle tunnel to be marked unresponsive");
+            };
+            assert!(reason.starts_with("active liveness probe failed while idle"), "{reason}");
+            assert_eq!(stack.handle_command(command).unwrap_err(), ZOMBIE_TUNNEL_ERROR);
+            wait_for_probe_to_settle(&stack).await;
+        });
+    }
+
+    #[test]
+    fn idle_tunnel_that_still_carries_traffic_stays_connected() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        runtime.block_on(async {
+            let mut stack = idle_probe_test_stack(IDLE_LIVENESS_PROBE_INTERVAL, true);
+            assert!(stack.probe_idle_tunnel_if_due());
+
+            let Command::Probe { host, reply, .. } = next_command(&mut stack).await else {
+                panic!("expected a liveness probe dial");
+            };
+            assert_eq!(host, "one.one.one.one");
+            let (stream, _peer) = tokio::io::duplex(1);
+            let _ = reply.send(Ok(stream));
+
+            wait_for_probe_to_settle(&stack).await;
+            assert!(matches!(
+                stack.command_receiver.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
         });
     }
 }
