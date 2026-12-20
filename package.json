@@ -57,7 +57,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
-    "@tauri-apps/cli": "^2.13.0",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/css-tree": "^3.2.0",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.3",
