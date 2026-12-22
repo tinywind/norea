@@ -105,7 +105,7 @@
   ) {
     var control = controls[controlIndex];
     if (
-      /captcha|puzzle\s+slider|\uD37C\uC990\s+\uC2AC\uB77C\uC774\uB354/i.test(
+      /captcha|puzzle\s*slider|slider\s*puzzle|slide\s+to\s+verify|drag\s+to\s+verify|\uD37C\uC990\s*\uC2AC\uB77C\uC774\uB354|\uC2AC\uB77C\uC774\uB4DC\s*\uD37C\uC990|\uCEA1\uCC28|\uBCF4\uC548\s*\uBB38\uC790|\uC790\uB3D9\s*\uC785\uB825\s*\uBC29\uC9C0|\u30D1\u30BA\u30EB\s*\u30B9\u30E9\u30A4\u30C0\u30FC|\u6ED1\u52A8\u9A8C\u8BC1|\u6ED1\u5757\u9A8C\u8BC1|\u62D6\u52A8\u6ED1\u5757/i.test(
         control.getAttribute("aria-label") || "",
       ) &&
       isVisible(control)

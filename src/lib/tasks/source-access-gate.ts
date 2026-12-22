@@ -53,6 +53,29 @@ export function normalizedSourceAccessTaskKey(
   return key && key.length <= 512 ? key : undefined;
 }
 
+/**
+ * Returns true when `sourceId` has an ordinary, unverified source-access block
+ * matching `scopeKey` (or any ordinary block for `sourceId` when `scopeKey` is
+ * omitted). Blocks with active verification are not considered blocked so the
+ * next request can act as the verification canary.
+ */
+export function hasUnverifiedSourceAccessBlock(
+  blocks: readonly SourceAccessBlockState[] | undefined,
+  sourceId: string,
+  scopeKey?: string,
+): boolean {
+  if (!blocks || blocks.length === 0) return false;
+  const normalizedScopeKey = scopeKey?.trim();
+  return blocks.some(
+    (block) =>
+      block.rangeId === undefined &&
+      !block.verificationRequested &&
+      block.verificationTaskId === undefined &&
+      block.sourceId === sourceId &&
+      (!normalizedScopeKey || block.scopeKey === normalizedScopeKey),
+  );
+}
+
 export class SourceAccessGate {
   private readonly blocks = new Map<string, SourceAccessBlock>();
   private revision = 0;
@@ -69,9 +92,16 @@ export class SourceAccessGate {
     return this.blocks.values();
   }
 
-  isBlocked(sourceId: string | undefined, rangeId?: string): boolean {
+  isBlocked(
+    sourceId: string | undefined,
+    rangeId?: string,
+    scopeKey?: string,
+  ): boolean {
+    const normalizedScopeKey = scopeKey?.trim();
     for (const block of this.blocks.values()) {
-      if (sourceId === block.sourceId && rangeId === block.rangeId) return true;
+      if (sourceId !== block.sourceId || rangeId !== block.rangeId) continue;
+      if (normalizedScopeKey && block.scopeKey !== normalizedScopeKey) continue;
+      return true;
     }
     return false;
   }
@@ -272,6 +302,36 @@ export class SourceAccessGate {
 
   clear(scopeKey: string): void {
     this.blocks.delete(scopeKey);
+  }
+
+  clearMismatchedOriginBlocks(
+    sourceId: string,
+    currentBaseUrl: string,
+  ): SourceAccessBlock[] {
+    const normalizedSourceId = sourceId.trim();
+    if (!normalizedSourceId) return [];
+    try {
+      sourceAccessScopeKey(currentBaseUrl, normalizedSourceId);
+    } catch {
+      return [];
+    }
+
+    const cleared: SourceAccessBlock[] = [];
+    for (const [scopeKey, block] of [...this.blocks.entries()]) {
+      if (block.sourceId !== normalizedSourceId) continue;
+      const expectedScopeKey = sourceAccessScopeKey(
+        currentBaseUrl,
+        normalizedSourceId,
+        block.rangeId,
+      );
+      if (scopeKey === expectedScopeKey) continue;
+      this.blocks.delete(scopeKey);
+      cleared.push({
+        ...block,
+        challenge: { ...block.challenge },
+      });
+    }
+    return cleared;
   }
 
   private nextRevision(): number {

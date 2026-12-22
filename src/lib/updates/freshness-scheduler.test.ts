@@ -6,6 +6,17 @@ const mocks = vi.hoisted(() => ({
   budget: { metered: false, powerSave: false, freeBytes: null },
   online: true,
   records: [] as { kind: string; status: string }[],
+  pausedTaskGroups: [] as string[],
+  sourceAccessBlocks: [] as {
+    challenge: { kind: "captcha" | "cloudflare" | "forbidden"; url: string };
+    detectedAt: number;
+    rangeId?: string;
+    revision: number;
+    scopeKey: string;
+    sourceId: string;
+    verificationRequested: boolean;
+    verificationTaskId?: string;
+  }[],
   check: vi.fn(),
   checkNovel: vi.fn(),
   novel: null as unknown,
@@ -25,7 +36,16 @@ vi.mock("../network", () => ({ isNetworkOnline: () => mocks.online }));
 vi.mock("../plugins/manager", () => ({
   pluginManager: { loadInstalledFromDb: async () => undefined, getPlugin: (id: string) => (id === "gone" ? undefined : { id }) },
 }));
-vi.mock("../tasks/scheduler", () => ({ taskScheduler: { getSnapshot: () => ({ records: mocks.records }), cancel: vi.fn() } }));
+vi.mock("../tasks/scheduler", () => ({
+  taskScheduler: {
+    getSnapshot: () => ({
+      pausedTaskGroups: mocks.pausedTaskGroups,
+      records: mocks.records,
+      sourceAccessBlocks: mocks.sourceAccessBlocks,
+    }),
+    cancel: vi.fn(),
+  },
+}));
 vi.mock("./check-library-updates", () => ({ checkForNewChapters: mocks.check, checkNovelForNewChapters: mocks.checkNovel }));
 
 import { listCheckCandidates } from "../../db/queries/novel-freshness";
@@ -45,6 +65,8 @@ beforeEach(() => {
   mocks.budget = { metered: false, powerSave: false, freeBytes: null };
   mocks.online = true;
   mocks.records = [];
+  mocks.pausedTaskGroups = [];
+  mocks.sourceAccessBlocks = [];
   mocks.check.mockReset().mockResolvedValue({});
   mocks.checkNovel.mockReset().mockReturnValue({ id: "task", promise: Promise.resolve({}) });
   mocks.novel = { id: 7, pluginId: "s", path: "/n", name: "N", isLocal: false, inLibrary: true };
@@ -153,4 +175,48 @@ it("passes the current global automatic eligibility into check priority using a 
   useDownloadGoalSettingsStore.getState().setAutomaticGoal({ kind: "none" });
   await runDueChecks(now * 1000);
   expect(listCheckCandidates).toHaveBeenLastCalledWith(null);
+});
+
+it("skips sources with unverified source-access blocks and respects paused libraryUpdates group", async () => {
+  mocks.candidates = [
+    candidate(1, "blocked"),
+    candidate(2, "verifying"),
+    candidate(3, "vpn-blocked"),
+    candidate(4, "healthy"),
+  ];
+  mocks.sourceAccessBlocks = [
+    {
+      challenge: { kind: "cloudflare", url: "https://blocked.example" },
+      detectedAt: 1,
+      revision: 1,
+      scopeKey: "plugin:blocked:site:blocked.example",
+      sourceId: "blocked",
+      verificationRequested: false,
+    },
+    {
+      challenge: { kind: "captcha", url: "https://verifying.example" },
+      detectedAt: 2,
+      revision: 1,
+      scopeKey: "plugin:verifying:site:verifying.example",
+      sourceId: "verifying",
+      verificationRequested: true,
+    },
+    {
+      challenge: { kind: "forbidden", url: "https://vpn.example" },
+      detectedAt: 3,
+      rangeId: "range-1",
+      revision: 1,
+      scopeKey: "plugin:vpn-blocked:site:vpn.example:range:range-1",
+      sourceId: "vpn-blocked",
+      verificationRequested: false,
+    },
+  ];
+
+  await runDueChecks(1_000_000);
+  expect(mocks.check).toHaveBeenCalledWith(expect.objectContaining({ novelIds: [2, 3, 4] }));
+
+  mocks.check.mockClear();
+  mocks.pausedTaskGroups = ["libraryUpdates"];
+  await runDueChecks(1_000_000);
+  expect(mocks.check).not.toHaveBeenCalled();
 });

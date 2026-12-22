@@ -730,11 +730,24 @@ export class TaskScheduler {
     entry: TaskEntry,
     block: SourceAccessBlockState,
   ): boolean {
-    return !this.awaitsServerLane(entry) && entry.record.source?.id === block.sourceId && entry.spec.vpnWorker?.rangeId === block.rangeId;
+    const entryScopeKey = entry.spec.sourceAccessScopeKey?.trim();
+    return (
+      !this.awaitsServerLane(entry) &&
+      entry.record.source?.id === block.sourceId &&
+      entry.spec.vpnWorker?.rangeId === block.rangeId &&
+      (!entryScopeKey || entryScopeKey === block.scopeKey)
+    );
   }
 
   private isSourceAccessBlocked(entry: TaskEntry): boolean {
-    return !this.awaitsServerLane(entry) && this.sourceAccess.isBlocked(entry.record.source?.id, entry.spec.vpnWorker?.rangeId);
+    return (
+      !this.awaitsServerLane(entry) &&
+      this.sourceAccess.isBlocked(
+        entry.record.source?.id,
+        entry.spec.vpnWorker?.rangeId,
+        entry.spec.sourceAccessScopeKey,
+      )
+    );
   }
 
   private setSourceAccessUrlForEntry(entry: TaskEntry, url: string): boolean {
@@ -1585,6 +1598,73 @@ export class TaskScheduler {
     this.publishSnapshot();
     this.drain();
     return true;
+  }
+
+  /** Clears a persisted source-level download failure stop without unpausing manual pauses. */
+  clearSourceDownloadFailureStop(sourceId: string): boolean {
+    if (!Object.hasOwn(this.downloadFailureStops.sourceErrors, sourceId)) {
+      return false;
+    }
+    this.consecutiveDownloadFailures.delete(sourceId);
+    const sourceErrors = { ...this.downloadFailureStops.sourceErrors };
+    delete sourceErrors[sourceId];
+    this.downloadFailureStops = { ...this.downloadFailureStops, sourceErrors };
+    this.debug("cleared source download failure stop", undefined, { sourceId });
+    this.publishSnapshot();
+    this.requestDrain();
+    return true;
+  }
+
+  /** Clears stale blocks whose scope hostname no longer matches the plugin's current base URL. */
+  reconcileSourceOrigin(
+    sourceId: string,
+    currentBaseUrl: string,
+  ): SourceAccessBlock[] {
+    const cleared = this.sourceAccess.clearMismatchedOriginBlocks(
+      sourceId,
+      currentBaseUrl,
+    );
+    if (cleared.length === 0) return [];
+
+    const replacementScopeByStale = new Map<string, string>();
+    for (const block of cleared) {
+      this.sourceAccessWaitingForTask.delete(block.scopeKey);
+      if (block.verificationTaskId) {
+        const verificationEntry = this.entries.get(block.verificationTaskId);
+        if (verificationEntry) {
+          verificationEntry.sourceAccessVerificationRevision = undefined;
+        }
+      }
+      replacementScopeByStale.set(
+        block.scopeKey,
+        sourceAccessScopeKey(currentBaseUrl, block.sourceId, block.rangeId),
+      );
+    }
+
+    for (const entry of this.entries.values()) {
+      if (
+        entry.record.lane !== "source" ||
+        entry.record.source?.id !== sourceId ||
+        entry.record.status !== "queued"
+      ) {
+        continue;
+      }
+      const currentScopeKey = entry.spec.sourceAccessScopeKey?.trim();
+      if (!currentScopeKey) continue;
+      const nextScopeKey = replacementScopeByStale.get(currentScopeKey);
+      if (!nextScopeKey) continue;
+      entry.spec = { ...entry.spec, sourceAccessScopeKey: nextScopeKey };
+      entry.sourceAccessUrl = undefined;
+      entry.sourceAccessVerificationRevision = undefined;
+    }
+
+    this.debug("cleared stale source access blocks for origin change", undefined, {
+      clearedScopes: cleared.map((block) => block.scopeKey),
+      sourceId,
+    });
+    this.publishSnapshot();
+    this.requestDrain();
+    return cleared;
   }
 
   hydrateSourceAccessBlocks(blocks: Iterable<SourceAccessBlock>): void {

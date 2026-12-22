@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   clearPluginInputValues,
+  deletePluginInputValue,
   getPluginInputValue,
   getPluginInputValues,
   setPluginInputValue,
+  subscribePluginInputChanges,
 } from "./inputs";
 
 const values = new Map<string, string>();
@@ -56,5 +58,26 @@ describe("plugin storage namespaces", () => {
     expect(getPluginInputValue("komga:alpha:beta", "token")).toBe(
       "beta-token",
     );
+  });
+
+  it("notifies subscribers only when a plugin input value changes", () => {
+    const changes: Array<[string, string]> = [];
+    const unsubscribe = subscribePluginInputChanges((pluginId, key) => {
+      changes.push([pluginId, key]);
+    });
+    try {
+      setPluginInputValue("source-a", "url", "https://old-host.example");
+      setPluginInputValue("source-a", "url", "https://old-host.example");
+      setPluginInputValue("source-a", "url", "https://new-host.example");
+      deletePluginInputValue("source-a", "missing");
+      deletePluginInputValue("source-a", "url");
+      expect(changes).toEqual([
+        ["source-a", "url"],
+        ["source-a", "url"],
+        ["source-a", "url"],
+      ]);
+    } finally {
+      unsubscribe();
+    }
   });
 });
