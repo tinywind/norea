@@ -13,6 +13,7 @@ use super::tx::{with_write_tx, MetadataRoot, TxContext, TxOptions};
 use super::user_state::{
     core::has_user_state_schema_in_tx,
     defer_user_state_for_novel_in_tx,
+    migration::{remap_unattempted_chapter_paths_in_tx, UserStateChapterPathBefore},
 };
 use super::work_metadata::persist_work_chapter_directories_in_tx;
 use super::{decode_sqlite_f64, decode_sqlite_opt_f64, DbMutationEnvelope, ReadMode};
@@ -1847,6 +1848,7 @@ pub async fn reconcile_imported_novel_identity_in_tx(
         }));
     }
 
+    let mut remapped_before: Vec<UserStateChapterPathBefore> = Vec::new();
     for chapter in &previous {
         if let Some(new_path) = chapter_path_map.get(&chapter.path) {
             sqlx::query("UPDATE chapter SET path = ?2 WHERE id = ?1")
@@ -1855,7 +1857,15 @@ pub async fn reconcile_imported_novel_identity_in_tx(
                 .execute(&mut *conn)
                 .await
                 .map_err(|err| format!("db novel identity: update chapter path: {err}"))?;
+            remapped_before.push(UserStateChapterPathBefore {
+                id: chapter.id,
+                novel_id: existing_id,
+                path: chapter.path.clone(),
+            });
         }
+    }
+    if !remapped_before.is_empty() {
+        remap_unattempted_chapter_paths_in_tx(conn, &remapped_before).await?;
     }
 
     Ok(Some(ReconciledNovelIdentityDto {

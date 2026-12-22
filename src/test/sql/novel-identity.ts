@@ -1,4 +1,5 @@
 import type { TestSqliteDatabase as Database } from "./types";
+import { remapUnattemptedChapterPathsInDb, type UserStateChapterPathBefore } from "./user-state-migration";
 
 interface WorkSourceIdentity {
   pluginId: string;
@@ -46,9 +47,16 @@ export async function reconcileImportedNovelIdentityInDb(
     chapterPathMap.set(chapter.path, matches[0]!.path);
   }
   if (chapterPathMap.size === 0) return { id: existing.id, changed: false };
+  const remappedBefore: UserStateChapterPathBefore[] = [];
   for (const chapter of previous) {
     const path = chapterPathMap.get(chapter.path);
-    if (path) await db.execute("UPDATE chapter SET path=$2 WHERE id=$1", [chapter.id, path]);
+    if (path) {
+      await db.execute("UPDATE chapter SET path=$2 WHERE id=$1", [chapter.id, path]);
+      remappedBefore.push({ id: chapter.id, novelId: existing.id, path: chapter.path });
+    }
+  }
+  if (remappedBefore.length) {
+    await remapUnattemptedChapterPathsInDb(db, remappedBefore);
   }
   return { id: existing.id, changed: true };
 }

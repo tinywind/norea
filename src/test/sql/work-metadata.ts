@@ -1,5 +1,6 @@
 import type { TestSqliteDatabase as Database } from "./types";
 import { deferUserStateForNovelInDb } from "./user-state-materialize";
+import { remapUnattemptedChapterPathsInDb, type UserStateChapterPathBefore } from "./user-state-migration";
 import { chapterCompositionCatalog } from "../../lib/chapter-composition";
 import { getChapterComposition, materializeChapterComposition, setChapterComposition } from "./chapter-composition";
 import { base64ToBytes, bytesToBase64 } from "../../lib/base64";
@@ -86,6 +87,7 @@ export async function applyNovelMetadataToCache(db: Database, metadata: NovelMet
     const paths = new Set(recovered.map(chapter => chapter.path));
     const entriesByNumber = new Map(composition.entries.map(entry => [entry.storageChapterNumber, entry]));
     const previousEntriesByNumber = new Map(currentComposition?.entries.map(entry => [entry.storageChapterNumber, entry]) ?? []);
+    const remappedBefore: UserStateChapterPathBefore[] = [];
     for (const chapter of recovered) {
       const entry = chapter.chapterNumber === null ? undefined : entriesByNumber.get(chapter.chapterNumber);
       const previous = entry && previousEntriesByNumber.get(entry.storageChapterNumber);
@@ -97,8 +99,12 @@ export async function applyNovelMetadataToCache(db: Database, metadata: NovelMet
       if (entry && previous?.id === entry.id && previous.path === entry.path && sameSource &&
         entry.path !== chapter.path && /^(?:norea|local)-folder:/.test(chapter.path) && !paths.has(entry.path)) {
         await db.execute("UPDATE chapter SET path=$1 WHERE id=$2", [entry.path, chapter.id]);
+        remappedBefore.push({ id: chapter.id, novelId: row.id, path: chapter.path });
         paths.add(entry.path);
       }
+    }
+    if (remappedBefore.length) {
+      await remapUnattemptedChapterPathsInDb(db, remappedBefore);
     }
     await materializeChapterComposition(db, row.id, composition);
     await setChapterComposition(db, row.id, composition);

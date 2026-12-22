@@ -1,5 +1,5 @@
 import {
-  canonicalUserStateJson, isLocalUserStateEntity, parseUserStateEntity, parseUserStateMergeResult, parseUserStateOperation, parseUserStateReadResponse, parseUserStateRecord,
+  canonicalUserStateJson, isLocalUserStateEntity, parseUserStateMergeResult, parseUserStateOperation, parseUserStateReadResponse, parseUserStateRecord,
   USER_STATE_CLIENT_BATCH_BYTES, userStateEntityKey, userStateJsonBytes,
   type UserStateApplyEffects, type UserStateBinding, type UserStateConflict, type UserStateDeferred, type UserStateEntity,
   type UserStateMergeResult, type UserStateOperation, type UserStateReadResponse, type UserStateRebindMode, type UserStateRecord, type UserStateValue, type UserStateValueMap,
@@ -9,7 +9,10 @@ import {
   resolveCategoryAlias, seedUserStateInDb, USER_CHAPTER_SELECT, USER_STATE_PRELINK_BASE_REVISION, userStateRestorePausedInDb, workspaceRows,
   type IntentRow, type UserChapterRow, type UserStateDb,
 } from "./user-state-core";
-import { DeferredUserState, hasPendingUserStateForRecordInDb, materializeUserStateRecordInDb } from "./user-state-materialize";
+import {
+  DeferredUserState, findPendingIntentKeysForRecordInDb, hasPendingUserStateForRecordInDb, isRecordHeldByPendingIntentsInDb,
+  loadHeldPendingIntentsInDb, materializeUserStateRecordInDb, refreshUnattemptedUserStateIdentitiesInDb,
+} from "./user-state-materialize";
 import { portableStoredUserStateIntentInDb } from "./user-state-stored-chapter";
 
 interface PendingRow extends IntentRow { baseRevision: number; acknowledgedSequence: number }
@@ -541,31 +544,26 @@ export async function getUserStateLedgerStatusInDb(db: UserStateDb, binding: Use
     "SELECT COUNT(*) AS deferred FROM user_state_intent i JOIN user_state_progress p ON p.entity_key=i.entity_key AND p.namespace=$1 WHERE i.sequence>p.acknowledged_sequence AND COALESCE(json_extract(i.entity_json,'$.kind'),'')<>'library' AND COALESCE(json_extract(i.entity_json,'$.work.pluginId'),'')<>'local' AND ((json_type(i.entity_json,'$.work')='object' AND json_extract(i.entity_json,'$.work.sourceNovelId') IS NULL) OR COALESCE(json_extract(i.entity_json,'$.chapter.chapterPath'),json_extract(i.value_json,'$.chapter.chapterPath'),'') LIKE 'norea-folder:%' OR COALESCE(json_extract(i.entity_json,'$.chapter.chapterPath'),json_extract(i.value_json,'$.chapter.chapterPath'),'') LIKE 'local-folder:%')",
     [workspace.namespace],
   );
-  const heldIntents = await db.select<{ entityKey: string; entityJson: string }[]>(`SELECT i.entity_key AS entityKey,i.entity_json AS entityJson
-    FROM user_state_intent i JOIN user_state_progress p ON p.entity_key=i.entity_key AND p.namespace=$1
-    WHERE i.seed=0 AND p.base_revision<>$2 AND i.sequence>p.acknowledged_sequence
-      AND COALESCE(json_extract(i.entity_json,'$.kind'),'')<>'library'
-      AND COALESCE(json_extract(i.entity_json,'$.work.pluginId'),'')<>'local'`,
-    [workspace.namespace, USER_STATE_PRELINK_BASE_REVISION]);
-  const heldKeys = new Set<string>();
-  for (const row of heldIntents) {
-    const entity = parseUserStateEntity(JSON.parse(row.entityJson));
-    heldKeys.add(userStateEntityKey(entity));
-    heldKeys.add(userStateEntityKey(await canonicalEntity(db, workspace.namespace, entity)));
-  }
+  const heldIntents = await loadHeldPendingIntentsInDb(db, workspace.namespace);
   const heldSources = await loadCurrentHeldSourcesInDb(db, binding.serverUrl);
   const projRows = await db.select<{
     entityKey: string;
     waiting: number;
     deferredReason: string | null;
+    kind: string | null;
     pluginId: string | null;
     novelId: string | null;
     novelPath: string | null;
+    categoryId: string | null;
+    chapterPath: string | null;
     applicable: number;
   }[]>(`SELECT entity_key AS entityKey,applied_revision<revision AS waiting,deferred_reason AS deferredReason,
+      json_extract(payload,'$.entity.kind') AS kind,
       json_extract(payload,'$.entity.work.pluginId') AS pluginId,
       json_extract(payload,'$.entity.work.sourceNovelId') AS novelId,
       json_extract(payload,'$.entity.work.novelPath') AS novelPath,
+      json_extract(payload,'$.entity.categoryId') AS categoryId,
+      json_extract(payload,'$.entity.chapter.chapterPath') AS chapterPath,
       (json_extract(payload,'$.entity.kind')='category' OR EXISTS (
         SELECT 1 FROM novel n WHERE n.plugin_id=json_extract(user_state_record.payload,'$.entity.work.pluginId')
           AND n.plugin_id<>'local' AND n.is_local=0
@@ -592,7 +590,20 @@ export async function getUserStateLedgerStatusInDb(db: UserStateDb, binding: Use
       projectionFailed += 1;
       continue;
     }
-    if (row.waiting && row.deferredReason === null && row.applicable && !heldKeys.has(row.entityKey)) {
+    if (
+      row.waiting &&
+      row.deferredReason === null &&
+      row.applicable &&
+      !(await isRecordHeldByPendingIntentsInDb(db, workspace.namespace, heldIntents, {
+        entityKey: row.entityKey,
+        kind: row.kind ?? "",
+        pluginId: row.pluginId,
+        sourceNovelId: row.novelId,
+        novelPath: row.novelPath,
+        categoryId: row.categoryId,
+        chapterPath: row.chapterPath,
+      }))
+    ) {
       projectionPending += 1;
     }
   }
@@ -815,30 +826,11 @@ function canonicalTombstoneForEntity(entity: UserStateEntity, prevValue: UserSta
 
 async function rebasePendingProgressToZeroInDb(db: UserStateDb, namespace: string, record: UserStateRecord): Promise<void> {
   const key = userStateEntityKey(record.entity);
-  await db.execute("UPDATE user_state_progress SET base_revision=0 WHERE namespace=$1 AND entity_key=$2", [namespace, key]);
-  await db.execute("DELETE FROM user_state_operation WHERE namespace=$1 AND entity_key=$2 AND status='pending'", [namespace, key]);
-  if ("categoryId" in record.entity) {
-    const rows = await db.select<IntentRow[]>(
-      `SELECT i.sequence,i.entity_key AS entityKey,i.entity_json AS entityJson,i.value_json AS valueJson,i.seed
-       FROM user_state_intent i JOIN user_state_progress p ON p.entity_key=i.entity_key AND p.namespace=$1
-       WHERE i.seed=0 AND p.base_revision<>$3 AND i.sequence>p.acknowledged_sequence
-         AND json_extract(i.entity_json,'$.kind')=$2`,
-      [namespace, record.entity.kind, USER_STATE_PRELINK_BASE_REVISION],
-    );
-    for (const row of rows) {
-      const intent = intentFromRow(row);
-      const canonical = await canonicalEntity(db, namespace, intent.entity);
-      if (userStateEntityKey(canonical) === key) {
-        await db.execute("UPDATE user_state_progress SET base_revision=0 WHERE namespace=$1 AND entity_key=$2", [
-          namespace,
-          row.entityKey,
-        ]);
-        await db.execute("DELETE FROM user_state_operation WHERE namespace=$1 AND entity_key=$2 AND status='pending'", [
-          namespace,
-          row.entityKey,
-        ]);
-      }
-    }
+  const keys = await findPendingIntentKeysForRecordInDb(db, namespace, record);
+  if (!keys.includes(key)) keys.push(key);
+  for (const targetKey of keys) {
+    await db.execute("UPDATE user_state_progress SET base_revision=0 WHERE namespace=$1 AND entity_key=$2", [namespace, targetKey]);
+    await db.execute("DELETE FROM user_state_operation WHERE namespace=$1 AND entity_key=$2 AND status='pending'", [namespace, targetKey]);
   }
 }
 
@@ -902,6 +894,7 @@ export async function reconcileUserStateSnapshotInDb(
     [ws.namespace],
   );
   await promotePrivateWorkIdentitiesInDb(db);
+  await refreshUnattemptedUserStateIdentitiesInDb(db);
   const privateKeys = new Set(
     (await db.select<{ entityKey: string }[]>("SELECT entity_key AS entityKey FROM user_state_private")).map(
       row => row.entityKey,
@@ -1041,6 +1034,7 @@ export async function applyLocalUserStateRetentionInDb(
   let privateKeys = new Set<string>();
   if (hasSchema) {
     await promotePrivateWorkIdentitiesInDb(db);
+  await refreshUnattemptedUserStateIdentitiesInDb(db);
     privateKeys = new Set(
       (await db.select<{ entityKey: string }[]>("SELECT entity_key AS entityKey FROM user_state_private")).map(
         row => row.entityKey,

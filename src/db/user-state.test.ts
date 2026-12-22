@@ -16,7 +16,9 @@ import {
   discardUserStateNotifications, markPrivateChapterProgressInDb, notifyUserStateCommitted,
   recordUserStateChangesInDb, stableCategoryIdInDb, subscribeUserStateChanges, waitForUserStateDeferredApply,
 } from "../test/sql/user-state-core";
-import { deferUserStateForNovelInDb, materializeUserStateRecordInDb, refreshUnattemptedUserStateIdentitiesInDb } from "../test/sql/user-state-materialize";
+import { deferUserStateForNovelInDb, materializeUserStateRecordInDb, projectPendingUserStateInDb, refreshUnattemptedUserStateIdentitiesInDb } from "../test/sql/user-state-materialize";
+import { reconcileImportedNovelIdentityInDb } from "../test/sql/novel-identity";
+import { storedChapterPath } from "../test/user-state/stored-chapter";
 import {
   acknowledgeUserStateOperations, applyUserStateReadPage, materializePendingUserState, recordUserResume, resumeUserStateAfterRestore, setUserStateActiveServer,
 } from "./user-state";
@@ -1804,4 +1806,125 @@ it("excludes opaque-identity pending operations from sendablePending", async () 
   });
 
   expect((await tx(active, db => getUserStateLedgerStatusInDb(db, binding))).sendablePending).toBe(2);
+});
+
+it("preserves offline chapter reading progress against stored-chapter records, path upgrades, and null sourceNovelId on reconnect", async () => {
+  await bind();
+
+  // 1. Offline read on canonical /chapter/1 holds an older norea-stored record during pull
+  //    and settles it as superseded after /chapter/1 is acknowledged.
+  const storedPath = storedChapterPath("1", "a".repeat(64))!;
+  const storedReading: UserStateEntity = { kind: "reading", work, chapter: { chapterPath: storedPath, name: "One" } };
+  await updateChapterProgress(11, 100);
+  const offlineRow = active.sql.prepare("SELECT progress, read_at AS readAt FROM chapter WHERE id=11").get() as { progress: number; readAt: number };
+  expect(offlineRow.progress).toBe(100);
+
+  await tx(active, db => applyUserStateReadPageInDb(db, binding, {
+    version: 1,
+    workspaceId: binding.workspaceId,
+    epoch: binding.epoch,
+    headRevision: 5,
+    through: 5,
+    nextCursor: 5,
+    hasMore: false,
+    records: [shared(storedReading, { progress: 25, readAt: 100 }, 5, "srv-5")],
+  }));
+  await tx(active, db => projectPendingUserStateInDb(db, binding));
+
+  expect(active.sql.prepare("SELECT progress, read_at AS readAt FROM chapter WHERE id=11").get()).toEqual(offlineRow);
+  expect((await tx(active, db => getUserStateLedgerStatusInDb(db, binding))).projectionPending).toBe(0);
+
+  const [readingOp] = (await tx(active, db => prepareUserStateOperationsInDb(db, binding))).filter(op => op.entity.kind === "reading");
+  expect(readingOp).toBeDefined();
+  await tx(active, db => acknowledgeUserStateOperationsInDb(db, binding, [{
+    operationId: readingOp!.operationId,
+    status: "applied",
+    current: shared(reading, readingOp!.value, 6, readingOp!.operationId),
+  }]));
+  await tx(active, db => projectPendingUserStateInDb(db, binding));
+
+  expect(active.sql.prepare("SELECT progress, read_at AS readAt FROM chapter WHERE id=11").get()).toEqual(offlineRow);
+  expect(active.sql.prepare("SELECT applied_revision AS rev FROM user_state_record WHERE entity_key=?").get(userStateEntityKey(storedReading))).toEqual({ rev: 5 });
+
+  // 2. Offline read on norea-folder:1 remaps when reconcileImportedNovelIdentityInDb upgrades the path,
+  //    and is not overwritten by an existing server record at the upgraded path.
+  const work2: UserStateWorkReference = { pluginId: "source", sourceNovelId: "book-2", novelPath: "/book-2", name: "Book 2" };
+  active.sql.exec("INSERT INTO novel(id,plugin_id,source_novel_id,path,name) VALUES(2,'source','book-2','/book-2','Book 2')");
+  active.sql.exec("INSERT INTO chapter(id,novel_id,path,name,chapter_number,position,progress,read_at) VALUES(21,2,'norea-folder:1','One','1',1,15,100)");
+  await updateChapterProgress(21, 100);
+  const offlineRow2 = active.sql.prepare("SELECT progress, read_at AS readAt FROM chapter WHERE id=21").get() as { progress: number; readAt: number };
+
+  await tx(active, db => reconcileImportedNovelIdentityInDb(db, { pluginId: "source", path: "/book-2" }, [{ path: "/book-2/ch-1", chapterNumber: "1" }]));
+  const work2Reading: UserStateEntity = { kind: "reading", work: work2, chapter: { chapterPath: "/book-2/ch-1", name: "One" } };
+  await tx(active, db => applyUserStateReadPageInDb(db, binding, {
+    version: 1,
+    workspaceId: binding.workspaceId,
+    epoch: binding.epoch,
+    headRevision: 7,
+    through: 7,
+    nextCursor: 7,
+    hasMore: false,
+    records: [shared(work2Reading, { progress: 15, readAt: 100 }, 7, "srv-7")],
+  }));
+  await tx(active, db => projectPendingUserStateInDb(db, binding));
+
+  expect(active.sql.prepare("SELECT path, progress, read_at AS readAt FROM chapter WHERE id=21").get()).toEqual({
+    path: "/book-2/ch-1",
+    ...offlineRow2,
+  });
+
+  // 3. Offline read recorded while source_novel_id is NULL is held once source_novel_id is populated.
+  const work3Null: UserStateWorkReference = { pluginId: "source", sourceNovelId: null, novelPath: "/book-3", name: "Book 3" };
+  const work3Id: UserStateWorkReference = { ...work3Null, sourceNovelId: "book-3" };
+  addWork(active, 3, 31, work3Null);
+  await updateChapterProgress(31, 100);
+  const offlineRow3 = active.sql.prepare("SELECT progress, read_at AS readAt FROM chapter WHERE id=31").get() as { progress: number; readAt: number };
+  active.sql.exec("UPDATE novel SET source_novel_id='book-3' WHERE id=3");
+
+  const work3Reading: UserStateEntity = { kind: "reading", work: work3Id, chapter: { chapterPath: "/chapter/1", name: "One" } };
+  await tx(active, db => applyUserStateReadPageInDb(db, binding, {
+    version: 1,
+    workspaceId: binding.workspaceId,
+    epoch: binding.epoch,
+    headRevision: 8,
+    through: 8,
+    nextCursor: 8,
+    hasMore: false,
+    records: [shared(work3Reading, { progress: 10, readAt: 100 }, 8, "srv-8")],
+  }));
+
+  expect((await tx(active, db => getUserStateLedgerStatusInDb(db, binding))).projectionPending).toBe(0);
+  await tx(active, db => projectPendingUserStateInDb(db, binding));
+  expect(active.sql.prepare("SELECT progress, read_at AS readAt FROM chapter WHERE id=31").get()).toEqual(offlineRow3);
+
+  // 4. Snapshot reconciliation preserves a pending offline norea-folder:1 read when its norea-stored record is GC'd.
+  const work4: UserStateWorkReference = { pluginId: "source", sourceNovelId: "book-4", novelPath: "/book-4", name: "Book 4" };
+  active.sql.exec("INSERT INTO novel(id,plugin_id,source_novel_id,path,name) VALUES(4,'source','book-4','/book-4','Book 4')");
+  active.sql.exec("INSERT INTO chapter(id,novel_id,path,name,chapter_number,position,is_downloaded,content_bytes,progress,read_at) VALUES(41,4,'norea-folder:1','One','1',1,0,0,40,100)");
+  const storedWork4: UserStateEntity = { kind: "reading", work: work4, chapter: { chapterPath: storedPath, name: "One" } };
+  await tx(active, db => applyUserStateReadPageInDb(db, binding, {
+    version: 1,
+    workspaceId: binding.workspaceId,
+    epoch: binding.epoch,
+    headRevision: 9,
+    through: 9,
+    nextCursor: 9,
+    hasMore: false,
+    records: [shared(storedWork4, { progress: 40, readAt: 100 }, 9, "srv-9")],
+  }));
+  await tx(active, db => projectPendingUserStateInDb(db, binding));
+  await updateChapterProgress(41, 100);
+  const offlineRow4 = active.sql.prepare("SELECT progress, read_at AS readAt FROM chapter WHERE id=41").get() as { progress: number; readAt: number };
+  const folderKey4 = userStateEntityKey({ kind: "reading", work: work4, chapter: { chapterPath: "norea-folder:1", name: "One" } });
+  active.sql.prepare("UPDATE user_state_progress SET base_revision=9 WHERE entity_key=?").run(folderKey4);
+
+  await tx(active, db => reconcileUserStateSnapshotInDb(db, binding, {
+    records: [],
+    snapshotRevision: 12,
+    seedAllowed: false,
+    seedCutoffMs: null,
+  }));
+
+  expect(active.sql.prepare("SELECT progress, read_at AS readAt FROM chapter WHERE id=41").get()).toEqual(offlineRow4);
+  expect(active.sql.prepare("SELECT base_revision AS baseRevision FROM user_state_progress WHERE entity_key=?").get(folderKey4)).toEqual({ baseRevision: 0 });
 });

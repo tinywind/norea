@@ -14,10 +14,11 @@ use super::core::{
     canonical_entity_in_tx, has_user_state_schema_in_tx, intent_from_row, non_empty_source_id,
     promote_private_work_identities_in_tx, resolve_category_alias_in_tx, IntentRow,
 };
-use super::stored_chapter::resolve_stored_chapter_reference_in_tx;
+use super::stored_chapter::{has_composition_in_tx, resolve_stored_chapter_reference_in_tx};
 use super::types::{
-    is_local_user_state_entity, merge_user_state_composition, parse_stored_chapter_path,
-    parse_user_state_record, user_state_entity_key, user_state_work_key_parts,
+    fold_ascii, is_local_user_state_entity, merge_user_state_composition,
+    parse_stored_chapter_path, parse_user_state_entity, parse_user_state_record,
+    stored_chapter_number, user_state_entity_key, user_state_work_key, user_state_work_key_parts,
     ParsedUserStateRecord, UserStateApplyEffectsDto, UserStateChapterReferenceDto,
     UserStateEntityDto, UserStateResumeEffectDto, UserStateValueDto, UserStateWorkReferenceDto,
     USER_STATE_PRELINK_BASE_REVISION,
@@ -212,55 +213,552 @@ async fn find_chapter_in_tx(
     Ok(chapter_id)
 }
 
-pub async fn has_pending_user_state_for_record_in_tx(
+#[derive(Debug, Default)]
+pub struct HeldPendingIntents {
+    pub keys: HashSet<String>,
+    pub stored_chapter_keys: HashSet<(&'static str, String, String)>,
+}
+
+async fn unique_chapter_path_by_number_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: i64,
+    chapter_number: &str,
+) -> Result<Option<String>, String> {
+    let rows = sqlx::query(
+        "SELECT path, chapter_number FROM chapter \
+         WHERE novel_id = ?1 AND CAST(chapter_number AS REAL) = CAST(?2 AS REAL) \
+         ORDER BY id LIMIT 3",
+    )
+    .bind(novel_id)
+    .bind(chapter_number)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|err| format!("db user state: lookup chapter path by number: {err}"))?;
+    let mut matched: Option<String> = None;
+    for row in rows {
+        let raw_num: Option<String> = row.get("chapter_number");
+        if stored_chapter_number(raw_num.as_deref()).as_deref() != Some(chapter_number) {
+            continue;
+        }
+        if matched.is_some() {
+            return Ok(None);
+        }
+        matched = Some(row.get("path"));
+    }
+    Ok(matched)
+}
+
+async fn is_pending_explicit_intent_in_tx(
     conn: &mut SqliteConnection,
     namespace: &str,
-    record: &ParsedUserStateRecord,
+    entity_key: &str,
 ) -> Result<bool, String> {
-    let key = user_state_entity_key(&record.entity)?;
-    let direct: Option<i64> = sqlx::query_scalar(
+    let present: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM user_state_intent i \
          JOIN user_state_progress p ON p.entity_key = i.entity_key AND p.namespace = ?1 \
          WHERE i.entity_key = ?2 AND i.seed = 0 AND p.base_revision <> ?3 \
            AND i.sequence > p.acknowledged_sequence",
     )
     .bind(namespace)
-    .bind(&key)
+    .bind(entity_key)
     .bind(USER_STATE_PRELINK_BASE_REVISION)
     .fetch_optional(&mut *conn)
     .await
     .map_err(|err| format!("db user state: check pending record intent: {err}"))?;
-    if direct.is_some() {
-        return Ok(true);
+    Ok(present.is_some())
+}
+
+impl HeldPendingIntents {
+    pub async fn load_in_tx(
+        conn: &mut SqliteConnection,
+        namespace: &str,
+    ) -> Result<Self, String> {
+        let rows = sqlx::query(
+            "SELECT i.entity_json FROM user_state_intent i \
+             JOIN user_state_progress p ON p.entity_key = i.entity_key AND p.namespace = ?1 \
+             WHERE i.seed = 0 AND p.base_revision <> ?2 AND i.sequence > p.acknowledged_sequence \
+               AND COALESCE(json_extract(i.entity_json, '$.kind'), '') <> 'library' \
+               AND COALESCE(json_extract(i.entity_json, '$.work.pluginId'), '') <> 'local'",
+        )
+        .bind(namespace)
+        .bind(USER_STATE_PRELINK_BASE_REVISION)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|err| format!("db user state: load held intents: {err}"))?;
+
+        if rows.is_empty() {
+            return Ok(Self::default());
+        }
+
+        let mut held = Self::default();
+        let mut work_by_path: HashMap<(String, String), Option<(i64, Option<String>)>> =
+            HashMap::new();
+        let mut work_by_id: HashMap<(String, String), Option<i64>> = HashMap::new();
+        let mut composed_novels: HashMap<i64, bool> = HashMap::new();
+
+        for row in rows {
+            let entity_json: String = row.get("entity_json");
+            let raw: JsonValue = serde_json::from_str(&entity_json)
+                .map_err(|err| format!("db user state: parse held entity: {err}"))?;
+            let ent = parse_user_state_entity(&raw)?;
+            held.keys.insert(user_state_entity_key(&ent)?);
+            let canon = canonical_entity_in_tx(conn, namespace, &ent).await?;
+            held.keys.insert(user_state_entity_key(&canon)?);
+
+            let Some(work) = canon.work() else {
+                continue;
+            };
+            let mut work_keys = vec![user_state_work_key(work)];
+            let novel_id = if let Some(ref sid) = work.source_novel_id {
+                let cache_key = (work.plugin_id.clone(), fold_ascii(sid));
+                if let Some(&cached) = work_by_id.get(&cache_key) {
+                    cached
+                } else {
+                    let found_rows: Vec<i64> = sqlx::query_scalar(
+                        "SELECT id FROM novel \
+                         WHERE plugin_id = ?1 AND lower(source_novel_id) = lower(?2) LIMIT 2",
+                    )
+                    .bind(&work.plugin_id)
+                    .bind(sid)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(|err| format!("db user state: lookup held work by id: {err}"))?;
+                    let found = (found_rows.len() == 1).then_some(found_rows[0]);
+                    work_by_id.insert(cache_key, found);
+                    found
+                }
+            } else {
+                let cache_key = (work.plugin_id.clone(), work.novel_path.clone());
+                let resolved = if let Some(cached) = work_by_path.get(&cache_key) {
+                    cached.clone()
+                } else {
+                    let found_rows = sqlx::query(
+                        "SELECT id, source_novel_id FROM novel \
+                         WHERE plugin_id = ?1 AND path = ?2 LIMIT 2",
+                    )
+                    .bind(&work.plugin_id)
+                    .bind(&work.novel_path)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(|err| format!("db user state: lookup held work by path: {err}"))?;
+                    let found = if found_rows.len() == 1 {
+                        Some((
+                            found_rows[0].get::<i64, _>("id"),
+                            non_empty_source_id(found_rows[0].get("source_novel_id")),
+                        ))
+                    } else {
+                        None
+                    };
+                    work_by_path.insert(cache_key, found.clone());
+                    found
+                };
+                if let Some((nid, Some(ref upgraded_sid))) = resolved {
+                    let mut upgraded_ent = canon.clone();
+                    if let Some(target_work) = upgraded_ent.work_mut() {
+                        target_work.source_novel_id = Some(upgraded_sid.clone());
+                    }
+                    held.keys.insert(user_state_entity_key(&upgraded_ent)?);
+                    work_keys.push(user_state_work_key_parts(
+                        &work.plugin_id,
+                        Some(upgraded_sid),
+                        &work.novel_path,
+                    ));
+                    Some(nid)
+                } else {
+                    resolved.map(|(nid, _)| nid)
+                }
+            };
+
+            let (kind, chapter) = match &canon {
+                UserStateEntityDto::Reading { chapter, .. } => ("reading", chapter),
+                UserStateEntityDto::Bookmark { chapter, .. } => ("bookmark", chapter),
+                _ => continue,
+            };
+            let is_composed = match novel_id {
+                Some(nid) => {
+                    if let Some(&cached) = composed_novels.get(&nid) {
+                        cached
+                    } else {
+                        let comp = has_composition_in_tx(conn, nid).await?;
+                        composed_novels.insert(nid, comp);
+                        comp
+                    }
+                }
+                None => false,
+            };
+
+            if let Some(raw_num) = chapter.chapter_path.strip_prefix("norea-folder:") {
+                if let Some(num) = stored_chapter_number(Some(raw_num)) {
+                    for wk in &work_keys {
+                        held.stored_chapter_keys
+                            .insert((kind, wk.clone(), num.clone()));
+                    }
+                    if let Some(nid) = novel_id.filter(|_| !is_composed) {
+                        if let Some(actual_path) =
+                            unique_chapter_path_by_number_in_tx(conn, nid, &num).await?
+                        {
+                            if actual_path != chapter.chapter_path {
+                                for wk in &work_keys {
+                                    let alias_key = serde_json::to_string(&(
+                                        kind,
+                                        wk.as_str(),
+                                        actual_path.as_str(),
+                                    ))
+                                    .unwrap();
+                                    held.keys.insert(alias_key);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if let Some(stored) = parse_stored_chapter_path(&chapter.chapter_path) {
+                for wk in &work_keys {
+                    held.stored_chapter_keys
+                        .insert((kind, wk.clone(), stored.chapter_number.clone()));
+                    let folder_key = serde_json::to_string(&(
+                        kind,
+                        wk.as_str(),
+                        stored.folder_path.as_str(),
+                    ))
+                    .unwrap();
+                    held.keys.insert(folder_key);
+                }
+                if let Some(nid) = novel_id.filter(|_| !is_composed) {
+                    if let Some(actual_path) =
+                        unique_chapter_path_by_number_in_tx(conn, nid, &stored.chapter_number)
+                            .await?
+                    {
+                        for wk in &work_keys {
+                            let alias_key =
+                                serde_json::to_string(&(kind, wk.as_str(), actual_path.as_str()))
+                                    .unwrap();
+                            held.keys.insert(alias_key);
+                        }
+                    }
+                }
+            } else if !chapter.chapter_path.starts_with("norea-composed:")
+                && !chapter.chapter_path.starts_with("norea-source:")
+                && !chapter.chapter_path.starts_with("local-folder:")
+            {
+                if let Some(nid) = novel_id.filter(|_| !is_composed) {
+                    let raw_num: Option<String> = sqlx::query_scalar(
+                        "SELECT chapter_number FROM chapter WHERE novel_id = ?1 AND path = ?2",
+                    )
+                    .bind(nid)
+                    .bind(&chapter.chapter_path)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(|err| format!("db user state: lookup held chapter number: {err}"))?
+                    .flatten();
+                    if let Some(num) = stored_chapter_number(raw_num.as_deref()) {
+                        for wk in &work_keys {
+                            held.stored_chapter_keys
+                                .insert((kind, wk.clone(), num.clone()));
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(held)
     }
-    if record.entity.category_id().is_none() {
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.stored_chapter_keys.is_empty()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn holds_header(
+        &self,
+        conn: &mut SqliteConnection,
+        namespace: &str,
+        entity_key: &str,
+        kind: &str,
+        plugin_id: Option<&str>,
+        source_novel_id: Option<&str>,
+        novel_path: Option<&str>,
+        category_id: Option<&str>,
+        chapter_path: Option<&str>,
+        alias_cache: &mut HashMap<String, String>,
+    ) -> Result<bool, String> {
+        if self.is_empty() {
+            return Ok(false);
+        }
+        if self.keys.contains(entity_key) {
+            return Ok(true);
+        }
+        if let Some(cat_id) = category_id {
+            let canon_cat_id = if let Some(cached) = alias_cache.get(cat_id) {
+                cached.clone()
+            } else {
+                let resolved = resolve_category_alias_in_tx(conn, namespace, cat_id).await?;
+                alias_cache.insert(cat_id.to_string(), resolved.clone());
+                resolved
+            };
+            let canon_key = if kind == "category" {
+                user_state_entity_key(&UserStateEntityDto::Category {
+                    category_id: canon_cat_id,
+                })?
+            } else if kind == "membership" {
+                if let Some(pid) = plugin_id {
+                    let work_ref = UserStateWorkReferenceDto {
+                        plugin_id: pid.to_string(),
+                        source_novel_id: source_novel_id.map(str::to_string),
+                        novel_path: novel_path.unwrap_or("").to_string(),
+                        name: String::new(),
+                    };
+                    user_state_entity_key(&UserStateEntityDto::Membership {
+                        work: work_ref,
+                        category_id: canon_cat_id,
+                    })?
+                } else {
+                    entity_key.to_string()
+                }
+            } else {
+                entity_key.to_string()
+            };
+            if self.keys.contains(&canon_key) {
+                return Ok(true);
+            }
+        }
+        if matches!(kind, "reading" | "bookmark") {
+            if let (Some(pid), Some(ch_path)) = (plugin_id, chapter_path) {
+                if let Some(stored) = parse_stored_chapter_path(ch_path) {
+                    let work_key =
+                        user_state_work_key_parts(pid, source_novel_id, novel_path.unwrap_or(""));
+                    if self.stored_chapter_keys.contains(&(
+                        if kind == "reading" {
+                            "reading"
+                        } else {
+                            "bookmark"
+                        },
+                        work_key.clone(),
+                        stored.chapter_number,
+                    )) {
+                        return Ok(true);
+                    }
+                    let folder_key =
+                        serde_json::to_string(&(kind, work_key.as_str(), stored.folder_path.as_str()))
+                            .unwrap();
+                    if self.keys.contains(&folder_key) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+pub async fn find_pending_intent_keys_for_record_in_tx(
+    conn: &mut SqliteConnection,
+    namespace: &str,
+    record: &ParsedUserStateRecord,
+) -> Result<Vec<String>, String> {
+    let key = user_state_entity_key(&record.entity)?;
+    let mut matched: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut push_key = |candidate: String| {
+        if seen.insert(candidate.clone()) {
+            matched.push(candidate);
+        }
+    };
+
+    if is_pending_explicit_intent_in_tx(conn, namespace, &key).await? {
+        push_key(key.clone());
+    }
+
+    if record.entity.category_id().is_some() {
+        let kind = record.entity.kind();
+        let rows = sqlx::query(
+            "SELECT i.sequence, i.entity_key, i.entity_json, i.value_json, i.seed \
+             FROM user_state_intent i \
+             JOIN user_state_progress p ON p.entity_key = i.entity_key AND p.namespace = ?1 \
+             WHERE i.seed = 0 AND p.base_revision <> ?3 AND i.sequence > p.acknowledged_sequence \
+               AND json_extract(i.entity_json, '$.kind') = ?2",
+        )
+        .bind(namespace)
+        .bind(kind)
+        .bind(USER_STATE_PRELINK_BASE_REVISION)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|err| format!("db user state: check aliased pending intents: {err}"))?;
+        for r in rows {
+            let intent_row = IntentRow {
+                sequence: r.get("sequence"),
+                entity_key: r.get("entity_key"),
+                entity_json: r.get("entity_json"),
+                value_json: r.get("value_json"),
+                seed: r.get("seed"),
+            };
+            let (ent, _) = intent_from_row(&intent_row)?;
+            let canonical = canonical_entity_in_tx(conn, namespace, &ent).await?;
+            if user_state_entity_key(&canonical)? == key {
+                push_key(intent_row.entity_key);
+            }
+        }
+    }
+
+    if let (Some(work), Some(chapter)) = (record.entity.work(), record.entity.chapter()) {
+        let kind = record.entity.kind();
+        let work_key = user_state_work_key(work);
+        let local_work = match find_user_state_work_in_tx(conn, work).await {
+            Ok(found) => found,
+            Err(MaterializeError::Deferred(_)) => None,
+            Err(MaterializeError::Fatal(err)) => return Err(err),
+        };
+        if let Some(stored) = parse_stored_chapter_path(&chapter.chapter_path) {
+            let folder_key =
+                serde_json::to_string(&(kind, work_key.as_str(), stored.folder_path.as_str()))
+                    .unwrap();
+            if is_pending_explicit_intent_in_tx(conn, namespace, &folder_key).await? {
+                push_key(folder_key);
+            }
+            if let Some(local) = local_work {
+                if !has_composition_in_tx(conn, local.id).await? {
+                    if let Some(actual_path) =
+                        unique_chapter_path_by_number_in_tx(conn, local.id, &stored.chapter_number)
+                            .await?
+                    {
+                        if actual_path != stored.folder_path {
+                            let actual_key = serde_json::to_string(&(
+                                kind,
+                                work_key.as_str(),
+                                actual_path.as_str(),
+                            ))
+                            .unwrap();
+                            if is_pending_explicit_intent_in_tx(conn, namespace, &actual_key)
+                                .await?
+                            {
+                                push_key(actual_key);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if !chapter.chapter_path.starts_with("norea-composed:")
+            && !chapter.chapter_path.starts_with("norea-source:")
+            && !chapter.chapter_path.starts_with("local-folder:")
+        {
+            if let Some(local) = local_work {
+                if !has_composition_in_tx(conn, local.id).await? {
+                    let raw_num: Option<String> = sqlx::query_scalar(
+                        "SELECT chapter_number FROM chapter WHERE novel_id = ?1 AND path = ?2",
+                    )
+                    .bind(local.id)
+                    .bind(&chapter.chapter_path)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(|err| format!("db user state: lookup pending chapter number: {err}"))?
+                    .flatten();
+                    if let Some(num) = stored_chapter_number(raw_num.as_deref()) {
+                        let folder_path = format!("norea-folder:{num}");
+                        if folder_path != chapter.chapter_path {
+                            let folder_key = serde_json::to_string(&(
+                                kind,
+                                work_key.as_str(),
+                                folder_path.as_str(),
+                            ))
+                            .unwrap();
+                            if is_pending_explicit_intent_in_tx(conn, namespace, &folder_key)
+                                .await?
+                            {
+                                push_key(folder_key);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(matched)
+}
+
+pub async fn has_pending_user_state_for_record_in_tx(
+    conn: &mut SqliteConnection,
+    namespace: &str,
+    record: &ParsedUserStateRecord,
+) -> Result<bool, String> {
+    Ok(!find_pending_intent_keys_for_record_in_tx(conn, namespace, record)
+        .await?
+        .is_empty())
+}
+
+async fn is_superseded_chapter_record_in_tx(
+    conn: &mut SqliteConnection,
+    namespace: &str,
+    kind: &str,
+    work: &UserStateWorkReferenceDto,
+    chapter_id: i64,
+    record_chapter_path: &str,
+    record_revision: i64,
+) -> Result<bool, String> {
+    if namespace.is_empty() {
         return Ok(false);
     }
-    let kind = record.entity.kind();
-    let rows = sqlx::query(
-        "SELECT i.sequence, i.entity_key, i.entity_json, i.value_json, i.seed \
-         FROM user_state_intent i \
-         JOIN user_state_progress p ON p.entity_key = i.entity_key AND p.namespace = ?1 \
-         WHERE i.seed = 0 AND p.base_revision <> ?3 AND i.sequence > p.acknowledged_sequence \
-           AND json_extract(i.entity_json, '$.kind') = ?2",
+    let row = sqlx::query("SELECT novel_id, path, chapter_number FROM chapter WHERE id = ?1")
+        .bind(chapter_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|err| format!("db user state: load chapter for superseded check: {err}"))?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let novel_id: i64 = row.get("novel_id");
+    let actual_path: String = row.get("path");
+    let chapter_number: Option<String> = row.get("chapter_number");
+    let work_key = user_state_work_key(work);
+
+    if parse_stored_chapter_path(record_chapter_path).is_some() {
+        if actual_path != record_chapter_path {
+            let actual_key =
+                serde_json::to_string(&(kind, work_key.as_str(), actual_path.as_str())).unwrap();
+            let newer: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM user_state_record \
+                 WHERE namespace = ?1 AND entity_key = ?2 AND revision > ?3 LIMIT 1",
+            )
+            .bind(namespace)
+            .bind(&actual_key)
+            .bind(record_revision)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|err| format!("db user state: check newer canonical chapter record: {err}"))?;
+            if newer.is_some() {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+
+    if record_chapter_path.starts_with("norea-composed:")
+        || record_chapter_path.starts_with("norea-source:")
+        || record_chapter_path.starts_with("local-folder:")
+        || has_composition_in_tx(conn, novel_id).await?
+    {
+        return Ok(false);
+    }
+
+    let Some(num) = stored_chapter_number(chapter_number.as_deref()) else {
+        return Ok(false);
+    };
+    let encoded_wk = serde_json::to_string(&work_key).unwrap();
+    let lower = format!(r#"["{kind}",{encoded_wk},"norea-stored:"#);
+    let upper = format!(r#"["{kind}",{encoded_wk},"norea-stored;"#);
+    let stored_paths: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT json_extract(payload, '$.entity.chapter.chapterPath') \
+         FROM user_state_record \
+         WHERE namespace = ?1 AND entity_key >= ?2 AND entity_key < ?3 AND revision > ?4",
     )
     .bind(namespace)
-    .bind(kind)
-    .bind(USER_STATE_PRELINK_BASE_REVISION)
+    .bind(&lower)
+    .bind(&upper)
+    .bind(record_revision)
     .fetch_all(&mut *conn)
     .await
-    .map_err(|err| format!("db user state: check aliased pending intents: {err}"))?;
-    for r in rows {
-        let intent_row = IntentRow {
-            sequence: r.get("sequence"),
-            entity_key: r.get("entity_key"),
-            entity_json: r.get("entity_json"),
-            value_json: r.get("value_json"),
-            seed: r.get("seed"),
-        };
-        let (ent, _) = intent_from_row(&intent_row)?;
-        let canonical = canonical_entity_in_tx(conn, namespace, &ent).await?;
-        if user_state_entity_key(&canonical)? == key {
+    .map_err(|err| format!("db user state: check newer stored chapter record: {err}"))?;
+    for ch_path in stored_paths.into_iter().flatten() {
+        if parse_stored_chapter_path(&ch_path).is_some_and(|parsed| parsed.chapter_number == num) {
             return Ok(true);
         }
     }
@@ -733,6 +1231,20 @@ pub fn materialize_user_state_record_with_options_in_tx<'a>(
                     composition_entries.as_deref_mut(),
                 )
                 .await?;
+                if record.operation_id != "local-pending"
+                    && is_superseded_chapter_record_in_tx(
+                        conn,
+                        namespace,
+                        "reading",
+                        work_ref,
+                        chapter_id,
+                        &chapter.chapter_path,
+                        record.revision,
+                    )
+                    .await?
+                {
+                    return Ok((effects, None));
+                }
                 let progress = reading_val.progress;
                 let read_at = reading_val.read_at;
                 sqlx::query("UPDATE chapter SET progress = ?2, read_at = ?3 WHERE id = ?1")
@@ -770,6 +1282,20 @@ pub fn materialize_user_state_record_with_options_in_tx<'a>(
                     composition_entries.as_deref_mut(),
                 )
                 .await?;
+                if record.operation_id != "local-pending"
+                    && is_superseded_chapter_record_in_tx(
+                        conn,
+                        namespace,
+                        "bookmark",
+                        work_ref,
+                        chapter_id,
+                        &chapter.chapter_path,
+                        record.revision,
+                    )
+                    .await?
+                {
+                    return Ok((effects, None));
+                }
                 sqlx::query("UPDATE chapter SET bookmark = ?2 WHERE id = ?1")
                     .bind(chapter_id)
                     .bind(if bookmark_val.bookmarked { 1_i64 } else { 0_i64 })
