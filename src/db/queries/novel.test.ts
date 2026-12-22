@@ -230,18 +230,18 @@ describe("library queries", () => {
       .mockResolvedValueOnce([{ status: "Completed", totalNovels: 3 }])
       .mockResolvedValueOnce([{ tag: "Fantasy", totalNovels: 2 }]);
     await expect(
-      listLibraryStatusFilters({ tags: ["Fantasy"] }, "committed"),
+      listLibraryStatusFilters({ tags: ["Fantasy"], tagMatchMode: "or" }, "committed"),
     ).resolves.toEqual([{ status: "Completed", totalNovels: 3 }]);
     expect(invokeMock).toHaveBeenLastCalledWith(
       "db_novel_list_library_status_filters",
-      { filter: { tags: ["Fantasy"] }, mode: "committed" },
+      { filter: { tags: ["Fantasy"], tagMatchMode: "or" }, mode: "committed" },
     );
     await expect(
-      listLibraryTagFilters({ statuses: ["Completed"] }, "committed"),
+      listLibraryTagFilters({ statuses: ["Completed"], tagMatchMode: "or" }, "committed"),
     ).resolves.toEqual([{ tag: "Fantasy", totalNovels: 2 }]);
     expect(invokeMock).toHaveBeenLastCalledWith(
       "db_novel_list_library_tag_filters",
-      { filter: { statuses: ["Completed"] }, mode: "committed" },
+      { filter: { statuses: ["Completed"], tagMatchMode: "or" }, mode: "committed" },
     );
   });
 });

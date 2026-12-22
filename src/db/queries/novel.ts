@@ -10,6 +10,7 @@ import {
   MAX_ROUTE_QUERY_ROWS,
 } from "../../lib/performance-budgets";
 import { LOCAL_PLUGIN_ID, type NovelStatusValue } from "../../lib/plugins/types";
+import type { TagMatchMode } from "../../lib/tag-filter";
 import type { LibrarySortOrder } from "../../store/library";
 
 export { LOCAL_PLUGIN_ID };
@@ -57,6 +58,7 @@ export interface LibraryFilter {
   completedOnly?: boolean;
   statuses?: NovelStatusValue[];
   tags?: string[];
+  tagMatchMode?: TagMatchMode;
   sortOrder?: LibrarySortOrder;
   /** Optional route-level guard for screens that render bounded library windows. */
   limit?: number;
@@ -133,6 +135,7 @@ export type LibraryNovelRefreshFilter = Pick<
   | "completedOnly"
   | "statuses"
   | "tags"
+  | "tagMatchMode"
 >;
 
 const DEFAULT_LIBRARY_PAGE_LIMIT = Math.min(100, MAX_ROUTE_QUERY_ROWS);

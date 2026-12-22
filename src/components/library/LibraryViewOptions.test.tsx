@@ -31,6 +31,7 @@ import {
   type BackNavigationHarness,
 } from "../../test/android-back-navigation.test-support";
 import { useLibraryStore } from "../../store/library";
+import { SegmentedToggle } from "../SegmentedToggle";
 import { FilterOptions, LibraryViewOptions } from "./LibraryViewOptions";
 
 const counts: LibraryNovelSummary = {
@@ -106,6 +107,7 @@ function SheetProbe() {
 beforeEach(() => {
   locale.strings = en;
   useLibraryStore.getState().clearFilters();
+  useLibraryStore.getState().setTagMatchMode("and");
 });
 
 afterEach(async () => {
@@ -167,6 +169,32 @@ describe("LibraryViewOptions", () => {
       (romanceCheckbox.props.onChange as () => void)();
     });
     expect(useLibraryStore.getState().selectedTags).toEqual(["Romance"]);
+  });
+
+  it.each([en, ko])("renders and updates the tag AND/OR match mode toggle", async (strings) => {
+    locale.strings = strings;
+    harness = mountBackNavigationHarness();
+    await harness.render(<OptionsProbe />);
+
+    const modeToggle = collectElements(rendered).find(
+      (el) => el.type === SegmentedToggle && el.props["aria-label"] === strings["library.tagFilters.matchMode"],
+    )!;
+    expect(modeToggle).toBeDefined();
+    expect(modeToggle.props.value).toBe("and");
+    expect(modeToggle.props.data).toEqual([
+      { value: "and", label: strings["library.tagFilters.matchAll"] },
+      { value: "or", label: strings["library.tagFilters.matchAny"] },
+    ]);
+
+    await harness.run(() => {
+      (modeToggle.props.onChange as (value: string) => void)("or");
+    });
+    expect(useLibraryStore.getState().tagMatchMode).toBe("or");
+
+    const updatedToggle = collectElements(rendered).find(
+      (el) => el.type === SegmentedToggle && el.props["aria-label"] === strings["library.tagFilters.matchMode"],
+    )!;
+    expect(updatedToggle.props.value).toBe("or");
   });
 
   it("renders all filter sections in multi-column block grids with tags at the bottom", async () => {

@@ -147,12 +147,69 @@ it("queries a bounded page without fetching synchronization history", async () =
     query: "Book & title",
     source: "source",
     statuses: ["Ongoing", "On Hiatus"],
+    tagMatch: "and",
     tags: ["Fantasy", "Drama"],
     uncategorized: true,
   }, { offset: 40 });
   expect(contentServerRequest).toHaveBeenCalledOnce();
   const path = vi.mocked(contentServerRequest).mock.calls[0]![1];
   expect(path).toBe("/catalog/works?q=Book+%26+title&offset=40&limit=40&source=source&status=Ongoing&status=On+Hiatus&category=cat-1&uncategorized=true&tag=Fantasy&tag=Drama");
+});
+
+it("sends tagMatch=or for server works and filters when OR mode is active with one or more tags, and omits it when tags are empty", async () => {
+  vi.mocked(contentServerRequest).mockResolvedValue({ items: [], total: 0, hasMore: false });
+  await listServerWorks("http://server", "device", {
+    categories: [],
+    query: "",
+    source: "",
+    statuses: [],
+    tagMatch: "or",
+    tags: ["Fantasy", "Drama"],
+    uncategorized: false,
+  }, { offset: 0 });
+  await listServerWorks("http://server", "device", {
+    categories: [],
+    query: "",
+    source: "",
+    statuses: [],
+    tagMatch: "or",
+    tags: ["Fantasy"],
+    uncategorized: false,
+  }, { offset: 0 });
+  await listServerWorks("http://server", "device", {
+    categories: [],
+    query: "",
+    source: "",
+    statuses: [],
+    tagMatch: "or",
+    tags: [],
+    uncategorized: false,
+  }, { offset: 0 });
+  await listServerCatalogFilters("http://server", "device", {
+    categories: [],
+    query: "Book",
+    source: "",
+    statuses: [],
+    tagMatch: "or",
+    tags: ["Fantasy", "Drama"],
+    uncategorized: false,
+  });
+  await listServerCatalogFilters("http://server", "device", {
+    categories: [],
+    query: "Book",
+    source: "",
+    statuses: [],
+    tagMatch: "or",
+    tags: [],
+    uncategorized: false,
+  });
+  expect(vi.mocked(contentServerRequest).mock.calls.map(call => call[1])).toEqual([
+    "/catalog/works?q=&offset=0&limit=40&tag=Fantasy&tag=Drama&tagMatch=or",
+    "/catalog/works?q=&offset=0&limit=40&tag=Fantasy&tagMatch=or",
+    "/catalog/works?q=&offset=0&limit=40",
+    "/catalog/filters?q=Book&tag=Fantasy&tag=Drama&tagMatch=or",
+    "/catalog/filters?q=Book",
+  ]);
 });
 
 it("queries server catalog filter facets with active filters", async () => {
@@ -162,6 +219,7 @@ it("queries server catalog filter facets with active filters", async () => {
     query: "Book",
     source: "source",
     statuses: ["Completed"],
+    tagMatch: "and",
     tags: ["Fantasy"],
     uncategorized: false,
   });
@@ -177,7 +235,7 @@ it("lists every matching work in pages of 100, deduplicating shifted pages", asy
     .mockResolvedValueOnce({ items: [summary("a"), summary("b")], total: 3, hasMore: true })
     .mockResolvedValueOnce({ items: [summary("b"), summary("c")], total: 3, hasMore: false });
   const progress: Array<[number, number]> = [];
-  const works = await listAllServerWorks("http://server", "device", { categories: [], query: "Book", source: "", statuses: [], tags: [], uncategorized: false }, (loaded, total) => progress.push([loaded, total]));
+  const works = await listAllServerWorks("http://server", "device", { categories: [], query: "Book", source: "", statuses: [], tagMatch: "and", tags: [], uncategorized: false }, (loaded, total) => progress.push([loaded, total]));
   expect(works.map(work => work.id)).toEqual(["a", "b", "c"]);
   expect(vi.mocked(contentServerRequest).mock.calls.map(call => call[1])).toEqual([
     "/catalog/works?q=Book&offset=0&limit=100", "/catalog/works?q=Book&offset=2&limit=100",

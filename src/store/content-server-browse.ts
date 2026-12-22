@@ -2,11 +2,17 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { ServerWorkFilter } from "../lib/content-sync/browse";
 import { isNovelStatus, type NovelStatusValue } from "../lib/plugins/types";
+import {
+  DEFAULT_TAG_MATCH_MODE,
+  normalizeTagMatchMode,
+  type TagMatchMode,
+} from "../lib/tag-filter";
 
 interface ContentServerBrowseFilters extends ServerWorkFilter {
   categories: string[];
   draft: string;
   statuses: NovelStatusValue[];
+  tagMatch: TagMatchMode;
   tags: string[];
 }
 
@@ -16,6 +22,7 @@ export const EMPTY_CONTENT_SERVER_BROWSE_FILTERS: ContentServerBrowseFilters = {
   query: "",
   source: "",
   statuses: [],
+  tagMatch: DEFAULT_TAG_MATCH_MODE,
   tags: [],
   uncategorized: false,
 };
@@ -84,6 +91,7 @@ function normalizeFilters(value: Record<string, unknown>): ContentServerBrowseFi
     query: typeof value.query === "string" ? value.query : "",
     source: typeof value.source === "string" ? value.source : "",
     statuses: sanitizeStatusList(value.statuses),
+    tagMatch: normalizeTagMatchMode(value.tagMatch),
     tags: sanitizeTagList(value.tags),
     uncategorized: value.uncategorized === true,
   };

@@ -13,8 +13,10 @@ import {
   normalizeNovelStatus,
   type NovelStatusValue,
 } from "../../lib/plugins/types";
+import { isTagMatchMode } from "../../lib/tag-filter";
 import { ChipButton } from "../ChipButton";
 import { IconButton } from "../IconButton";
+import { SegmentedToggle } from "../SegmentedToggle";
 import { CANONICAL_NOVEL_STATUSES, canonicalNovelStatusLabel } from "../novel/novel-detail-model";
 import { CloseIcon } from "../ui/icons";
 import { ResponsiveSheet } from "../ui/ResponsiveSheet";
@@ -92,6 +94,7 @@ export function ServerBrowseFilters({
     categories: selectedCategories,
     source,
     statuses: selectedStatuses,
+    tagMatch,
     tags: selectedTags,
     uncategorized,
   } = filter;
@@ -270,6 +273,27 @@ export function ServerBrowseFilters({
             {sourceName(source)}
           </ChipButton>
         ) : null}
+        {selectedTags.length >= 2 ? (
+          <ChipButton
+            aria-label={t(
+              tagMatch === "or"
+                ? "library.tagFilters.switchToAnd"
+                : "library.tagFilters.switchToOr",
+            )}
+            className="norea-library-chip"
+            key="tag-match-mode"
+            onClick={() =>
+              onChange({ tagMatch: tagMatch === "or" ? "and" : "or" })
+            }
+            tone="accent"
+          >
+            {t(
+              tagMatch === "or"
+                ? "library.tagFilters.quickOr"
+                : "library.tagFilters.quickAnd",
+            )}
+          </ChipButton>
+        ) : null}
         {selectedTags.map((tag) => (
           <ChipButton
             className="norea-library-chip"
@@ -428,9 +452,22 @@ export function ServerBrowseFilters({
           ) : null}
           {filtersLoading || tags.length > 0 || selectedTags.length > 0 ? (
             <div aria-labelledby={tagHeadingId} role="group">
-              <span className="norea-library-option-group-label" id={tagHeadingId}>
-                {t("library.tagFilters.title")}
-              </span>
+              <div className="norea-library-tag-header">
+                <span className="norea-library-option-group-label" id={tagHeadingId}>
+                  {t("library.tagFilters.title")}
+                </span>
+                <SegmentedToggle
+                  aria-label={t("library.tagFilters.matchMode")}
+                  data={[
+                    { value: "and", label: t("library.tagFilters.matchAll") },
+                    { value: "or", label: t("library.tagFilters.matchAny") },
+                  ]}
+                  onChange={(value) => {
+                    if (isTagMatchMode(value)) onChange({ tagMatch: value });
+                  }}
+                  value={tagMatch}
+                />
+              </div>
               {selectedTags.length > 0 ? (
                 <div className="norea-library-tag-selected">
                   {selectedTags.map((tag) => (

@@ -118,6 +118,7 @@ export function LibraryPage({ active = true }: LibraryPageProps) {
   const repairNeededOnlyMode = useLibraryStore((s) => s.repairNeededOnlyMode);
   const selectedStatuses = useLibraryStore((s) => s.selectedStatuses);
   const selectedTags = useLibraryStore((s) => s.selectedTags);
+  const tagMatchMode = useLibraryStore((s) => s.tagMatchMode);
   const clearFilters = useLibraryStore((s) => s.clearFilters);
   const wide = useMediaQuery("(min-width: 768px)", undefined, {
     getInitialValueInEffect: false,
@@ -140,6 +141,7 @@ export function LibraryPage({ active = true }: LibraryPageProps) {
       repairNeededOnly: repairNeededOnlyMode,
       statuses: selectedStatuses,
       tags: selectedTags,
+      tagMatchMode,
     }),
     [
       debouncedSearch,
@@ -152,6 +154,7 @@ export function LibraryPage({ active = true }: LibraryPageProps) {
       repairNeededOnlyMode,
       selectedStatuses,
       selectedTags,
+      tagMatchMode,
     ],
   );
   const {

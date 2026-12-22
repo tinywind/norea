@@ -32,6 +32,7 @@ import {
 } from "../../lib/library-settings-options";
 import { useShallow } from "zustand/react/shallow";
 import { normalizeNovelStatus, type NovelStatusValue } from "../../lib/plugins/types";
+import { isTagMatchMode } from "../../lib/tag-filter";
 import { useLibraryStore, type LibraryDisplayMode } from "../../store/library";
 import { CANONICAL_NOVEL_STATUSES, canonicalNovelStatusLabel } from "../novel/novel-detail-model";
 import { IconButton } from "../IconButton";
@@ -219,12 +220,16 @@ export function FilterOptions({ filters }: FilterOptionsProps) {
     selectedStatuses,
     selectedTags,
     setSelectedStatuses,
+    setTagMatchMode,
+    tagMatchMode,
     toggleTag,
   } = useLibraryStore(
     useShallow((s) => ({
       selectedStatuses: s.selectedStatuses,
       selectedTags: s.selectedTags,
       setSelectedStatuses: s.setSelectedStatuses,
+      setTagMatchMode: s.setTagMatchMode,
+      tagMatchMode: s.tagMatchMode,
       toggleTag: s.toggleTag,
     })),
   );
@@ -379,9 +384,22 @@ export function FilterOptions({ filters }: FilterOptionsProps) {
       ) : null}
       {tagsLoading || tags.length > 0 || selectedTags.length > 0 ? (
         <div aria-labelledby={tagHeadingId} role="group">
-          <span className="norea-library-option-group-label" id={tagHeadingId}>
-            {t("library.tagFilters.title")}
-          </span>
+          <div className="norea-library-tag-header">
+            <span className="norea-library-option-group-label" id={tagHeadingId}>
+              {t("library.tagFilters.title")}
+            </span>
+            <SegmentedToggle
+              aria-label={t("library.tagFilters.matchMode")}
+              data={[
+                { value: "and", label: t("library.tagFilters.matchAll") },
+                { value: "or", label: t("library.tagFilters.matchAny") },
+              ]}
+              onChange={(value) => {
+                if (isTagMatchMode(value)) setTagMatchMode(value);
+              }}
+              value={tagMatchMode}
+            />
+          </div>
           {selectedTags.length > 0 ? (
             <div className="norea-library-tag-selected">
               {selectedTags.map((tag) => (

@@ -21,6 +21,7 @@ import {
   type BackNavigationHarness,
 } from "../../test/android-back-navigation.test-support";
 import { ChipButton } from "../ChipButton";
+import { SegmentedToggle } from "../SegmentedToggle";
 import { UserCategoryName } from "../UserCategoryName";
 import { ResponsiveSheet } from "../ui/ResponsiveSheet";
 import { ServerDisplayOptions } from "./SourceDisplayOptions";
@@ -57,6 +58,7 @@ const EMPTY_SELECTION: ServerBrowseFilterSelection = {
   categories: [],
   source: "",
   statuses: [],
+  tagMatch: "and",
   tags: [],
   uncategorized: false,
 };
@@ -150,11 +152,13 @@ it.each([en, ko])("shows active category, uncategorized, status, source, and tag
     categories: ["cat-reading"],
     source: "source-a",
     statuses: ["Ongoing", "On Hiatus"],
+    tagMatch: "and",
     tags: ["Fantasy"],
     uncategorized: true,
   };
   expect(countActiveServerBrowseFilters(selection)).toBe(6);
   const { chip } = await render(selection);
+  expect(chip(strings["library.tagFilters.quickAnd"])).toHaveLength(0);
   expect(chip(strings["novel.status.ongoing"])[0]!.props.selected).toBe(true);
   expect(chip(strings["novel.status.onHiatus"])[0]!.props.selected).toBe(true);
   expect(chip("Reading")[0]!.props.selected).toBe(true);
@@ -226,6 +230,13 @@ it("renders merged tabbed view options with filter grids, sort options, and serv
 
   const tagInput = sheetElements.find(element => element.type === TextInput)!;
   expect(tagInput.props.placeholder).toBe(en["library.tagFilters.searchPlaceholder"]);
+  const tagModeToggle = sheetElements.find(
+    element => element.type === SegmentedToggle && element.props["aria-label"] === en["library.tagFilters.matchMode"],
+  )!;
+  expect(tagModeToggle).toBeDefined();
+  expect(tagModeToggle.props.value).toBe("and");
+  (tagModeToggle.props.onChange as (value: string) => void)("or");
+  expect(onChange).toHaveBeenLastCalledWith({ tagMatch: "or" });
   const tagList = sheetElements.find(
     element => typeof element.props.className === "string" && element.props.className.includes("norea-library-tag-list"),
   )!;
@@ -239,4 +250,19 @@ it("renders merged tabbed view options with filter grids, sort options, and serv
   expect(onSortOrderChange).toHaveBeenLastCalledWith("desc");
 
   expect(sheetElements.some(element => element.type === ServerDisplayOptions)).toBe(true);
+});
+
+it.each([en, ko])("shows and toggles the quick AND/OR tag match chip when multiple server tags are selected", async (strings) => {
+  locale.strings = strings;
+  const first = await render({ tagMatch: "and", tags: ["Fantasy", "Drama"] });
+  expect(first.chip(strings["library.tagFilters.quickAnd"])).toHaveLength(1);
+  (first.chip(strings["library.tagFilters.quickAnd"])[0]!.props.onClick as () => void)();
+  expect(onChange).toHaveBeenLastCalledWith({ tagMatch: "or" });
+
+  await harness?.unmount();
+  harness = undefined;
+  const second = await render({ tagMatch: "or", tags: ["Fantasy", "Drama"] });
+  expect(second.chip(strings["library.tagFilters.quickOr"])).toHaveLength(1);
+  (second.chip(strings["library.tagFilters.quickOr"])[0]!.props.onClick as () => void)();
+  expect(onChange).toHaveBeenLastCalledWith({ tagMatch: "and" });
 });

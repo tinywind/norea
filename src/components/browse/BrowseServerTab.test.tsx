@@ -186,27 +186,30 @@ it("names server sources after installed plugins and falls back to the id", () =
     query: "",
     source: "",
     statuses: [],
+    tagMatch: "and",
     tags: [],
     uncategorized: false,
   });
 });
 
 it("browses only the chosen statuses, categories, and tags and keeps them for add all and select all", () => {
-  filters(render()).onChange({ categories: ["cat-1"], statuses: ["Completed"], tags: ["Fantasy"], uncategorized: true });
+  filters(render()).onChange({ categories: ["cat-1"], statuses: ["Completed"], tagMatch: "or", tags: ["Fantasy", "Drama"], uncategorized: true });
   const elements = render();
   expect(filters(elements).filter.statuses).toEqual(["Completed"]);
   expect(filters(elements).filter.categories).toEqual(["cat-1"]);
   expect(filters(elements).filter.uncategorized).toBe(true);
-  expect(filters(elements).filter.tags).toEqual(["Fantasy"]);
+  expect(filters(elements).filter.tags).toEqual(["Fantasy", "Drama"]);
+  expect(filters(elements).filter.tagMatch).toBe("or");
   expect(mocks.browseQueryKeys.at(-1)).toEqual([
-    "content-server", "http://server", "browse", "", "", ["Completed"], ["cat-1"], true, ["Fantasy"],
+    "content-server", "http://server", "browse", "", "", ["Completed"], ["cat-1"], true, ["Fantasy", "Drama"], "or",
   ]);
   const expectedFilter = {
     categories: ["cat-1"],
     query: "",
     source: "",
     statuses: ["Completed"],
-    tags: ["Fantasy"],
+    tagMatch: "or",
+    tags: ["Fantasy", "Drama"],
     uncategorized: true,
   };
   expect(mocks.selectionOptions.at(-1)).toMatchObject({ filter: expectedFilter });
@@ -273,7 +276,7 @@ it("retains the search and source when returning from a work", () => {
   expect(returned.find(element => element.type === SearchBar)!.props.value).toBe("  saved search  ");
   expect(filters(returned).filter.source).toBe("source-a");
   expect(mocks.browseQueryKeys.at(-1)).toEqual([
-    "content-server", "http://server", "browse", "saved search", "source-a", [], [], false, [],
+    "content-server", "http://server", "browse", "saved search", "source-a", [], [], false, [], "and",
   ]);
 });
 
@@ -283,7 +286,7 @@ it("keeps filters separate for each content server", () => {
   mocks.server = "http://other-server";
   expect(render().find(element => element.type === SearchBar)!.props.value).toBe("");
   expect(mocks.browseQueryKeys.at(-1)).toEqual([
-    "content-server", "http://other-server", "browse", "", "", [], [], false, [],
+    "content-server", "http://other-server", "browse", "", "", [], [], false, [], "and",
   ]);
   mocks.server = "http://server";
   expect(render().find(element => element.type === SearchBar)!.props.value).toBe("first server");
@@ -295,7 +298,7 @@ it("offers adding every matching server work, including unloaded pages, from the
   addAllAction(render()).onClick();
   expect(mocks.bulkRequest).toHaveBeenCalledWith({
     count: 120,
-    works: { categories: [], query: "saga", source: "source-a", statuses: [], tags: [], uncategorized: false },
+    works: { categories: [], query: "saga", source: "source-a", statuses: [], tagMatch: "and", tags: [], uncategorized: false },
   });
 });
 
@@ -306,7 +309,7 @@ it("enters selection from the toolbar or long-pressing a card", () => {
   workCards(elements)[1]!.props.selection!.onSelect();
   expect(mocks.selection.toggle).toHaveBeenLastCalledWith(expect.objectContaining({ id: "second" }));
   expect(mocks.selectionOptions.at(-1)).toMatchObject({
-    filter: { categories: [], query: "", source: "", statuses: [], tags: [], uncategorized: false },
+    filter: { categories: [], query: "", source: "", statuses: [], tagMatch: "and", tags: [], uncategorized: false },
     server: "http://server",
     token: "device",
   });

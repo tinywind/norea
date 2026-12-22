@@ -15,6 +15,7 @@ import { cacheServerChapters, isNovelMigrationSourceHeld, listNovelMigrations } 
 import { listIncomingMigrationSummaries } from "./migration-feed-state";
 import type { MigrationWorkIdentity } from "./novel-migration-types";
 import type { NovelStatusValue } from "../plugins/types";
+import type { TagMatchMode } from "../tag-filter";
 
 export interface ServerWorkSummary {
   id: string;
@@ -45,6 +46,7 @@ export interface ServerWorkFilter {
   categories: readonly string[];
   uncategorized: boolean;
   tags: readonly string[];
+  tagMatch: TagMatchMode;
 }
 
 /** The server's largest accepted catalog page. */
@@ -56,6 +58,9 @@ function appendServerWorkFilterParams(params: URLSearchParams, filter: ServerWor
   for (const category of filter.categories) params.append("category", category);
   if (filter.uncategorized) params.set("uncategorized", "true");
   for (const tag of filter.tags) params.append("tag", tag);
+  if (filter.tags.length > 0 && filter.tagMatch === "or") {
+    params.set("tagMatch", "or");
+  }
 }
 
 export interface ListServerWorksOptions {
