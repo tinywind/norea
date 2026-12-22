@@ -255,7 +255,7 @@ it("filters out already-in-library works gathered from a server listing without 
     { pluginId: "source", path: "/a", sourceNovelId: "nid-a" },
   ]);
   mocks.listAllServerWorks.mockResolvedValue([work("a"), work("b")]);
-  const filter = { categories: [], query: "", source: "source", statuses: [] as const, tags: [], uncategorized: false };
+  const filter = { categories: [], query: "", source: "source", statuses: [] as const, tagMatch: "and" as const, tags: [], uncategorized: false };
   enqueueServerLibraryAdd({ categoryIds: [], count: 2, server: "http://server", works: filter }, t, vi.fn());
   const taskContext = context();
   await expect(enqueuedSpec().run(taskContext)).resolves.toEqual({ added: 1, failed: [], pending: [], skipped: 1 });
