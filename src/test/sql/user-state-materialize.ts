@@ -5,11 +5,11 @@ import {
   type IntentRow, type UserStateDb,
 } from "./user-state-core";
 import {
-  isLocalUserStateEntity, parseUserStateEntity, parseUserStateRecord, userStateEntityKey, type UserStateApplyEffects, type UserStateBinding,
+  isLocalUserStateEntity, parseUserStateEntity, parseUserStateRecord, userStateEntityKey, userStateWorkKey, type UserStateApplyEffects, type UserStateBinding,
   type UserStateChapterReference, type UserStateRecord, type UserStateValueMap, type UserStateWorkReference,
 } from "../../lib/user-state/types";
 import { mergeUserStateComposition } from "../user-state/composition";
-import { parseStoredChapterPath } from "../user-state/stored-chapter";
+import { parseStoredChapterPath, storedChapterNumber } from "../user-state/stored-chapter";
 import { purgeAndSettleLocalUserStateInDb, settleHeldSourceRecordsInDb } from "./user-state-ledger";
 import { resolveStoredChapterReferenceInDb } from "./user-state-stored-chapter";
 import type { ChapterCompositionV1 } from "../../lib/chapter-composition";
@@ -60,20 +60,344 @@ export async function applySharedCompositionInDb(db: UserStateDb, novelId: numbe
   return reapplyComposedChapterUserStateInDb(db, namespace, { pluginId: work.pluginId, sourceNovelId });
 }
 
-export async function hasPendingUserStateForRecordInDb(db: UserStateDb, namespace: string, record: UserStateRecord): Promise<boolean> {
-  const key = userStateEntityKey(record.entity);
-  const [direct] = await db.select<{ present: number }[]>(`SELECT 1 AS present FROM user_state_intent i
-    JOIN user_state_progress p ON p.entity_key=i.entity_key AND p.namespace=$1
-    WHERE i.entity_key=$2 AND i.seed=0 AND p.base_revision<>$3
-      AND i.sequence>p.acknowledged_sequence`, [namespace, key, USER_STATE_PRELINK_BASE_REVISION]);
-  if (direct) return true;
-  if (!("categoryId" in record.entity)) return false;
-  const rows = await db.select<IntentRow[]>(`SELECT i.sequence,i.entity_key AS entityKey,i.entity_json AS entityJson,i.value_json AS valueJson,i.seed
-    FROM user_state_intent i JOIN user_state_progress p ON p.entity_key=i.entity_key AND p.namespace=$1
-    WHERE i.seed=0 AND p.base_revision<>$3 AND i.sequence>p.acknowledged_sequence
-      AND json_extract(i.entity_json,'$.kind')=$2`, [namespace, record.entity.kind, USER_STATE_PRELINK_BASE_REVISION]);
-  for (const row of rows) if (userStateEntityKey(await canonicalEntity(db, namespace, intentFromRow(row).entity)) === key) return true;
+async function hasCompositionInDb(db: UserStateDb, novelId: number): Promise<boolean> {
+  const [row] = await db.select<{ present: number }[]>(
+    "SELECT 1 AS present FROM novel_chapter_composition WHERE novel_id=$1 LIMIT 1",
+    [novelId],
+  );
+  return !!row;
+}
+
+async function uniqueChapterPathByNumberInDb(
+  db: UserStateDb,
+  novelId: number,
+  chapterNumber: string,
+): Promise<string | null> {
+  const rows = await db.select<{ path: string; chapterNumber: string | null }[]>(
+    "SELECT path,chapter_number AS chapterNumber FROM chapter WHERE novel_id=$1 AND CAST(chapter_number AS REAL)=CAST($2 AS REAL) ORDER BY id LIMIT 3",
+    [novelId, chapterNumber],
+  );
+  let matched: string | null = null;
+  for (const row of rows) {
+    if (storedChapterNumber(row.chapterNumber) !== chapterNumber) continue;
+    if (matched !== null) return null;
+    matched = row.path;
+  }
+  return matched;
+}
+
+async function isPendingExplicitIntentInDb(
+  db: UserStateDb,
+  namespace: string,
+  entityKey: string,
+): Promise<boolean> {
+  const [direct] = await db.select<{ present: number }[]>(
+    `SELECT 1 AS present FROM user_state_intent i
+     JOIN user_state_progress p ON p.entity_key=i.entity_key AND p.namespace=$1
+     WHERE i.entity_key=$2 AND i.seed=0 AND p.base_revision<>$3
+       AND i.sequence>p.acknowledged_sequence`,
+    [namespace, entityKey, USER_STATE_PRELINK_BASE_REVISION],
+  );
+  return !!direct;
+}
+
+export interface HeldPendingIntents {
+  keys: Set<string>;
+  storedChapterKeys: Set<string>;
+}
+
+function storedChapterHoldKey(kind: "reading" | "bookmark", workKey: string, chapterNumber: string): string {
+  return JSON.stringify([kind, workKey, chapterNumber]);
+}
+
+export async function loadHeldPendingIntentsInDb(
+  db: UserStateDb,
+  namespace: string,
+): Promise<HeldPendingIntents> {
+  const rows = await db.select<{ entityJson: string }[]>(
+    `SELECT i.entity_json AS entityJson
+     FROM user_state_intent i JOIN user_state_progress p ON p.entity_key=i.entity_key AND p.namespace=$1
+     WHERE i.seed=0 AND p.base_revision<>$2 AND i.sequence>p.acknowledged_sequence
+       AND COALESCE(json_extract(i.entity_json,'$.kind'),'')<>'library'
+       AND COALESCE(json_extract(i.entity_json,'$.work.pluginId'),'')<>'local'`,
+    [namespace, USER_STATE_PRELINK_BASE_REVISION],
+  );
+  const keys = new Set<string>();
+  const storedChapterKeys = new Set<string>();
+  if (!rows.length) return { keys, storedChapterKeys };
+
+  const workByPath = new Map<string, { id: number; sourceNovelId: string | null } | null>();
+  const workById = new Map<string, number | null>();
+  const composedNovels = new Map<number, boolean>();
+
+  for (const row of rows) {
+    const entity = parseUserStateEntity(JSON.parse(row.entityJson));
+    keys.add(userStateEntityKey(entity));
+    const canon = await canonicalEntity(db, namespace, entity);
+    keys.add(userStateEntityKey(canon));
+
+    if (!("work" in canon)) continue;
+    const work = canon.work;
+    const workKeys = [userStateWorkKey(work)];
+    let novelId: number | null = null;
+    if (work.sourceNovelId !== null) {
+      const idKey = JSON.stringify([work.pluginId, work.sourceNovelId.toLowerCase()]);
+      if (workById.has(idKey)) {
+        novelId = workById.get(idKey) ?? null;
+      } else {
+        const found = await db.select<{ id: number }[]>(
+          "SELECT id FROM novel WHERE plugin_id=$1 AND lower(source_novel_id)=lower($2) LIMIT 2",
+          [work.pluginId, work.sourceNovelId],
+        );
+        novelId = found.length === 1 ? found[0]!.id : null;
+        workById.set(idKey, novelId);
+      }
+    } else {
+      const pathKey = JSON.stringify([work.pluginId, work.novelPath]);
+      let resolved = workByPath.get(pathKey);
+      if (resolved === undefined) {
+        const found = await db.select<{ id: number; sourceNovelId: string | null }[]>(
+          "SELECT id,source_novel_id AS sourceNovelId FROM novel WHERE plugin_id=$1 AND path=$2 LIMIT 2",
+          [work.pluginId, work.novelPath],
+        );
+        resolved = found.length === 1
+          ? { id: found[0]!.id, sourceNovelId: nonEmptySourceId(found[0]!.sourceNovelId) }
+          : null;
+        workByPath.set(pathKey, resolved);
+      }
+      if (resolved) {
+        novelId = resolved.id;
+        if (resolved.sourceNovelId) {
+          const upgradedWork = { ...work, sourceNovelId: resolved.sourceNovelId };
+          keys.add(userStateEntityKey({ ...canon, work: upgradedWork }));
+          workKeys.push(userStateWorkKey(upgradedWork));
+        }
+      }
+    }
+
+    if (canon.kind !== "reading" && canon.kind !== "bookmark") continue;
+    const kind = canon.kind;
+    let isComposed = false;
+    if (novelId !== null) {
+      const cached = composedNovels.get(novelId);
+      if (cached !== undefined) {
+        isComposed = cached;
+      } else {
+        isComposed = await hasCompositionInDb(db, novelId);
+        composedNovels.set(novelId, isComposed);
+      }
+    }
+
+    const chapterPath = canon.chapter.chapterPath;
+    if (chapterPath.startsWith("norea-folder:")) {
+      const num = storedChapterNumber(chapterPath.slice("norea-folder:".length));
+      if (num !== null) {
+        for (const wk of workKeys) storedChapterKeys.add(storedChapterHoldKey(kind, wk, num));
+        if (novelId !== null && !isComposed) {
+          const actualPath = await uniqueChapterPathByNumberInDb(db, novelId, num);
+          if (actualPath && actualPath !== chapterPath) {
+            for (const wk of workKeys) keys.add(JSON.stringify([kind, wk, actualPath]));
+          }
+        }
+      }
+    } else {
+      const stored = parseStoredChapterPath(chapterPath);
+      if (stored) {
+        for (const wk of workKeys) {
+          storedChapterKeys.add(storedChapterHoldKey(kind, wk, stored.chapterNumber));
+          keys.add(JSON.stringify([kind, wk, stored.folderPath]));
+        }
+        if (novelId !== null && !isComposed) {
+          const actualPath = await uniqueChapterPathByNumberInDb(db, novelId, stored.chapterNumber);
+          if (actualPath) {
+            for (const wk of workKeys) keys.add(JSON.stringify([kind, wk, actualPath]));
+          }
+        }
+      } else if (!/^norea-(?:composed|source):/.test(chapterPath) && !chapterPath.startsWith("local-folder:")) {
+        if (novelId !== null && !isComposed) {
+          const [chRow] = await db.select<{ chapterNumber: string | null }[]>(
+            "SELECT chapter_number AS chapterNumber FROM chapter WHERE novel_id=$1 AND path=$2",
+            [novelId, chapterPath],
+          );
+          const num = storedChapterNumber(chRow?.chapterNumber ?? null);
+          if (num !== null) {
+            for (const wk of workKeys) storedChapterKeys.add(storedChapterHoldKey(kind, wk, num));
+          }
+        }
+      }
+    }
+  }
+
+  return { keys, storedChapterKeys };
+}
+
+export async function isRecordHeldByPendingIntentsInDb(
+  db: UserStateDb,
+  namespace: string,
+  held: HeldPendingIntents,
+  header: {
+    entityKey: string;
+    kind: string;
+    pluginId: string | null;
+    sourceNovelId: string | null;
+    novelPath: string | null;
+    categoryId: string | null;
+    chapterPath: string | null;
+  },
+): Promise<boolean> {
+  if (!held.keys.size && !held.storedChapterKeys.size) return false;
+  if (held.keys.has(header.entityKey)) return true;
+  if (header.categoryId) {
+    const canonCatId = await resolveCategoryAlias(db, namespace, header.categoryId);
+    if (header.kind === "category" && held.keys.has(userStateEntityKey({ kind: "category", categoryId: canonCatId }))) {
+      return true;
+    }
+    if (header.kind === "membership" && header.pluginId) {
+      const canonKey = userStateEntityKey({
+        kind: "membership",
+        work: {
+          pluginId: header.pluginId,
+          sourceNovelId: header.sourceNovelId,
+          novelPath: header.novelPath ?? "",
+          name: "",
+        },
+        categoryId: canonCatId,
+      });
+      if (held.keys.has(canonKey)) return true;
+    }
+  }
+  if ((header.kind === "reading" || header.kind === "bookmark") && header.pluginId && header.chapterPath) {
+    const stored = parseStoredChapterPath(header.chapterPath);
+    if (stored) {
+      const wk = userStateWorkKey({
+        pluginId: header.pluginId,
+        sourceNovelId: header.sourceNovelId,
+        novelPath: header.novelPath ?? "",
+        name: "",
+      });
+      if (held.storedChapterKeys.has(storedChapterHoldKey(header.kind, wk, stored.chapterNumber))) return true;
+      if (held.keys.has(JSON.stringify([header.kind, wk, stored.folderPath]))) return true;
+    }
+  }
   return false;
+}
+
+export async function findPendingIntentKeysForRecordInDb(
+  db: UserStateDb,
+  namespace: string,
+  record: UserStateRecord,
+): Promise<string[]> {
+  const key = userStateEntityKey(record.entity);
+  const matched: string[] = [];
+  const seen = new Set<string>();
+  const pushKey = (candidate: string) => {
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      matched.push(candidate);
+    }
+  };
+
+  if (await isPendingExplicitIntentInDb(db, namespace, key)) pushKey(key);
+  if ("categoryId" in record.entity) {
+    const rows = await db.select<IntentRow[]>(
+      `SELECT i.sequence,i.entity_key AS entityKey,i.entity_json AS entityJson,i.value_json AS valueJson,i.seed
+       FROM user_state_intent i JOIN user_state_progress p ON p.entity_key=i.entity_key AND p.namespace=$1
+       WHERE i.seed=0 AND p.base_revision<>$3 AND i.sequence>p.acknowledged_sequence
+         AND json_extract(i.entity_json,'$.kind')=$2`,
+      [namespace, record.entity.kind, USER_STATE_PRELINK_BASE_REVISION],
+    );
+    for (const row of rows) {
+      if (userStateEntityKey(await canonicalEntity(db, namespace, intentFromRow(row).entity)) === key) {
+        pushKey(row.entityKey);
+      }
+    }
+  }
+  if (record.entity.kind === "reading" || record.entity.kind === "bookmark") {
+    const kind = record.entity.kind;
+    const workKey = userStateWorkKey(record.entity.work);
+    let localWork: LocalWork | null = null;
+    try {
+      localWork = await findUserStateWorkInDb(db, record.entity.work);
+    } catch (error) {
+      if (!(error instanceof DeferredUserState)) throw error;
+    }
+    const stored = parseStoredChapterPath(record.entity.chapter.chapterPath);
+    if (stored) {
+      const folderKey = JSON.stringify([kind, workKey, stored.folderPath]);
+      if (await isPendingExplicitIntentInDb(db, namespace, folderKey)) pushKey(folderKey);
+      if (localWork && !await hasCompositionInDb(db, localWork.id)) {
+        const actualPath = await uniqueChapterPathByNumberInDb(db, localWork.id, stored.chapterNumber);
+        if (actualPath && actualPath !== stored.folderPath) {
+          const actualKey = JSON.stringify([kind, workKey, actualPath]);
+          if (await isPendingExplicitIntentInDb(db, namespace, actualKey)) pushKey(actualKey);
+        }
+      }
+    } else if (!/^norea-(?:composed|source):/.test(record.entity.chapter.chapterPath) && !record.entity.chapter.chapterPath.startsWith("local-folder:")) {
+      if (localWork && !await hasCompositionInDb(db, localWork.id)) {
+        const [chRow] = await db.select<{ chapterNumber: string | null }[]>(
+          "SELECT chapter_number AS chapterNumber FROM chapter WHERE novel_id=$1 AND path=$2",
+          [localWork.id, record.entity.chapter.chapterPath],
+        );
+        const num = storedChapterNumber(chRow?.chapterNumber ?? null);
+        if (num !== null) {
+          const folderPath = `norea-folder:${num}`;
+          if (folderPath !== record.entity.chapter.chapterPath) {
+            const folderKey = JSON.stringify([kind, workKey, folderPath]);
+            if (await isPendingExplicitIntentInDb(db, namespace, folderKey)) pushKey(folderKey);
+          }
+        }
+      }
+    }
+  }
+  return matched;
+}
+
+export async function hasPendingUserStateForRecordInDb(db: UserStateDb, namespace: string, record: UserStateRecord): Promise<boolean> {
+  return (await findPendingIntentKeysForRecordInDb(db, namespace, record)).length > 0;
+}
+
+async function isSupersededChapterRecordInDb(
+  db: UserStateDb,
+  namespace: string,
+  kind: "reading" | "bookmark",
+  work: UserStateWorkReference,
+  chapterId: number,
+  recordChapterPath: string,
+  recordRevision: number,
+): Promise<boolean> {
+  if (!namespace) return false;
+  const [chapterRow] = await db.select<{ novelId: number; path: string; chapterNumber: string | null }[]>(
+    "SELECT novel_id AS novelId,path,chapter_number AS chapterNumber FROM chapter WHERE id=$1",
+    [chapterId],
+  );
+  if (!chapterRow) return false;
+  const workKey = userStateWorkKey(work);
+  if (parseStoredChapterPath(recordChapterPath)) {
+    if (chapterRow.path !== recordChapterPath) {
+      const actualKey = JSON.stringify([kind, workKey, chapterRow.path]);
+      const [newer] = await db.select<{ present: number }[]>(
+        "SELECT 1 AS present FROM user_state_record WHERE namespace=$1 AND entity_key=$2 AND revision>$3 LIMIT 1",
+        [namespace, actualKey, recordRevision],
+      );
+      if (newer) return true;
+    }
+    return false;
+  }
+  if (/^norea-(?:composed|source):/.test(recordChapterPath) || recordChapterPath.startsWith("local-folder:") || await hasCompositionInDb(db, chapterRow.novelId)) {
+    return false;
+  }
+  const num = storedChapterNumber(chapterRow.chapterNumber);
+  if (num === null) return false;
+  const encodedWk = JSON.stringify(workKey);
+  const lower = `["${kind}",${encodedWk},"norea-stored:`;
+  const upper = `["${kind}",${encodedWk},"norea-stored;`;
+  const rows = await db.select<{ chapterPath: string | null }[]>(
+    `SELECT json_extract(payload,'$.entity.chapter.chapterPath') AS chapterPath
+     FROM user_state_record
+     WHERE namespace=$1 AND entity_key>=$2 AND entity_key<$3 AND revision>$4`,
+    [namespace, lower, upper, recordRevision],
+  );
+  return rows.some(row => row.chapterPath !== null && parseStoredChapterPath(row.chapterPath)?.chapterNumber === num);
 }
 
 async function categoryLocalIdInDb(db: UserStateDb, namespace: string, categoryId: string): Promise<number | null> {
@@ -158,6 +482,9 @@ async function materializeUserStateRecordWithOptionsInDb(
     }
     case "reading": {
       const chapterId = await findChapter(db, work.id, entity.chapter);
+      if (record.operationId !== "local-pending" && await isSupersededChapterRecordInDb(db, namespace, "reading", entity.work, chapterId, entity.chapter.chapterPath, record.revision)) {
+        return { effects, touchedNovelId: null };
+      }
       const value = record.value as UserStateValueMap["reading"];
       await db.execute("UPDATE chapter SET progress=$2,read_at=$3 WHERE id=$1", [chapterId, value.progress, value.readAt]);
       if (value.progress >= 100) effects.hasFinishedReading = true;
@@ -167,6 +494,9 @@ async function materializeUserStateRecordWithOptionsInDb(
     }
     case "bookmark": {
       const chapterId = await findChapter(db, work.id, entity.chapter);
+      if (record.operationId !== "local-pending" && await isSupersededChapterRecordInDb(db, namespace, "bookmark", entity.work, chapterId, entity.chapter.chapterPath, record.revision)) {
+        return { effects, touchedNovelId: null };
+      }
       await db.execute("UPDATE chapter SET bookmark=$2 WHERE id=$1", [chapterId, (record.value as UserStateValueMap["bookmark"]).bookmarked ? 1 : 0]);
       break;
     }
@@ -259,6 +589,7 @@ export async function projectPendingUserStateInDb(
   const effects: UserStateApplyEffects = { resumes: [] };
 
   await purgeAndSettleLocalUserStateInDb(db);
+  await refreshUnattemptedUserStateIdentitiesInDb(db);
   await settleHeldSourceRecordsInDb(db, namespace, binding.serverUrl);
 
   await db.execute(`UPDATE user_state_record
@@ -288,16 +619,7 @@ export async function projectPendingUserStateInDb(
   const dirtyBefore = await db.select<{ pluginId: string; path: string }[]>(
     "SELECT plugin_id AS pluginId,path FROM work_metadata_dirty ORDER BY plugin_id,path",
   );
-  const heldIntents = await db.select<{ entityJson: string }[]>(`SELECT i.entity_json AS entityJson
-    FROM user_state_intent i JOIN user_state_progress p ON p.entity_key=i.entity_key AND p.namespace=$1
-    WHERE i.seed=0 AND p.base_revision<>$2 AND i.sequence>p.acknowledged_sequence`,
-    [namespace, USER_STATE_PRELINK_BASE_REVISION]);
-  const heldKeys = new Set<string>();
-  for (const row of heldIntents) {
-    const entity = parseUserStateEntity(JSON.parse(row.entityJson));
-    heldKeys.add(userStateEntityKey(entity));
-    heldKeys.add(userStateEntityKey(await canonicalEntity(db, namespace, entity)));
-  }
+  const heldIntents = await loadHeldPendingIntentsInDb(db, namespace);
 
   let sawComposition = false;
   const touchedLastReadNovels = new Set<number>();
@@ -315,8 +637,15 @@ export async function projectPendingUserStateInDb(
       );
       if (!current || current.appliedRevision >= record.revision) continue;
     }
-    if (heldKeys.has(row.entityKey)) continue;
-    if ("categoryId" in record.entity && heldKeys.has(userStateEntityKey(await canonicalEntity(db, namespace, record.entity)))) {
+    if (await isRecordHeldByPendingIntentsInDb(db, namespace, heldIntents, {
+      entityKey: row.entityKey,
+      kind: record.entity.kind,
+      pluginId: "work" in record.entity ? record.entity.work.pluginId : null,
+      sourceNovelId: "work" in record.entity ? record.entity.work.sourceNovelId : null,
+      novelPath: "work" in record.entity ? record.entity.work.novelPath : null,
+      categoryId: "categoryId" in record.entity ? record.entity.categoryId : null,
+      chapterPath: "chapter" in record.entity ? record.entity.chapter.chapterPath : null,
+    })) {
       continue;
     }
     try {

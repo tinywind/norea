@@ -14,7 +14,10 @@ use super::core::{
     record_user_state_changes_in_tx, work_reference_in_tx, IntentRow, UserChapterRow,
     USER_CHAPTER_SELECT,
 };
-use super::materialize::{materialize_user_state_record_in_tx, MaterializeError};
+use super::materialize::{
+    materialize_user_state_record_in_tx, refresh_unattempted_user_state_identities_in_tx,
+    MaterializeError,
+};
 use super::types::{
     merge_user_state_resume, parse_user_state_record, user_state_entity_key, user_state_work_key,
     validate_user_state_value, ParsedUserStateRecord, UserStateApplyEffectsDto,
@@ -658,6 +661,10 @@ pub async fn remap_unattempted_chapter_paths_in_tx(
 ) -> Result<(), String> {
     if before.is_empty() || !has_user_state_schema_in_tx(conn).await? {
         return Ok(());
+    }
+    let novel_ids: HashSet<i64> = before.iter().map(|r| r.novel_id).collect();
+    for novel_id in novel_ids {
+        refresh_unattempted_user_state_identities_in_tx(conn, Some(novel_id)).await?;
     }
     let previous: HashMap<i64, &UserStateChapterPathBefore> =
         before.iter().map(|r| (r.id, r)).collect();

@@ -10,6 +10,10 @@ import { coverOverrideInDb, statusOverrideInDb } from "./sql/novel-override";
 import { sqliteBoolean } from "./sql/sqlite-value";
 import { deferUserStateForNovelInDb } from "./sql/user-state-materialize";
 import {
+  remapUnattemptedChapterPathsInDb,
+  type UserStateChapterPathBefore,
+} from "./sql/user-state-migration";
+import {
   chapterReference,
   chapterWork,
   hasUserStateSchema,
@@ -699,12 +703,15 @@ export function createContentSyncIpcHandler(
             [novelId],
           );
           const existing = await db.select<
-            { path: string; chapterNumber: string | null }[]
+            { id: number; path: string; chapterNumber: string | null }[]
           >(
-            "SELECT path,chapter_number AS chapterNumber FROM chapter WHERE novel_id=$1",
+            "SELECT id,path,chapter_number AS chapterNumber FROM chapter WHERE novel_id=$1",
             [novelId],
           );
           const paths = new Set(existing.map((chapter) => chapter.path));
+          const idByPath = new Map(
+            existing.map((chapter) => [chapter.path, chapter.id]),
+          );
           const byPath = new Map(
             existing.map((chapter) => [chapter.path, chapter.chapterNumber]),
           );
@@ -731,6 +738,7 @@ export function createContentSyncIpcHandler(
           const incoming: Array<
             Omit<ServerChapterSummary, "contentType"> & { contentType: string }
           > = [];
+          const remappedBefore: UserStateChapterPathBefore[] = [];
           let rowsAffected = 0;
           for (const chapter of chapters) {
             if (included && !included.has(chapter.chapterPath)) continue;
@@ -780,6 +788,16 @@ export function createContentSyncIpcHandler(
                       );
                     }
                   }
+                  const chapterId = idByPath.get(existingPath);
+                  if (chapterId !== undefined) {
+                    remappedBefore.push({
+                      id: chapterId,
+                      novelId,
+                      path: existingPath,
+                    });
+                    idByPath.delete(existingPath);
+                    idByPath.set(chapter.chapterPath, chapterId);
+                  }
                   paths.delete(existingPath);
                   paths.add(chapter.chapterPath);
                   const existingNum = byPath.get(existingPath) ?? null;
@@ -809,6 +827,9 @@ export function createContentSyncIpcHandler(
             }
             paths.add(chapter.chapterPath);
             if (number !== null) numbers.set(number, [chapter.chapterPath]);
+          }
+          if (remappedBefore.length) {
+            await remapUnattemptedChapterPathsInDb(db, remappedBefore);
           }
           for (let offset = 0; offset < incoming.length; offset += 100) {
             const batch = incoming.slice(offset, offset + 100);

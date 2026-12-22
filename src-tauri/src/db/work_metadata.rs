@@ -26,6 +26,11 @@ use super::chapter_composition::{
     set_chapter_composition_in_tx, ChapterCompositionV1Dto,
 };
 use super::tx::{with_write_tx, MetadataRoot, TxContext, TxOptions};
+use super::user_state::{
+    has_user_state_schema_in_tx,
+    migration::{remap_unattempted_chapter_paths_in_tx, UserStateChapterPathBefore},
+    refresh_unattempted_user_state_identities_in_tx,
+};
 use super::{
     ChapterDirectoryUpdateDto, DbMutationEffects, DbMutationEnvelope, ReadMode,
     WorkDirectoryUpdateDto,
@@ -1162,6 +1167,7 @@ pub async fn apply_novel_metadata_to_cache_in_tx(
             })
             .unwrap_or_default();
 
+        let mut remapped_before: Vec<UserStateChapterPathBefore> = Vec::new();
         for chapter_row in recovered {
             let chapter_id: i64 = chapter_row.get("id");
             let chapter_path: String = chapter_row.get("path");
@@ -1201,8 +1207,16 @@ pub async fn apply_novel_metadata_to_cache_in_tx(
                     .execute(&mut *conn)
                     .await
                     .map_err(|err| format!("db work metadata: upgrade placeholder path: {err}"))?;
+                remapped_before.push(UserStateChapterPathBefore {
+                    id: chapter_id,
+                    novel_id,
+                    path: chapter_path,
+                });
                 paths.insert(entry.path.clone());
             }
+        }
+        if !remapped_before.is_empty() {
+            remap_unattempted_chapter_paths_in_tx(&mut *conn, &remapped_before).await?;
         }
 
         materialize_chapter_composition_in_tx(root, &mut *conn, novel_id, composition, &[])
@@ -3592,6 +3606,11 @@ pub async fn install_stored_novel_metadata_at(
                     )
                     .await?;
 
+                    if has_user_state_schema_in_tx(&mut *conn).await? {
+                        refresh_unattempted_user_state_identities_in_tx(&mut *conn, Some(novel_id))
+                            .await?;
+                    }
+
                     sqlx::query(
                         "UPDATE novel SET path = ?2, updated_at = unixepoch() WHERE id = ?1",
                     )
@@ -3624,6 +3643,7 @@ pub async fn install_stored_novel_metadata_at(
                         .iter()
                         .map(|(_, path)| path.clone())
                         .collect();
+                    let mut remapped_before: Vec<UserStateChapterPathBefore> = Vec::new();
                     for (chapter_id, ch_path) in chapter_rows {
                         let Some(suffix) = ch_path.strip_prefix(&old_prefix) else {
                             continue;
@@ -3640,6 +3660,11 @@ pub async fn install_stored_novel_metadata_at(
                             .map_err(|err| {
                                 format!("db work metadata: migrate chapter path: {err}")
                             })?;
+                        remapped_before.push(UserStateChapterPathBefore {
+                            id: chapter_id,
+                            novel_id,
+                            path: ch_path.clone(),
+                        });
                         sqlx::query(
                             "UPDATE OR IGNORE work_metadata_reading_state \
                              SET chapter_path = ?4 \
@@ -3666,6 +3691,9 @@ pub async fn install_stored_novel_metadata_at(
                         .map_err(|err| {
                             format!("db work metadata: clean old reading state chapter path: {err}")
                         })?;
+                    }
+                    if !remapped_before.is_empty() {
+                        remap_unattempted_chapter_paths_in_tx(&mut *conn, &remapped_before).await?;
                     }
                 }
 

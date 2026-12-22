@@ -2,7 +2,9 @@ import {
   chapterReference, chapterWork, hasUserStateSchema, intentFromRow, recordResumeClearedInDb, recordUserStateChangesInDb,
   USER_CHAPTER_SELECT, workReferenceInDb, type IntentRow, type UserChapterRow, type UserStateDb, type UserStateIntent,
 } from "./user-state-core";
-import { DeferredUserState, materializeUserStateRecordInDb } from "./user-state-materialize";
+import {
+  DeferredUserState, materializeUserStateRecordInDb, refreshUnattemptedUserStateIdentitiesInDb,
+} from "./user-state-materialize";
 import { mergeUserStateResume, parseUserStateRecord, userStateEntityKey, userStateWorkKey, type UserStateApplyEffects, type UserStateResumeEffect, type UserStateValueMap } from "../../lib/user-state/types";
 
 async function pendingIntents(db: UserStateDb): Promise<IntentRow[]> {
@@ -186,6 +188,9 @@ export interface UserStateChapterPathBefore { id: number; novelId: number; path:
 /** Called only after the source importer has preserved the existing row and resolved its actual path. */
 export async function remapUnattemptedChapterPathsInDb(db: UserStateDb, before: readonly UserStateChapterPathBefore[]): Promise<void> {
   if (!before.length || !await hasUserStateSchema(db)) return;
+  for (const novelId of new Set(before.map(row => row.novelId))) {
+    await refreshUnattemptedUserStateIdentitiesInDb(db, novelId);
+  }
   const previous = new Map(before.map(row => [row.id, row]));
   const rows = await db.select<UserChapterRow[]>(USER_CHAPTER_SELECT + " WHERE c.id IN (" + before.map((_, index) => "$" + (index + 1)).join(",") + ")", before.map(row => row.id));
   const oldPaths = [...new Set(before.map(row => row.path))];

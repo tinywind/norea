@@ -27,6 +27,7 @@ use super::user_state::{
         populate_user_chapter_composition_ids_in_tx, record_chapter_rows_in_tx,
         record_membership_in_tx, record_resume_cleared_in_tx, USER_CHAPTER_SELECT,
     },
+    migration::{remap_unattempted_chapter_paths_in_tx, UserStateChapterPathBefore},
     types::{user_state_entity_key, UserStateEntityDto, UserStateWorkReferenceDto},
 };
 use super::work_metadata::canonical_json_value;
@@ -315,23 +316,26 @@ pub async fn cache_server_chapters_in_tx(
     let novel_path: Option<String> = novel_row.as_ref().map(|r| r.get("path"));
 
     let existing_rows =
-        sqlx::query("SELECT path, chapter_number FROM chapter WHERE novel_id = ?1")
+        sqlx::query("SELECT id, path, chapter_number FROM chapter WHERE novel_id = ?1")
             .bind(novel_id)
             .fetch_all(&mut *conn)
             .await
             .map_err(|err| format!("db content sync: list existing chapters: {err}"))?;
 
     let mut paths: HashSet<String> = HashSet::with_capacity(existing_rows.len());
+    let mut id_by_path: HashMap<String, i64> = HashMap::with_capacity(existing_rows.len());
     let mut by_path: HashMap<String, Option<String>> = HashMap::with_capacity(existing_rows.len());
     let mut numbers: HashMap<String, Vec<String>> = HashMap::new();
 
     for row in existing_rows {
+        let id: i64 = row.get("id");
         let path: String = row.get("path");
         let chapter_number: Option<String> = row.get("chapter_number");
         if let Some(canon) = canonical_finite_number_str(chapter_number.as_deref()) {
             numbers.entry(canon).or_default().push(path.clone());
         }
         paths.insert(path.clone());
+        id_by_path.insert(path.clone(), id);
         by_path.insert(path, chapter_number);
     }
 
@@ -354,6 +358,7 @@ pub async fn cache_server_chapters_in_tx(
     }
 
     let mut incoming: Vec<IncomingRow> = Vec::new();
+    let mut remapped_before: Vec<UserStateChapterPathBefore> = Vec::new();
     let is_local_plugin = novel_plugin_id.as_deref() == Some(LOCAL_PLUGIN_ID);
     let mut rows_affected: u64 = 0;
 
@@ -434,6 +439,14 @@ pub async fn cache_server_chapters_in_tx(
                                     })?;
                                 }
                             }
+                            if let Some(chapter_id) = id_by_path.remove(&existing_path) {
+                                remapped_before.push(UserStateChapterPathBefore {
+                                    id: chapter_id,
+                                    novel_id,
+                                    path: existing_path.clone(),
+                                });
+                                id_by_path.insert(chapter.chapter_path.clone(), chapter_id);
+                            }
                             paths.remove(&existing_path);
                             paths.insert(chapter.chapter_path.clone());
                             let existing_num = by_path.remove(&existing_path).flatten();
@@ -484,6 +497,10 @@ pub async fn cache_server_chapters_in_tx(
         if let Some(num) = number {
             numbers.insert(num, vec![chapter.chapter_path.clone()]);
         }
+    }
+
+    if !remapped_before.is_empty() {
+        remap_unattempted_chapter_paths_in_tx(conn, &remapped_before).await?;
     }
 
     for batch in incoming.chunks(100) {

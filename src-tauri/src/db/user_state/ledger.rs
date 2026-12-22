@@ -19,13 +19,15 @@ use super::core::{
     USER_CHAPTER_SELECT,
 };
 use super::materialize::{
-    has_pending_user_state_for_record_in_tx, materialize_user_state_record_with_options_in_tx,
-    CompositionEntryCache, MaterializeError,
+    find_pending_intent_keys_for_record_in_tx, has_pending_user_state_for_record_in_tx,
+    materialize_user_state_record_with_options_in_tx,
+    refresh_unattempted_user_state_identities_in_tx, CompositionEntryCache, HeldPendingIntents,
+    MaterializeError,
 };
 use super::stored_chapter::portable_stored_user_state_intent_in_tx;
 use super::types::{
     canonical_user_state_dto, fold_ascii, is_local_user_state_entity, namespace_for,
-    parse_user_state_entity, parse_user_state_operation, parse_user_state_record, random_uuid_v4,
+    parse_user_state_operation, parse_user_state_record, random_uuid_v4,
     user_state_dto_bytes, user_state_entity_key, user_state_work_key_parts,
     validate_user_state_merge_result, validate_user_state_operation,
     validate_user_state_read_response, validate_user_state_record, CategoryAliasPair,
@@ -1751,7 +1753,9 @@ pub async fn get_user_state_ledger_status_in_tx(
            json_extract(payload, '$.entity.kind') AS kind, \
            json_extract(payload, '$.entity.work.pluginId') AS plugin_id, \
            json_extract(payload, '$.entity.work.sourceNovelId') AS novel_id, \
-           json_extract(payload, '$.entity.work.novelPath') AS novel_path \
+           json_extract(payload, '$.entity.work.novelPath') AS novel_path, \
+           json_extract(payload, '$.entity.categoryId') AS category_id, \
+           json_extract(payload, '$.entity.chapter.chapterPath') AS chapter_path \
          FROM user_state_record \
          WHERE namespace = ?1 \
            AND (applied_revision < revision OR deferred_reason = 'projection-error')",
@@ -1764,39 +1768,21 @@ pub async fn get_user_state_ledger_status_in_tx(
     let mut projection_pending: i64 = 0;
     let mut projection_failed: i64 = 0;
     if !proj_rows.is_empty() {
-        let mut held_keys: HashSet<String> = HashSet::new();
-        if pending > 0 {
-            let held_intents = sqlx::query(
-                "SELECT i.entity_json FROM user_state_intent i \
-                 JOIN user_state_progress p ON p.entity_key = i.entity_key AND p.namespace = ?1 \
-                 WHERE i.seed = 0 AND p.base_revision <> ?2 AND i.sequence > p.acknowledged_sequence \
-                   AND COALESCE(json_extract(i.entity_json, '$.kind'), '') <> 'library' \
-                   AND COALESCE(json_extract(i.entity_json, '$.work.pluginId'), '') <> 'local'",
-            )
-            .bind(&workspace.namespace)
-            .bind(USER_STATE_PRELINK_BASE_REVISION)
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(|err| format!("db user state: load held intents: {err}"))?;
-
-            for r in held_intents {
-                let entity_json: String = r.get("entity_json");
-                let raw: JsonValue = serde_json::from_str(&entity_json)
-                    .map_err(|err| format!("db user state: parse held entity: {err}"))?;
-                let ent = parse_user_state_entity(&raw)?;
-                held_keys.insert(user_state_entity_key(&ent)?);
-                let canon = canonical_entity_in_tx(conn, &workspace.namespace, &ent).await?;
-                held_keys.insert(user_state_entity_key(&canon)?);
-            }
-        }
+        let held_intents = if pending > 0 {
+            HeldPendingIntents::load_in_tx(conn, &workspace.namespace).await?
+        } else {
+            HeldPendingIntents::default()
+        };
+        let mut alias_cache: HashMap<String, String> = HashMap::new();
 
         let held_sources = load_held_migration_sources_in_tx(conn, &binding.server_url).await?;
         let known_works = KnownNonLocalWorks::load_in_tx(conn).await?;
 
         for r in proj_rows {
             let kind: Option<String> = r.get("kind");
+            let kind_str = kind.as_deref().unwrap_or("");
             let plugin_id: Option<String> = r.get("plugin_id");
-            if kind.as_deref() == Some("library") || plugin_id.as_deref() == Some("local") {
+            if kind_str == "library" || plugin_id.as_deref() == Some("local") {
                 continue;
             }
             let novel_id: Option<String> = r.get("novel_id");
@@ -1817,13 +1803,32 @@ pub async fn get_user_state_ledger_status_in_tx(
                 projection_failed += 1;
                 continue;
             }
-            let applicable = kind.as_deref() == Some("category")
+            let applicable = kind_str == "category"
                 || plugin_id.as_deref().is_some_and(|pid| {
                     known_works.contains(pid, novel_id.as_deref(), novel_path.as_deref().unwrap_or(""))
                 });
             let waiting: i64 = r.get("waiting");
             let entity_key: String = r.get("entity_key");
-            if waiting != 0 && deferred_reason.is_none() && applicable && !held_keys.contains(&entity_key) {
+            let category_id: Option<String> = r.get("category_id");
+            let chapter_path: Option<String> = r.get("chapter_path");
+            if waiting != 0
+                && deferred_reason.is_none()
+                && applicable
+                && !held_intents
+                    .holds_header(
+                        conn,
+                        &workspace.namespace,
+                        &entity_key,
+                        kind_str,
+                        plugin_id.as_deref(),
+                        novel_id.as_deref(),
+                        novel_path.as_deref(),
+                        category_id.as_deref(),
+                        chapter_path.as_deref(),
+                        &mut alias_cache,
+                    )
+                    .await?
+            {
                 projection_pending += 1;
             }
         }
@@ -2217,32 +2222,12 @@ pub async fn project_pending_user_state_bounded_in_tx(
     let max_actions = limit.filter(|n| *n > 0);
 
     purge_and_settle_local_user_state_in_tx(conn).await?;
+    refresh_unattempted_user_state_identities_in_tx(conn, None).await?;
     let settled_held =
         settle_held_source_records_in_tx(conn, &ws.namespace, &binding.server_url).await?;
 
     let known_works = KnownNonLocalWorks::load_in_tx(conn).await?;
-
-    let held_intents = sqlx::query(
-        "SELECT i.entity_json FROM user_state_intent i \
-         JOIN user_state_progress p ON p.entity_key = i.entity_key AND p.namespace = ?1 \
-         WHERE i.seed = 0 AND p.base_revision <> ?2 AND i.sequence > p.acknowledged_sequence",
-    )
-    .bind(&ws.namespace)
-    .bind(USER_STATE_PRELINK_BASE_REVISION)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(|err| format!("db user state: load held projection intents: {err}"))?;
-
-    let mut held_keys: HashSet<String> = HashSet::new();
-    for r in held_intents {
-        let entity_json: String = r.get("entity_json");
-        let raw: JsonValue = serde_json::from_str(&entity_json)
-            .map_err(|err| format!("db user state: parse held projection entity: {err}"))?;
-        let ent = parse_user_state_entity(&raw)?;
-        held_keys.insert(user_state_entity_key(&ent)?);
-        let canon = canonical_entity_in_tx(conn, &ws.namespace, &ent).await?;
-        held_keys.insert(user_state_entity_key(&canon)?);
-    }
+    let held_intents = HeldPendingIntents::load_in_tx(conn, &ws.namespace).await?;
 
     let candidate_headers = sqlx::query(
         "SELECT entity_key, revision, \
@@ -2250,7 +2235,8 @@ pub async fn project_pending_user_state_bounded_in_tx(
                 json_extract(payload, '$.entity.work.pluginId') AS plugin_id, \
                 json_extract(payload, '$.entity.work.sourceNovelId') AS source_novel_id, \
                 json_extract(payload, '$.entity.work.novelPath') AS novel_path, \
-                json_extract(payload, '$.entity.categoryId') AS category_id \
+                json_extract(payload, '$.entity.categoryId') AS category_id, \
+                json_extract(payload, '$.entity.chapter.chapterPath') AS chapter_path \
          FROM user_state_record \
          WHERE namespace = ?1 \
            AND applied_revision < revision \
@@ -2275,6 +2261,7 @@ pub async fn project_pending_user_state_bounded_in_tx(
         let source_novel_id: Option<String> = row.get("source_novel_id");
         let novel_path: Option<String> = row.get("novel_path");
         let category_id: Option<String> = row.get("category_id");
+        let chapter_path: Option<String> = row.get("chapter_path");
 
         if kind_str == "library" || plugin_id.as_deref() == Some("local") {
             local_targets.push((key, revision));
@@ -2292,44 +2279,23 @@ pub async fn project_pending_user_state_bounded_in_tx(
             missing_work_targets.push((key, revision));
             continue;
         }
-        if skip_entity_keys.contains(&key) || held_keys.contains(&key) {
+        if skip_entity_keys.contains(&key)
+            || held_intents
+                .holds_header(
+                    conn,
+                    &ws.namespace,
+                    &key,
+                    kind_str,
+                    plugin_id.as_deref(),
+                    source_novel_id.as_deref(),
+                    novel_path.as_deref(),
+                    category_id.as_deref(),
+                    chapter_path.as_deref(),
+                    &mut alias_cache,
+                )
+                .await?
+        {
             continue;
-        }
-        if !held_keys.is_empty() {
-            if let Some(cat_id) = category_id {
-                let canon_cat_id = if let Some(cached) = alias_cache.get(&cat_id) {
-                    cached.clone()
-                } else {
-                    let resolved = resolve_category_alias_in_tx(conn, &ws.namespace, &cat_id).await?;
-                    alias_cache.insert(cat_id, resolved.clone());
-                    resolved
-                };
-                let canon_key = if kind_str == "category" {
-                    user_state_entity_key(&UserStateEntityDto::Category {
-                        category_id: canon_cat_id,
-                    })?
-                } else if kind_str == "membership" {
-                    if let Some(ref pid) = plugin_id {
-                        let work_ref = UserStateWorkReferenceDto {
-                            plugin_id: pid.clone(),
-                            source_novel_id: source_novel_id.clone(),
-                            novel_path: novel_path.clone().unwrap_or_default(),
-                            name: String::new(),
-                        };
-                        user_state_entity_key(&UserStateEntityDto::Membership {
-                            work: work_ref,
-                            category_id: canon_cat_id,
-                        })?
-                    } else {
-                        key.clone()
-                    }
-                } else {
-                    key.clone()
-                };
-                if held_keys.contains(&canon_key) {
-                    continue;
-                }
-            }
         }
         let rank: u8 = match kind_str {
             "category" => 0,
@@ -2814,73 +2780,29 @@ async fn rebase_pending_progress_to_zero_in_tx(
     record: &UserStateRecordDto,
 ) -> Result<(), String> {
     let key = user_state_entity_key(&record.entity)?;
-    sqlx::query(
-        "UPDATE user_state_progress SET base_revision = 0 \
-         WHERE namespace = ?1 AND entity_key = ?2",
-    )
-    .bind(namespace)
-    .bind(&key)
-    .execute(&mut *conn)
-    .await
-    .map_err(|err| format!("db user state: rebase pending progress: {err}"))?;
-    sqlx::query(
-        "DELETE FROM user_state_operation \
-         WHERE namespace = ?1 AND entity_key = ?2 AND status = 'pending'",
-    )
-    .bind(namespace)
-    .bind(&key)
-    .execute(&mut *conn)
-    .await
-    .map_err(|err| format!("db user state: clear stale pending operation on rebase: {err}"))?;
-
-    if record.entity.category_id().is_some() {
-        let kind = record.entity.kind();
-        let rows = sqlx::query(
-            "SELECT i.sequence, i.entity_key, i.entity_json, i.value_json, i.seed \
-             FROM user_state_intent i \
-             JOIN user_state_progress p ON p.entity_key = i.entity_key AND p.namespace = ?1 \
-             WHERE i.seed = 0 AND p.base_revision <> ?3 AND i.sequence > p.acknowledged_sequence \
-               AND json_extract(i.entity_json, '$.kind') = ?2",
+    let mut keys = find_pending_intent_keys_for_record_in_tx(conn, namespace, record).await?;
+    if !keys.iter().any(|existing| existing == &key) {
+        keys.push(key);
+    }
+    for target_key in keys {
+        sqlx::query(
+            "UPDATE user_state_progress SET base_revision = 0 \
+             WHERE namespace = ?1 AND entity_key = ?2",
         )
         .bind(namespace)
-        .bind(kind)
-        .bind(USER_STATE_PRELINK_BASE_REVISION)
-        .fetch_all(&mut *conn)
+        .bind(&target_key)
+        .execute(&mut *conn)
         .await
-        .map_err(|err| format!("db user state: load aliased pending intents for rebase: {err}"))?;
-        for r in rows {
-            let intent_row = IntentRow {
-                sequence: r.get("sequence"),
-                entity_key: r.get("entity_key"),
-                entity_json: r.get("entity_json"),
-                value_json: r.get("value_json"),
-                seed: r.get("seed"),
-            };
-            let (ent, _) = intent_from_row(&intent_row)?;
-            let canonical = canonical_entity_in_tx(conn, namespace, &ent).await?;
-            if user_state_entity_key(&canonical)? == key {
-                sqlx::query(
-                    "UPDATE user_state_progress SET base_revision = 0 \
-                     WHERE namespace = ?1 AND entity_key = ?2",
-                )
-                .bind(namespace)
-                .bind(&intent_row.entity_key)
-                .execute(&mut *conn)
-                .await
-                .map_err(|err| format!("db user state: rebase aliased pending progress: {err}"))?;
-                sqlx::query(
-                    "DELETE FROM user_state_operation \
-                     WHERE namespace = ?1 AND entity_key = ?2 AND status = 'pending'",
-                )
-                .bind(namespace)
-                .bind(&intent_row.entity_key)
-                .execute(&mut *conn)
-                .await
-                .map_err(|err| {
-                    format!("db user state: clear stale aliased pending operation on rebase: {err}")
-                })?;
-            }
-        }
+        .map_err(|err| format!("db user state: rebase pending progress: {err}"))?;
+        sqlx::query(
+            "DELETE FROM user_state_operation \
+             WHERE namespace = ?1 AND entity_key = ?2 AND status = 'pending'",
+        )
+        .bind(namespace)
+        .bind(&target_key)
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| format!("db user state: clear stale pending operation on rebase: {err}"))?;
     }
     Ok(())
 }
@@ -2980,6 +2902,7 @@ pub async fn reconcile_user_state_snapshot_in_tx(
     .map_err(|err| format!("db user state: load existing records for reconcile: {err}"))?;
 
     promote_private_work_identities_in_tx(conn).await?;
+    refresh_unattempted_user_state_identities_in_tx(conn, None).await?;
 
     let private_keys: HashSet<String> =
         sqlx::query_scalar::<_, String>("SELECT entity_key FROM user_state_private")
@@ -3248,6 +3171,7 @@ pub async fn apply_local_user_state_retention_in_tx(
     let has_schema = has_user_state_schema_in_tx(conn).await?;
     let private_keys: HashSet<String> = if has_schema {
         promote_private_work_identities_in_tx(conn).await?;
+    refresh_unattempted_user_state_identities_in_tx(conn, None).await?;
         sqlx::query_scalar::<_, String>("SELECT entity_key FROM user_state_private")
             .fetch_all(&mut *conn)
             .await

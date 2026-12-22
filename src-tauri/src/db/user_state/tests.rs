@@ -4501,3 +4501,645 @@ fn typed_user_state_dtos_preserve_wire_format_and_reject_malformed_shapes() {
     assert_eq!(result.status, UserStateMergeStatusDto::Applied);
     assert_eq!(serde_json::to_value(&result).unwrap()["status"], json!("applied"));
 }
+
+#[tokio::test]
+async fn offline_read_on_folder_chapter_is_not_overwritten_by_stored_server_record_on_reconnect() {
+    let test_db = open_test_db().await;
+    let pool = test_db.db.pool_for(ReadMode::Queued);
+    let root = TempDir::new().unwrap();
+    let body = b"<p>Offline chapter payload</p>";
+    let body_hash = sha256_hex(body);
+    let chapter_dir = root.path().join("contents").join("source").join("book").join("1");
+    fs::create_dir_all(&chapter_dir).unwrap();
+    fs::write(chapter_dir.join("content.html"), body).unwrap();
+
+    sqlx::query(
+        "INSERT INTO novel(id, plugin_id, source_novel_id, path, name) \
+         VALUES (1, 'source', 'book', '/book', 'Book')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chapter(id, novel_id, path, name, chapter_number, position, is_downloaded, content_bytes, progress, read_at) \
+         VALUES (11, 1, 'norea-folder:1', 'One', '1', 1, 1, ?1, 30, 100)",
+    )
+    .bind(body.len() as i64)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let binding = sample_binding();
+    let stored_path = stored_chapter_path(Some("1"), &body_hash).unwrap();
+    let stored_entity = json!({
+        "kind": "reading",
+        "work": sample_work(),
+        "chapter": { "chapterPath": stored_path, "name": "One" },
+    });
+
+    // Bind workspace while already synced at revision 1.
+    with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                bind_user_state_workspace_in_tx(conn, ctx, &binding).await?;
+                Ok(())
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    // User reads the downloaded norea-folder:1 chapter offline to 100%.
+    with_write_tx(pool, TxOptions::default(), |conn, ctx| {
+        Box::pin(async move {
+            sqlx::query("UPDATE chapter SET progress = 100, read_at = 200 WHERE id = 11")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            let rows = load_user_chapter_rows_by_ids_in_tx(conn, &[11]).await?;
+            record_chapter_rows_in_tx(conn, ctx, &rows, "reading", false).await
+        })
+    })
+    .await
+    .unwrap();
+
+    // On reconnect, pull-before-push receives the server's older norea-stored record.
+    with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        let stored_entity = stored_entity.clone();
+        let root_path = root.path().to_path_buf();
+        move |conn, ctx| {
+            Box::pin(async move {
+                let page = parse_page(json!({
+                    "version": 1,
+                    "workspaceId": binding.workspace_id,
+                    "epoch": binding.epoch,
+                    "headRevision": 5,
+                    "through": 5,
+                    "nextCursor": 5,
+                    "hasMore": false,
+                    "records": [shared_record(stored_entity, json!({ "progress": 30, "readAt": 100 }), 5, "srv-5")],
+                }));
+                apply_user_state_read_page_in_tx(conn, ctx, &binding, &page).await?;
+                project_pending_user_state_in_tx(Some(&root_path), conn, ctx, &binding, &HashSet::new()).await?;
+                Ok(())
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    // Local offline progress must remain intact and ledger status must not block upload.
+    let (progress, read_at): (f64, Option<i64>) =
+        sqlx::query_as("SELECT CAST(progress AS REAL), read_at FROM chapter WHERE id = 11")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(progress, 100.0);
+    assert_eq!(read_at, Some(200));
+
+    let mut read_conn = pool.acquire().await.unwrap();
+    let status = get_user_state_ledger_status_in_tx(&mut read_conn, Some(&binding))
+        .await
+        .unwrap();
+    assert_eq!(status.projection_pending, 0);
+    assert_eq!(status.projection_failed, 0);
+    drop(read_conn);
+
+    // Prepare and acknowledge the offline read upload under its portable stored identity.
+    let ops = with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        let root_path = root.path().to_path_buf();
+        move |conn, ctx| {
+            Box::pin(async move {
+                prepare_user_state_operations_in_tx(
+                    Some(&root_path),
+                    conn,
+                    ctx,
+                    &binding,
+                    &PrepareUserStateOperationsLimitsDto {
+                        allow_opaque_identity: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .await
+            })
+        }
+    })
+    .await
+    .unwrap()
+    .value;
+    let reading_op = ops
+        .iter()
+        .find(|op| op.entity.kind() == "reading")
+        .expect("reading operation should be prepared");
+    assert_eq!(reading_op.entity.chapter().unwrap().chapter_path, stored_path);
+    assert!(!reading_op.seed);
+    assert_eq!(
+        reading_op.value,
+        parse_val(json!({ "progress": 100, "readAt": 200 }))
+    );
+
+    let ack = parse_ack(json!({
+        "operationId": reading_op.operation_id,
+        "status": "applied",
+        "current": shared_record(stored_entity, json!({ "progress": 100, "readAt": 200 }), 6, &reading_op.operation_id),
+    }));
+    with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        let root_path = root.path().to_path_buf();
+        move |conn, ctx| {
+            Box::pin(async move {
+                acknowledge_user_state_operations_in_tx(conn, ctx, &binding, &[ack]).await?;
+                project_pending_user_state_in_tx(Some(&root_path), conn, ctx, &binding, &HashSet::new()).await?;
+                Ok(())
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    let (final_progress, final_read_at): (f64, Option<i64>) =
+        sqlx::query_as("SELECT CAST(progress AS REAL), read_at FROM chapter WHERE id = 11")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(final_progress, 100.0);
+    assert_eq!(final_read_at, Some(200));
+}
+
+#[tokio::test]
+async fn canonical_chapter_offline_read_holds_and_supersedes_older_stored_record() {
+    let test_db = open_test_db().await;
+    let pool = test_db.db.pool_for(ReadMode::Queued);
+    seed_sample_work(pool).await;
+
+    let binding = sample_binding();
+    let stored_path = stored_chapter_path(Some("1"), &"a".repeat(64)).unwrap();
+    let stored_entity = json!({
+        "kind": "reading",
+        "work": sample_work(),
+        "chapter": { "chapterPath": stored_path, "name": "One" },
+    });
+    let canonical_entity = json!({
+        "kind": "reading",
+        "work": sample_work(),
+        "chapter": { "chapterPath": "/chapter/1", "name": "One" },
+    });
+
+    with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                bind_user_state_workspace_in_tx(conn, ctx, &binding).await?;
+                sqlx::query("UPDATE chapter SET progress = 100, read_at = 250 WHERE id = 11")
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                let rows = load_user_chapter_rows_by_ids_in_tx(conn, &[11]).await?;
+                record_chapter_rows_in_tx(conn, ctx, &rows, "reading", false).await
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    // Pull older norea-stored record matching chapter_number = '1'.
+    with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        let stored_entity = stored_entity.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                let page = parse_page(json!({
+                    "version": 1,
+                    "workspaceId": binding.workspace_id,
+                    "epoch": binding.epoch,
+                    "headRevision": 5,
+                    "through": 5,
+                    "nextCursor": 5,
+                    "hasMore": false,
+                    "records": [shared_record(stored_entity, json!({ "progress": 25, "readAt": 100 }), 5, "srv-5")],
+                }));
+                apply_user_state_read_page_in_tx(conn, ctx, &binding, &page).await?;
+                project_pending_user_state_in_tx(None, conn, ctx, &binding, &HashSet::new()).await?;
+                Ok(())
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    let (progress, read_at): (f64, Option<i64>) =
+        sqlx::query_as("SELECT CAST(progress AS REAL), read_at FROM chapter WHERE id = 11")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(progress, 100.0);
+    assert_eq!(read_at, Some(250));
+
+    let mut read_conn = pool.acquire().await.unwrap();
+    let status = get_user_state_ledger_status_in_tx(&mut read_conn, Some(&binding))
+        .await
+        .unwrap();
+    assert_eq!(status.projection_pending, 0);
+    drop(read_conn);
+
+    // Upload canonical /chapter/1 progress at revision 6, then run deferred projection again.
+    let ops = with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                prepare_user_state_operations_in_tx(
+                    None,
+                    conn,
+                    ctx,
+                    &binding,
+                    &PrepareUserStateOperationsLimitsDto::default(),
+                )
+                .await
+            })
+        }
+    })
+    .await
+    .unwrap()
+    .value;
+    let op = ops
+        .iter()
+        .find(|op| op.entity.kind() == "reading")
+        .expect("canonical reading op expected");
+    let ack = parse_ack(json!({
+        "operationId": op.operation_id,
+        "status": "applied",
+        "current": shared_record(canonical_entity, json!({ "progress": 100, "readAt": 250 }), 6, &op.operation_id),
+    }));
+    with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                acknowledge_user_state_operations_in_tx(conn, ctx, &binding, &[ack]).await?;
+                project_pending_user_state_in_tx(None, conn, ctx, &binding, &HashSet::new()).await?;
+                Ok(())
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    let (after_progress, after_read_at): (f64, Option<i64>) =
+        sqlx::query_as("SELECT CAST(progress AS REAL), read_at FROM chapter WHERE id = 11")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(after_progress, 100.0);
+    assert_eq!(after_read_at, Some(250));
+
+    // The older stored record must now be settled (applied_revision == 5) without overwriting chapter.
+    let stored_key = user_state_entity_key(&parse_ent(stored_entity)).unwrap();
+    let applied_rev: i64 = sqlx::query_scalar(
+        "SELECT applied_revision FROM user_state_record WHERE entity_key = ?1",
+    )
+    .bind(&stored_key)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(applied_rev, 5);
+}
+
+#[tokio::test]
+async fn snapshot_reconciliation_preserves_offline_folder_read_when_stored_record_is_absent() {
+    let test_db = open_test_db().await;
+    let pool = test_db.db.pool_for(ReadMode::Queued);
+    sqlx::query(
+        "INSERT INTO novel(id, plugin_id, source_novel_id, path, name) \
+         VALUES (1, 'source', 'book', '/book', 'Book')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chapter(id, novel_id, path, name, chapter_number, position, is_downloaded, content_bytes, progress, read_at) \
+         VALUES (11, 1, 'norea-folder:1', 'One', '1', 1, 0, 0, 40, 100)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let binding = sample_binding();
+    let stored_path = stored_chapter_path(Some("1"), &"b".repeat(64)).unwrap();
+    let stored_entity = json!({
+        "kind": "reading",
+        "work": sample_work(),
+        "chapter": { "chapterPath": stored_path, "name": "One" },
+    });
+    let folder_key = user_state_entity_key(&parse_ent(json!({
+        "kind": "reading",
+        "work": sample_work(),
+        "chapter": { "chapterPath": "norea-folder:1", "name": "One" },
+    })))
+    .unwrap();
+
+    with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        let stored_entity = stored_entity.clone();
+        let folder_key = folder_key.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                bind_user_state_workspace_in_tx(conn, ctx, &binding).await?;
+                let page = parse_page(json!({
+                    "version": 1,
+                    "workspaceId": binding.workspace_id,
+                    "epoch": binding.epoch,
+                    "headRevision": 5,
+                    "through": 5,
+                    "nextCursor": 5,
+                    "hasMore": false,
+                    "records": [shared_record(stored_entity, json!({ "progress": 40, "readAt": 100 }), 5, "srv-5")],
+                }));
+                apply_user_state_read_page_in_tx(conn, ctx, &binding, &page).await?;
+                project_pending_user_state_in_tx(None, conn, ctx, &binding, &HashSet::new()).await?;
+
+                // Offline edit to 100% with prior base_revision = 5.
+                sqlx::query("UPDATE chapter SET progress = 100, read_at = 300 WHERE id = 11")
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                let rows = load_user_chapter_rows_by_ids_in_tx(conn, &[11]).await?;
+                record_chapter_rows_in_tx(conn, ctx, &rows, "reading", false).await?;
+                sqlx::query("UPDATE user_state_progress SET base_revision = 5 WHERE entity_key = ?1")
+                    .bind(&folder_key)
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+
+                // Reconcile against an empty snapshot where the stored record was GC'd.
+                reconcile_user_state_snapshot_in_tx(
+                    None,
+                    conn,
+                    ctx,
+                    &binding,
+                    &[],
+                    10,
+                    Some(false),
+                    None,
+                    &HashSet::new(),
+                )
+                .await?;
+                Ok(())
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    let (progress, read_at): (f64, Option<i64>) =
+        sqlx::query_as("SELECT CAST(progress AS REAL), read_at FROM chapter WHERE id = 11")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(progress, 100.0);
+    assert_eq!(read_at, Some(300));
+
+    let base_rev: i64 =
+        sqlx::query_scalar("SELECT base_revision FROM user_state_progress WHERE entity_key = ?1")
+            .bind(&folder_key)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(base_rev, 0);
+}
+
+#[tokio::test]
+async fn server_chapter_path_upgrade_on_reconnect_remaps_offline_read_intent() {
+    let test_db = open_test_db().await;
+    let pool = test_db.db.pool_for(ReadMode::Queued);
+    sqlx::query(
+        "INSERT INTO novel(id, plugin_id, source_novel_id, path, name) \
+         VALUES (1, 'source', 'book', '/book', 'Book')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chapter(id, novel_id, path, name, chapter_number, position, progress, read_at) \
+         VALUES (11, 1, 'norea-folder:1', 'One', '1', 1, 20, 100)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let binding = sample_binding();
+    let canonical_entity = json!({
+        "kind": "reading",
+        "work": sample_work(),
+        "chapter": { "chapterPath": "/chapter/1", "name": "One" },
+    });
+
+    // Bind workspace, then record an offline read on norea-folder:1.
+    with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                bind_user_state_workspace_in_tx(conn, ctx, &binding).await?;
+                sqlx::query("UPDATE chapter SET progress = 100, read_at = 400 WHERE id = 11")
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                let rows = load_user_chapter_rows_by_ids_in_tx(conn, &[11]).await?;
+                record_chapter_rows_in_tx(conn, ctx, &rows, "reading", false).await
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    // On reconnect, content sync upgrades norea-folder:1 -> /chapter/1, and user-state pulls
+    // the server's existing /chapter/1 record (progress = 20).
+    with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        let canonical_entity = canonical_entity.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                crate::db::content_sync::cache_server_chapters_in_tx(
+                    conn,
+                    1,
+                    &[crate::db::content_sync::ServerChapterSummaryInputDto {
+                        chapter_path: "/chapter/1".to_string(),
+                        name: "One".to_string(),
+                        position: 1,
+                        chapter_number: Some("1".to_string()),
+                        content_type: "html".to_string(),
+                        page: "1".to_string(),
+                    }],
+                )
+                .await?;
+                let page = parse_page(json!({
+                    "version": 1,
+                    "workspaceId": binding.workspace_id,
+                    "epoch": binding.epoch,
+                    "headRevision": 5,
+                    "through": 5,
+                    "nextCursor": 5,
+                    "hasMore": false,
+                    "records": [shared_record(canonical_entity, json!({ "progress": 20, "readAt": 100 }), 5, "srv-5")],
+                }));
+                apply_user_state_read_page_in_tx(conn, ctx, &binding, &page).await?;
+                project_pending_user_state_in_tx(None, conn, ctx, &binding, &HashSet::new()).await?;
+                Ok(())
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    let (path, progress, read_at): (String, f64, Option<i64>) =
+        sqlx::query_as("SELECT path, CAST(progress AS REAL), read_at FROM chapter WHERE id = 11")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(path, "/chapter/1");
+    assert_eq!(progress, 100.0);
+    assert_eq!(read_at, Some(400));
+
+    let ops = with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                prepare_user_state_operations_in_tx(
+                    None,
+                    conn,
+                    ctx,
+                    &binding,
+                    &PrepareUserStateOperationsLimitsDto::default(),
+                )
+                .await
+            })
+        }
+    })
+    .await
+    .unwrap()
+    .value;
+    let op = ops
+        .iter()
+        .find(|op| op.entity.kind() == "reading")
+        .expect("remapped reading op expected");
+    assert_eq!(op.entity.chapter().unwrap().chapter_path, "/chapter/1");
+    assert_eq!(op.value, parse_val(json!({ "progress": 100, "readAt": 400 })));
+}
+
+#[tokio::test]
+async fn offline_read_recorded_before_source_novel_id_is_held_against_id_keyed_server_record() {
+    let test_db = open_test_db().await;
+    let pool = test_db.db.pool_for(ReadMode::Queued);
+    sqlx::query(
+        "INSERT INTO novel(id, plugin_id, source_novel_id, path, name) \
+         VALUES (1, 'source', NULL, '/book', 'Book')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chapter(id, novel_id, path, name, chapter_number, position, progress, read_at) \
+         VALUES (11, 1, '/chapter/1', 'One', '1', 1, 15, 100)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let binding = sample_binding();
+    let id_keyed_entity = json!({
+        "kind": "reading",
+        "work": sample_work(),
+        "chapter": { "chapterPath": "/chapter/1", "name": "One" },
+    });
+
+    // Bind workspace, read offline while source_novel_id is NULL, then populate source_novel_id.
+    with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        let id_keyed_entity = id_keyed_entity.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                bind_user_state_workspace_in_tx(conn, ctx, &binding).await?;
+                sqlx::query("UPDATE chapter SET progress = 100, read_at = 500 WHERE id = 11")
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                let rows = load_user_chapter_rows_by_ids_in_tx(conn, &[11]).await?;
+                record_chapter_rows_in_tx(conn, ctx, &rows, "reading", false).await?;
+
+                sqlx::query("UPDATE novel SET source_novel_id = 'book' WHERE id = 1")
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                let page = parse_page(json!({
+                    "version": 1,
+                    "workspaceId": binding.workspace_id,
+                    "epoch": binding.epoch,
+                    "headRevision": 5,
+                    "through": 5,
+                    "nextCursor": 5,
+                    "hasMore": false,
+                    "records": [shared_record(id_keyed_entity, json!({ "progress": 15, "readAt": 100 }), 5, "srv-5")],
+                }));
+                apply_user_state_read_page_in_tx(conn, ctx, &binding, &page).await?;
+                Ok(())
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    // Even before projection refreshes the intent row, read-only status must see it as held.
+    let mut read_conn = pool.acquire().await.unwrap();
+    let status = get_user_state_ledger_status_in_tx(&mut read_conn, Some(&binding))
+        .await
+        .unwrap();
+    assert_eq!(status.projection_pending, 0);
+    drop(read_conn);
+
+    // Projecting refreshes the unattempted identity and preserves the offline read.
+    with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                project_pending_user_state_in_tx(None, conn, ctx, &binding, &HashSet::new()).await?;
+                Ok(())
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    let (progress, read_at): (f64, Option<i64>) =
+        sqlx::query_as("SELECT CAST(progress AS REAL), read_at FROM chapter WHERE id = 11")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(progress, 100.0);
+    assert_eq!(read_at, Some(500));
+
+    let ops = with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                prepare_user_state_operations_in_tx(
+                    None,
+                    conn,
+                    ctx,
+                    &binding,
+                    &PrepareUserStateOperationsLimitsDto::default(),
+                )
+                .await
+            })
+        }
+    })
+    .await
+    .unwrap()
+    .value;
+    let op = ops
+        .iter()
+        .find(|op| op.entity.kind() == "reading")
+        .expect("upgraded reading op expected");
+    assert_eq!(op.entity.work().unwrap().source_novel_id.as_deref(), Some("book"));
+    assert_eq!(op.value, parse_val(json!({ "progress": 100, "readAt": 500 })));
+}
