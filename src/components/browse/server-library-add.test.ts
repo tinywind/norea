@@ -8,11 +8,15 @@ const mocks = vi.hoisted(() => ({
   enqueueMain: vi.fn(),
   findNovelBySource: vi.fn(),
   listAllServerWorks: vi.fn(),
+  listLibraryNovelIdentities: vi.fn(),
   openServerNovel: vi.fn(),
   resolveServerNovelTarget: vi.fn(),
 }));
 vi.mock("../../db/queries/category", () => ({ addNovelsToCategory: mocks.addNovelsToCategory }));
-vi.mock("../../db/queries/novel", () => ({ findNovelBySource: mocks.findNovelBySource }));
+vi.mock("../../db/queries/novel", () => ({
+  findNovelBySource: mocks.findNovelBySource,
+  listLibraryNovelIdentities: mocks.listLibraryNovelIdentities,
+}));
 vi.mock("../../lib/content-sync/browse", () => ({
   listAllServerWorks: mocks.listAllServerWorks, openServerNovel: mocks.openServerNovel, resolveServerNovelTarget: mocks.resolveServerNovelTarget,
 }));
@@ -27,10 +31,15 @@ import {
   failedWorkNames,
   SERVER_LIBRARY_ADD_CONCURRENCY,
   ServerLibraryAddError,
+  serverLibraryAddSummary,
   type ServerLibraryAddResult,
 } from "./server-library-add";
 
-const work = (id: string) => ({ id, novel: { name: `Book ${id}` }, identity: { pluginId: "source", novelPath: `/${id}` } }) as ServerWorkSummary;
+const work = (id: string, overrides?: Partial<ServerWorkSummary["identity"]>) => ({
+  id,
+  novel: { name: `Book ${id}` },
+  identity: { pluginId: "source", novelId: `nid-${id}`, novelPath: `/${id}`, ...overrides },
+}) as ServerWorkSummary;
 const t = (key: string, values?: Record<string, string | number>) =>
   values ? `${key}(${Object.entries(values).map(([name, value]) => `${name}=${value}`).join(",")})` : key;
 const run = (works: ServerWorkSummary[], signal = new AbortController().signal, categoryIds: number[] = []) =>
@@ -40,6 +49,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   mocks.findNovelBySource.mockResolvedValue(null);
+  mocks.listLibraryNovelIdentities.mockResolvedValue([]);
   mocks.resolveServerNovelTarget.mockImplementation(async (_server: string, selected: ServerWorkSummary) => ({
     novel: await mocks.findNovelBySource(selected.identity.pluginId, selected.identity.novelPath), migrated: false,
   }));
@@ -48,16 +58,76 @@ beforeEach(() => {
   mocks.addToLibrary.mockImplementation(async () => nextId++);
 });
 
-it("adds through the quick-add server install path, skipping duplicates and works already in the library", async () => {
+it("pre-filters works already in the library by path or sourceNovelId before resolving or fetching, while adding new works", async () => {
+  mocks.listLibraryNovelIdentities.mockResolvedValue([
+    { pluginId: "source", path: "/b", sourceNovelId: "nid-b" },
+    { pluginId: "source", path: "/old-d", sourceNovelId: "NID-D" },
+  ]);
   mocks.findNovelBySource.mockImplementation(async (_plugin: string, path: string) =>
-    path === "/b" ? { id: 5, inLibrary: true } : path === "/c" ? { id: 6, inLibrary: false } : null);
-  const result = await run([work("a"), work("b"), work("a"), work("c")], undefined, [7]);
-  expect(result).toEqual({ added: 2, failed: [], pending: [], skipped: 1 });
+    path === "/c" ? { id: 6, inLibrary: false } : null);
+  const onProgress = vi.fn();
+  const result = await addServerWorksToLibrary({
+    categoryIds: [7],
+    onProgress,
+    server: "http://server",
+    signal: new AbortController().signal,
+    taskTitle: "Add",
+    works: [work("a"), work("b"), work("a"), work("c"), work("d", { novelPath: "/new-d" })],
+  });
+  expect(result).toEqual({ added: 2, failed: [], pending: [], skipped: 2 });
+  expect(mocks.listLibraryNovelIdentities).toHaveBeenCalledTimes(1);
+  expect(mocks.resolveServerNovelTarget.mock.calls.map(call => (call[1] as ServerWorkSummary).id)).toEqual(["a", "c"]);
+  expect(mocks.openServerNovel).not.toHaveBeenCalled();
   expect(mocks.addToLibrary.mock.calls.map(call => call[0])).toEqual([
     { kind: "server", server: "http://server", work: work("a") },
     { kind: "server", server: "http://server", work: work("c") },
   ]);
   expect(mocks.addNovelsToCategory.mock.calls).toEqual([[[100], 7], [[101], 7]]);
+  expect(onProgress).toHaveBeenNthCalledWith(1, 0, 2);
+  expect(onProgress).toHaveBeenLastCalledWith(2, 2);
+});
+
+it("skips all works immediately without any resolution or server fetch when every work is already in the library", async () => {
+  mocks.listLibraryNovelIdentities.mockResolvedValue([
+    { pluginId: "source", path: "/a", sourceNovelId: "nid-a" },
+    { pluginId: "source", path: "/b", sourceNovelId: "nid-b" },
+  ]);
+  const onProgress = vi.fn();
+  const result = await addServerWorksToLibrary({
+    categoryIds: [7],
+    onProgress,
+    server: "http://server",
+    signal: new AbortController().signal,
+    taskTitle: "Add",
+    works: [work("a"), work("b"), work("a")],
+  });
+  expect(result).toEqual({ added: 0, failed: [], pending: [], skipped: 2 });
+  expect(mocks.resolveServerNovelTarget).not.toHaveBeenCalled();
+  expect(mocks.openServerNovel).not.toHaveBeenCalled();
+  expect(mocks.addToLibrary).not.toHaveBeenCalled();
+  expect(mocks.addNovelsToCategory).not.toHaveBeenCalled();
+  expect(onProgress).not.toHaveBeenCalled();
+  expect(serverLibraryAddSummary(t, result)).toBe("serverLibraryAdd.skipped(count=2)");
+});
+
+it("adds all works normally when none exist in the library", async () => {
+  const onProgress = vi.fn();
+  const result = await addServerWorksToLibrary({
+    categoryIds: [7],
+    onProgress,
+    server: "http://server",
+    signal: new AbortController().signal,
+    taskTitle: "Add",
+    works: [work("a"), work("b")],
+  });
+  expect(result).toEqual({ added: 2, failed: [], pending: [], skipped: 0 });
+  expect(mocks.addToLibrary.mock.calls.map(call => call[0])).toEqual([
+    { kind: "server", server: "http://server", work: work("a") },
+    { kind: "server", server: "http://server", work: work("b") },
+  ]);
+  expect(onProgress).toHaveBeenNthCalledWith(1, 0, 2);
+  expect(onProgress).toHaveBeenLastCalledWith(2, 2);
+  expect(serverLibraryAddSummary(t, result)).toBe("serverLibraryAdd.added(count=2)");
 });
 
 it("keeps at most three installs in flight and reports progress for every work", async () => {
@@ -148,7 +218,7 @@ it("resumes a cancelled run with the works it did not reach", async () => {
   const controller = new AbortController();
   mocks.addToLibrary.mockImplementation(async () => { controller.abort(); return 1; });
   const retry = vi.fn();
-  const works = ["a", "b", "c", "d"].map(work);
+  const works = ["a", "b", "c", "d"].map(id => work(id));
   enqueueServerLibraryAdd({ categoryIds: [], count: 4, server: "http://server", works }, t, retry);
   const spec = enqueuedSpec();
   await expect(spec.run(context(controller.signal))).rejects.toBeDefined();
@@ -156,14 +226,42 @@ it("resumes a cancelled run with the works it did not reach", async () => {
   expect(retry).toHaveBeenCalledWith([work("d")]);
 });
 
-it("counts a retired source whose exact migration target is already in the library as skipped after refreshing that target", async () => {
+it("skips a retired source whose exact migration target is already in the library without re-fetching it", async () => {
   const retired = work("retired-source");
   mocks.resolveServerNovelTarget.mockResolvedValue({ novel: { id: 900, inLibrary: true }, migrated: true });
   const result = await run([retired], undefined, [7]);
   expect(result).toEqual({ added: 0, failed: [], pending: [], skipped: 1 });
-  expect(mocks.openServerNovel).toHaveBeenCalledWith("http://server", retired);
+  expect(mocks.openServerNovel).not.toHaveBeenCalled();
   expect(mocks.addToLibrary).not.toHaveBeenCalled();
   expect(mocks.addNovelsToCategory).not.toHaveBeenCalled();
+});
+
+it("excludes already-in-library works from pending retries when a mixed run is cancelled", async () => {
+  mocks.listLibraryNovelIdentities.mockResolvedValue([
+    { pluginId: "source", path: "/already", sourceNovelId: "nid-already" },
+  ]);
+  const controller = new AbortController();
+  mocks.addToLibrary.mockImplementation(async () => { controller.abort(); return 1; });
+  const result = await run([work("a"), work("b"), work("c"), work("already"), work("d")], controller.signal);
+  expect(result.added).toBe(SERVER_LIBRARY_ADD_CONCURRENCY);
+  expect(result.skipped).toBe(1);
+  expect(result.pending.map(item => item.id)).toEqual(["d"]);
+  expect(mocks.resolveServerNovelTarget.mock.calls.map(call => (call[1] as ServerWorkSummary).id)).not.toContain("already");
+});
+
+it("filters out already-in-library works gathered from a server listing without fetching them", async () => {
+  mocks.enqueueMain.mockReturnValue({ id: "task", promise: Promise.resolve() });
+  mocks.listLibraryNovelIdentities.mockResolvedValue([
+    { pluginId: "source", path: "/a", sourceNovelId: "nid-a" },
+  ]);
+  mocks.listAllServerWorks.mockResolvedValue([work("a"), work("b")]);
+  const filter = { categories: [], query: "", source: "source", statuses: [] as const, tags: [], uncategorized: false };
+  enqueueServerLibraryAdd({ categoryIds: [], count: 2, server: "http://server", works: filter }, t, vi.fn());
+  const taskContext = context();
+  await expect(enqueuedSpec().run(taskContext)).resolves.toEqual({ added: 1, failed: [], pending: [], skipped: 1 });
+  expect(mocks.resolveServerNovelTarget.mock.calls.map(call => (call[1] as ServerWorkSummary).id)).toEqual(["b"]);
+  expect(mocks.addToLibrary.mock.calls.map(call => call[0])).toEqual([{ kind: "server", server: "http://server", work: work("b") }]);
+  expect(taskContext.setProgress).toHaveBeenLastCalledWith({ current: 1, total: 1 });
 });
 
 it("adds an out-of-library migration target through the normal server quick-add path and categorizes the returned target ID", async () => {

@@ -264,6 +264,7 @@ pub struct LibraryTagFilterDto {
 pub struct LibraryNovelIdentityDto {
     pub plugin_id: String,
     pub path: String,
+    pub source_novel_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1201,7 +1202,7 @@ pub async fn list_library_novel_identities_in_conn(
     conn: &mut SqliteConnection,
 ) -> Result<Vec<LibraryNovelIdentityDto>, String> {
     let rows = sqlx::query(
-        "SELECT plugin_id AS pluginId, path \
+        "SELECT plugin_id AS pluginId, path, source_novel_id AS sourceNovelId \
          FROM novel \
          WHERE in_library = 1 \
          ORDER BY plugin_id COLLATE NOCASE ASC, path COLLATE NOCASE ASC",
@@ -1214,6 +1215,7 @@ pub async fn list_library_novel_identities_in_conn(
         .map(|row| LibraryNovelIdentityDto {
             plugin_id: row.get("pluginId"),
             path: row.get("path"),
+            source_novel_id: row.get("sourceNovelId"),
         })
         .collect())
 }
@@ -3905,5 +3907,40 @@ mod tests {
         assert_eq!(novel.name, "Committed Read Novel");
 
         active_tx.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn list_library_novel_identities_includes_source_novel_ids_for_library_rows_only() {
+        let harness = open_test_db().await;
+        sqlx::query(
+            "INSERT INTO novel (id, plugin_id, source_novel_id, path, name, in_library, is_local) \
+             VALUES \
+               (1, 'source-a', 'work-1', '/novel/1', 'One', 1, 0), \
+               (2, 'source-b', NULL, '/novel/2', 'Two', 1, 0), \
+               (3, 'source-a', 'work-3', '/novel/3', 'Three', 0, 0)",
+        )
+        .execute(harness.db.writer())
+        .await
+        .unwrap();
+
+        let mut conn = harness.db.writer().acquire().await.unwrap();
+        let identities = list_library_novel_identities_in_conn(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            identities,
+            vec![
+                LibraryNovelIdentityDto {
+                    plugin_id: "source-a".to_string(),
+                    path: "/novel/1".to_string(),
+                    source_novel_id: Some("work-1".to_string()),
+                },
+                LibraryNovelIdentityDto {
+                    plugin_id: "source-b".to_string(),
+                    path: "/novel/2".to_string(),
+                    source_novel_id: None,
+                },
+            ]
+        );
     }
 }

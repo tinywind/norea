@@ -75,14 +75,14 @@ describe("library queries", () => {
   it("lists library identities and ids with explicit read modes", async () => {
     invokeMock
       .mockResolvedValueOnce([
-        { pluginId: "source-a", path: "/novel/1" },
-        { pluginId: "source-b", path: "/novel/2" },
+        { pluginId: "source-a", path: "/novel/1", sourceNovelId: "work-1" },
+        { pluginId: "source-b", path: "/novel/2", sourceNovelId: null },
       ])
       .mockResolvedValueOnce([1, 2]);
 
     await expect(listLibraryNovelIdentities()).resolves.toEqual([
-      { pluginId: "source-a", path: "/novel/1" },
-      { pluginId: "source-b", path: "/novel/2" },
+      { pluginId: "source-a", path: "/novel/1", sourceNovelId: "work-1" },
+      { pluginId: "source-b", path: "/novel/2", sourceNovelId: null },
     ]);
     expect(invokeMock).toHaveBeenNthCalledWith(
       1,
