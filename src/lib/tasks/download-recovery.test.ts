@@ -1091,7 +1091,7 @@ describe("VPN connection establishment recovery", () => {
       ),
     ).rejects.toThrow("HTTP 403");
 
-    // Reconciling source-a to old-host.example releases chapter 42 (mismatch) — test same-origin no-op first via invalid URL.
+    // Invalid URLs are ignored without releasing any episodes.
     expect(controller.reconcileSourceOrigin("source-a", "not-a-url")).toBe(0);
 
     // Reconciling source-a to new-host.example releases chapter 41 (old-host.example) while preserving chapter 42 and source-b chapter 43.

@@ -383,7 +383,7 @@ describe("plugin base URL origin reconciliation", () => {
     const reconcileRecoverySpy = vi
       .spyOn(downloadRecovery, "reconcileSourceOrigin")
       .mockImplementation((sourceId, url) =>
-        sourceId === "source-a" && url.startsWith("https://new-host.example") ? 2 : 0,
+        sourceId === "source-a" && new URL(url).origin === "https://new-host.example" ? 2 : 0,
       );
     const cancelSpy = vi.spyOn(taskScheduler, "cancel").mockReturnValue(true);
 
