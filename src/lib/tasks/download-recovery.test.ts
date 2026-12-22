@@ -1049,4 +1049,61 @@ describe("VPN connection establishment recovery", () => {
     expect(controller.dismissHeld([downloadRecoveryKey(job)])).toBe(1);
     expect(controller.getSnapshot()).toEqual([]);
   });
+
+  it("releases stale old-origin episodes and siteResets when a source base URL changes", async () => {
+    const storage = memoryStorage();
+    const controller = new DownloadRecoveryController(storage);
+    const oldOriginJob = { id: 41, pluginId: "source-a", title: "Chapter 41" };
+    const newOriginJob = { id: 42, pluginId: "source-a", title: "Chapter 42" };
+    const otherSourceJob = { id: 43, pluginId: "source-b", title: "Chapter 43" };
+    const resetSite = vi.fn(async () => undefined);
+
+    // Put source-a chapter 41 into held state on old-host.example with a site reset record.
+    const oldRun = controller.run(
+      {
+        job: oldOriginJob,
+        url: "https://old-host.example/chapter/41",
+        policy: policy({ forbiddenAction: "resetSite", maxRetries: 2 }),
+        resetSite,
+      },
+      context(),
+      async () => { throw forbidden(); },
+    );
+    const oldRejected = expect(oldRun).rejects.toThrow("HTTP 403");
+    await tick();
+    await oldRejected;
+
+    // Put source-a chapter 42 into held state on new-host.example.
+    await expect(
+      controller.run(
+        { job: newOriginJob, url: "https://new-host.example/chapter/42", policy: policy({ forbiddenAction: "pause" }) },
+        context(),
+        async () => { throw forbidden(); },
+      ),
+    ).rejects.toThrow("HTTP 403");
+
+    // Put source-b chapter 43 into held state on old-host.example.
+    await expect(
+      controller.run(
+        { job: otherSourceJob, url: "https://old-host.example/chapter/43", policy: policy({ forbiddenAction: "pause" }) },
+        context(),
+        async () => { throw forbidden(); },
+      ),
+    ).rejects.toThrow("HTTP 403");
+
+    // Reconciling source-a to old-host.example releases chapter 42 (mismatch) — test same-origin no-op first via invalid URL.
+    expect(controller.reconcileSourceOrigin("source-a", "not-a-url")).toBe(0);
+
+    // Reconciling source-a to new-host.example releases chapter 41 (old-host.example) while preserving chapter 42 and source-b chapter 43.
+    expect(controller.reconcileSourceOrigin("source-a", "https://new-host.example")).toBe(1);
+    expect(controller.getSnapshot().map((entry) => [entry.key, entry.sourceId, entry.origin])).toEqual([
+      ["chapter:42", "source-a", "https://new-host.example"],
+      ["chapter:43", "source-b", "https://old-host.example"],
+    ]);
+
+    // Persisted state retains old-host.example in siteResets while source-b still references it, and drops it once source-b also moves.
+    expect(JSON.parse(storage.getItem(DOWNLOAD_RECOVERY_STORAGE_KEY)!).siteResets).toEqual(["https://old-host.example"]);
+    expect(controller.reconcileSourceOrigin("source-b", "https://other-new.example")).toBe(1);
+    expect(JSON.parse(storage.getItem(DOWNLOAD_RECOVERY_STORAGE_KEY)!).siteResets).toEqual([]);
+  });
 });

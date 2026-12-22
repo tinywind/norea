@@ -252,7 +252,25 @@ export class PluginManager {
   private readonly runtimeHandles = new Map<string, PluginRuntimeHandle>();
   private readonly publishers = new Map<string, string | null>();
   private readonly installedAt = new Map<string, number>();
+  private readonly pluginsLoadedListeners = new Set<
+    (plugins: readonly Plugin[]) => void
+  >();
   private installedLoadPromise: Promise<void> | null = null;
+
+  subscribePluginsLoaded(
+    listener: (plugins: readonly Plugin[]) => void,
+  ): () => void {
+    this.pluginsLoadedListeners.add(listener);
+    return () => {
+      this.pluginsLoadedListeners.delete(listener);
+    };
+  }
+
+  private notifyPluginsLoaded(plugins: readonly Plugin[]): void {
+    for (const listener of this.pluginsLoadedListeners) {
+      listener(plugins);
+    }
+  }
 
   private compareInstalledIds(leftId: string, rightId: string): number {
     const installedOrder =
@@ -509,6 +527,7 @@ export class PluginManager {
     this.runtimeHandles.set(plugin.id, handle);
     this.publishers.set(plugin.id, repositoryUrl);
     this.installedAt.set(plugin.id, Math.floor(Date.now() / 1000));
+    this.notifyPluginsLoaded([plugin]);
   }
 
   /**
@@ -577,6 +596,7 @@ export class PluginManager {
         );
       }
     }
+    this.notifyPluginsLoaded(this.list());
   }
 
   /**

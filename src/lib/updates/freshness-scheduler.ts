@@ -9,8 +9,11 @@ import { isAppActive, subscribeAppLifecycle } from "../app-lifecycle";
 import { readDownloadBudgetStatus } from "../download-goals/budget";
 import { automaticDownloadActiveSince } from "../download-goals/goal-targets";
 import { isNetworkOnline } from "../network";
+import { getPluginBaseUrl } from "../plugins/base-url";
 import { pluginManager } from "../plugins/manager";
+import { sourceAccessScopeKey } from "../plugins/source-access";
 import { taskScheduler } from "../tasks/scheduler";
+import { hasUnverifiedSourceAccessBlock } from "../tasks/source-access-gate";
 import { readServerNovelSource } from "../content-sync/novel-source";
 import { SOURCE_CHECKS_PER_HOUR, STALE_ON_OPEN_SECONDS, selectDueChecks } from "./check-cadence";
 import { isNovelCompleted } from "../work-metadata/override";
@@ -31,6 +34,25 @@ function isCheckRunning(): boolean {
     record.kind === "library.checkUpdates" && (record.status === "queued" || record.status === "running"));
 }
 
+function isUpdateCheckGroupPaused(): boolean {
+  return Boolean(taskScheduler.getSnapshot().pausedTaskGroups?.includes("libraryUpdates"));
+}
+
+function isSourceBlockedForAutomaticCheck(pluginId: string): boolean {
+  const blocks = taskScheduler.getSnapshot().sourceAccessBlocks;
+  if (!blocks || blocks.length === 0) return false;
+  const plugin = pluginManager.getPlugin(pluginId);
+  let scopeKey: string | undefined;
+  if (plugin) {
+    try {
+      scopeKey = sourceAccessScopeKey(getPluginBaseUrl(plugin), pluginId);
+    } catch {
+      scopeKey = undefined;
+    }
+  }
+  return hasUnverifiedSourceAccessBlock(blocks, pluginId, scopeKey);
+}
+
 /** Mobile data (unless allowed) and battery saver pause automatic checks, as they pause goal work. */
 async function isBudgetPaused(): Promise<boolean> {
   const status = await readDownloadBudgetStatus();
@@ -45,7 +67,17 @@ async function isBudgetPaused(): Promise<boolean> {
  */
 export async function runDueChecks(nowMs = Date.now()): Promise<void> {
   const intervalHours = normalizeCheckIntervalHours(useLibraryStore.getState().checkIntervalHours);
-  if (running || intervalHours === 0 || !isAppActive() || nowMs < pausedUntilMs || !isNetworkOnline() || isCheckRunning()) return;
+  if (
+    running ||
+    intervalHours === 0 ||
+    !isAppActive() ||
+    nowMs < pausedUntilMs ||
+    !isNetworkOnline() ||
+    isCheckRunning() ||
+    isUpdateCheckGroupPaused()
+  ) {
+    return;
+  }
   running = true;
   try {
     if (await isBudgetPaused()) return;
@@ -54,7 +86,9 @@ export async function runDueChecks(nowMs = Date.now()): Promise<void> {
     const activeSince = automaticDownloadActiveSince(useDownloadGoalSettingsStore.getState().automaticGoal, nowSeconds);
     const skipCompleted = useLibraryStore.getState().skipCompletedChecks;
     const candidates = (await listCheckCandidates(activeSince)).filter((novel) =>
-      pluginManager.getPlugin(novel.pluginId) && !(skipCompleted && isNovelCompleted(novel)));
+      pluginManager.getPlugin(novel.pluginId) &&
+      !(skipCompleted && isNovelCompleted(novel)) &&
+      !isSourceBlockedForAutomaticCheck(novel.pluginId));
     const due = selectDueChecks(candidates, {
       intervalHours, nowSeconds, recentChecksBySource: await countRecentChecksBySource(nowSeconds - HOUR_SECONDS),
     });

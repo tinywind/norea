@@ -7,11 +7,14 @@ import {
 import { listLibraryNovelRefreshTargets, type LibraryNovelRefreshFilter } from "../../db/queries/novel";
 import { countRecentChecksBySource, recordNovelCheck } from "../../db/queries/novel-freshness";
 import { isAbortError } from "../abort";
+import { getPluginBaseUrl } from "../plugins/base-url";
 import { pluginManager } from "../plugins/manager";
+import { sourceAccessScopeKey } from "../plugins/source-access";
 import { syncNovelFromSource, type SyncNovelFromSourceResult } from "../plugins/sync-novel";
 import { describeError } from "../errors";
 import { LOCAL_PLUGIN_ID, type Plugin } from "../plugins/types";
 import { runBoundedTaskBatch } from "../tasks/batch-window";
+import { hasUnverifiedSourceAccessBlock } from "../tasks/source-access-gate";
 import { enqueueSourceTask } from "../tasks/source-tasks";
 import { taskScheduler, type TaskHandle, type TaskRunContext } from "../tasks/scheduler";
 import { SOURCE_CHECKS_PER_HOUR } from "./check-cadence";
@@ -264,6 +267,45 @@ async function runNewChapterCheck(
   const backedOff = (novel: NovelForCheck) =>
     run.automatic && !run.userRequested.has(novel.id) && (run.strikes.get(novel.pluginId) ?? 0) >= SOURCE_BACKOFF_STRIKES;
 
+  const pluginScopeKey = (pluginId: string): string | undefined => {
+    const plugin = pluginManager.getPlugin(pluginId);
+    if (!plugin) return undefined;
+    try {
+      return sourceAccessScopeKey(getPluginBaseUrl(plugin), pluginId);
+    } catch {
+      return undefined;
+    }
+  };
+
+  const sourceAccessBlocked = (pluginId: string): boolean =>
+    hasUnverifiedSourceAccessBlock(
+      taskScheduler.getSnapshot().sourceAccessBlocks,
+      pluginId,
+      pluginScopeKey(pluginId),
+    );
+
+  const cancelBlockedInFlightChecks = () => {
+    const blocks = taskScheduler.getSnapshot().sourceAccessBlocks;
+    if (!blocks || blocks.length === 0) return;
+    for (const id of run.inFlight) {
+      const inFlightNovel = run.covered.get(id);
+      const queuedTaskId = run.taskIds.get(id);
+      if (!inFlightNovel || !queuedTaskId) continue;
+      if (
+        !hasUnverifiedSourceAccessBlock(
+          blocks,
+          inFlightNovel.pluginId,
+          pluginScopeKey(inFlightNovel.pluginId),
+        )
+      ) {
+        continue;
+      }
+      if (taskScheduler.getTask(queuedTaskId)?.status === "queued") {
+        taskScheduler.cancel(queuedTaskId);
+      }
+    }
+  };
+
   /**
    * Spec F2 backoff: after 3 failed or slow checks of a source in a row, an automatic run leaves
    * that source's remaining novels for a later run, cancelling the ones still queued.
@@ -309,6 +351,26 @@ async function runNewChapterCheck(
       return;
     }
 
+    if (sourceAccessBlocked(novel.pluginId)) {
+      if (run.automatic && !run.userRequested.has(novel.id)) {
+        run.deferredNovels += 1;
+      } else {
+        failures.push({
+          novelId: novel.id,
+          novelName: novel.name,
+          pluginId: novel.pluginId,
+          pluginName: plugin.name,
+          reason: {
+            kind: "error",
+            message: "Source access verification is required.",
+          },
+        });
+      }
+      processedNovels += 1;
+      reportProgress(novel.name);
+      return;
+    }
+
     run.inFlight.add(novel.id);
     const handle = checkNovelForNewChapters(plugin, novel, {
       priority: run.userRequested.has(novel.id) ? "user" : "deferred",
@@ -321,9 +383,28 @@ async function runNewChapterCheck(
       newChapters += result.newChapters;
       recordSourceOutcome(novel, handle.id, true);
     } catch (error) {
-      if (isAbortError(error) && backedOff(novel) && !context?.signal.aborted) {
-        run.deferredNovels += 1;
-        return;
+      if (isAbortError(error) && !context?.signal.aborted) {
+        if (backedOff(novel)) {
+          run.deferredNovels += 1;
+          return;
+        }
+        if (sourceAccessBlocked(novel.pluginId)) {
+          if (run.automatic && !run.userRequested.has(novel.id)) {
+            run.deferredNovels += 1;
+            return;
+          }
+          failures.push({
+            novelId: novel.id,
+            novelName: novel.name,
+            pluginId: novel.pluginId,
+            pluginName: plugin.name,
+            reason: {
+              kind: "error",
+              message: "Source access verification is required.",
+            },
+          });
+          return;
+        }
       }
       if (!isAbortError(error)) recordSourceOutcome(novel, handle.id, false);
       failures.push({
@@ -341,21 +422,52 @@ async function runNewChapterCheck(
     }
   };
 
-  // Novels a joining check adds while a batch runs are taken by that batch, or by the next one.
-  function* takePending(): Generator<NovelForCheck> {
-    while (run.pending.length > 0) yield run.pending.shift()!;
+  // Isolate per source so one blocked or slow source cannot fill the shared batch window
+  // and starve healthy sources. Novels added by a joining check are picked up by their
+  // running source worker or by the next outer iteration.
+  const activeSources = new Set<string>();
+  const shiftNextPendingForSource = (sourceId: string): NovelForCheck | undefined => {
+    const index = run.pending.findIndex((novel) => novel.pluginId === sourceId);
+    if (index < 0) return undefined;
+    return run.pending.splice(index, 1)[0];
+  };
+  function* takePendingSources(): Generator<string> {
+    while (!context?.signal.aborted) {
+      const next = run.pending.find((novel) => !activeSources.has(novel.pluginId));
+      if (!next) return;
+      activeSources.add(next.pluginId);
+      yield next.pluginId;
+    }
   }
+  const drainSource = async (sourceId: string) => {
+    try {
+      while (!context?.signal.aborted) {
+        const novel = shiftNextPendingForSource(sourceId);
+        if (!novel) break;
+        await checkNovel(novel);
+      }
+    } finally {
+      activeSources.delete(sourceId);
+    }
+  };
+
+  const unsubscribeEvents = taskScheduler.subscribeEvents?.((event) => {
+    if (event.task.status === "queued") cancelBlockedInFlightChecks();
+  });
+  const unsubscribeSnapshot = taskScheduler.subscribe?.(cancelBlockedInFlightChecks);
 
   try {
     reportProgress();
     while (run.pending.length > 0 && !context?.signal.aborted) {
       await runBoundedTaskBatch({
-        items: takePending(),
+        items: takePendingSources(),
         shouldContinue: () => !context?.signal.aborted,
-        materialize: checkNovel,
+        materialize: drainSource,
       });
     }
   } finally {
+    unsubscribeEvents?.();
+    unsubscribeSnapshot?.();
     if (activeRun === run) activeRun = null;
   }
 

@@ -1,12 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useSiteBrowserStore } from "../../store/site-browser";
+import { getPluginInputValue, setPluginInputValue } from "../plugins/inputs";
+import { pluginManager } from "../plugins/manager";
+import { downloadRecovery } from "./download-recovery";
 import { taskScheduler, type SourceAccessBlock } from "./scheduler";
 import {
   SOURCE_ACCESS_STORAGE_KEY,
   applySourceAccessBrowserOutcome,
   cancelSourceAccessWait,
+  initializeSourceAccessCoordinator,
   loadPersistedSourceAccessBlocks,
+  reconcileInstalledPluginSourceOrigins,
+  reconcilePluginSourceOrigin,
+  resetSourceAccessCoordinatorForTests,
   startSourceAccessPersistence,
 } from "./source-access-coordinator";
 
@@ -331,5 +338,164 @@ describe("cancelSourceAccessWait", () => {
     expect(cancelSourceAccessWait("plugin:source-a:site:other.test", 3)).toBe(true);
     expect(cancelBrowser).not.toHaveBeenCalled();
     expect(useSiteBrowserStore.getState().visible).toBe(true);
+  });
+});
+
+describe("plugin base URL origin reconciliation", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    taskScheduler.cancelActiveTasks({ discardQueued: true });
+    taskScheduler.hydrateSourceAccessBlocks([]);
+    taskScheduler.hydrateDownloadFailureStops({ sourceErrors: {} });
+    useSiteBrowserStore.getState().hide();
+  });
+
+  it("clears stale blocks, closes the stale source browser, and releases old-origin recovery holds", () => {
+    const staleBlock = sourceAccessBlock({
+      challenge: { kind: "cloudflare", url: "https://old-host.example" },
+      challengeUrlRedacted: true,
+      revision: 5,
+      scopeKey: "plugin:source-a:site:old-host.example",
+      sourceId: "source-a",
+    });
+    const otherBlock = sourceAccessBlock({
+      challenge: { kind: "captcha", url: "https://old-host.example" },
+      revision: 6,
+      scopeKey: "plugin:source-b:site:old-host.example",
+      sourceId: "source-b",
+    });
+    taskScheduler.hydrateSourceAccessBlocks([staleBlock, otherBlock]);
+    taskScheduler.hydrateDownloadFailureStops({
+      sourceErrors: { "source-a": "HTTP 403", "source-b": "HTTP 403" },
+    });
+    useSiteBrowserStore.getState().queueAt(
+      "source-a",
+      staleBlock.challenge.url,
+      "browser-stale",
+      {
+        mode: "source-access",
+        challenge: staleBlock.challenge,
+        revision: staleBlock.revision,
+        scopeKey: staleBlock.scopeKey,
+        sourceName: "Source A",
+      },
+    );
+    const reconcileRecoverySpy = vi
+      .spyOn(downloadRecovery, "reconcileSourceOrigin")
+      .mockImplementation((sourceId, url) =>
+        sourceId === "source-a" && url.startsWith("https://new-host.example") ? 2 : 0,
+      );
+    const cancelSpy = vi.spyOn(taskScheduler, "cancel").mockReturnValue(true);
+
+    // Same base URL preserves both block and failure stop.
+    expect(
+      reconcilePluginSourceOrigin({
+        id: "source-a",
+        getBaseUrl: () => "https://old-host.example",
+      }),
+    ).toEqual({ clearedBlocks: 0, releasedRecoveryEpisodes: 0 });
+    expect(taskScheduler.getSnapshot().sourceAccessBlocks).toHaveLength(2);
+    expect(useSiteBrowserStore.getState().visible).toBe(true);
+
+    // Changing base URL clears stale block, closes stale browser, releases recovery holds, and clears source failure stop.
+    expect(
+      reconcilePluginSourceOrigin({
+        id: "source-a",
+        getBaseUrl: () => "https://new-host.example",
+      }),
+    ).toEqual({ clearedBlocks: 1, releasedRecoveryEpisodes: 2 });
+    expect(reconcileRecoverySpy).toHaveBeenCalledWith("source-a", "https://new-host.example/");
+    expect(cancelSpy).toHaveBeenCalledWith("browser-stale");
+    expect(useSiteBrowserStore.getState().visible).toBe(false);
+    expect(taskScheduler.getSnapshot().sourceAccessBlocks.map((block) => block.sourceId)).toEqual(["source-b"]);
+    expect(taskScheduler.getDownloadFailureStops()).toEqual({
+      sourceErrors: { "source-b": "HTTP 403" },
+    });
+  });
+
+  it("reconciles only plugins with active blocks or recovery episodes without eagerly compiling healthy lazy plugins", () => {
+    taskScheduler.hydrateSourceAccessBlocks([
+      sourceAccessBlock({
+        challenge: { kind: "cloudflare", url: "https://old-host.example" },
+        scopeKey: "plugin:source-a:site:old-host.example",
+        sourceId: "source-a",
+      }),
+    ]);
+    vi.spyOn(downloadRecovery, "getSnapshot").mockReturnValue([]);
+    vi.spyOn(downloadRecovery, "reconcileSourceOrigin").mockReturnValue(0);
+
+    const healthyBaseUrl = vi.fn(() => "https://healthy.example");
+    const staleBaseUrl = vi.fn(() => "https://new-host.example");
+
+    reconcileInstalledPluginSourceOrigins([
+      { id: "source-healthy", getBaseUrl: healthyBaseUrl },
+      { id: "source-a", getBaseUrl: staleBaseUrl },
+    ]);
+
+    expect(healthyBaseUrl).not.toHaveBeenCalled();
+    expect(staleBaseUrl).toHaveBeenCalledOnce();
+    expect(taskScheduler.getSnapshot().sourceAccessBlocks).toEqual([]);
+  });
+
+  it("automatically clears stale blocks when setPluginInputValue updates a configurable plugin base URL", () => {
+    const store = new Map<string, string>();
+    const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        get length() {
+          return store.size;
+        },
+        key: (index: number) => [...store.keys()][index] ?? null,
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          store.set(key, value);
+        },
+        removeItem: (key: string) => {
+          store.delete(key);
+        },
+      } as Storage,
+    });
+    const staleBlock = sourceAccessBlock({
+      challenge: { kind: "cloudflare", url: "https://old-host.example" },
+      challengeUrlRedacted: true,
+      scopeKey: "plugin:source-a:site:old-host.example",
+      sourceId: "source-a",
+    });
+    store.set(
+      SOURCE_ACCESS_STORAGE_KEY,
+      JSON.stringify({ version: 1, blocks: [staleBlock] }),
+    );
+    store.set("plugin-v2:source-a:url", "https://old-host.example");
+
+    vi.spyOn(pluginManager, "list").mockReturnValue([]);
+    vi.spyOn(pluginManager, "getPlugin").mockImplementation((id) =>
+      id === "source-a"
+        ? ({
+            id: "source-a",
+            getBaseUrl: () => getPluginInputValue("source-a", "url") ?? "https://old-host.example",
+          } as ReturnType<typeof pluginManager.getPlugin>)
+        : undefined,
+    );
+    const reconcileRecoverySpy = vi
+      .spyOn(downloadRecovery, "reconcileSourceOrigin")
+      .mockReturnValue(0);
+
+    try {
+      initializeSourceAccessCoordinator();
+      expect(taskScheduler.getSnapshot().sourceAccessBlocks).toHaveLength(1);
+
+      setPluginInputValue("source-a", "url", "https://new-host.example");
+      expect(taskScheduler.getSnapshot().sourceAccessBlocks).toEqual([]);
+      expect(reconcileRecoverySpy).toHaveBeenCalledWith(
+        "source-a",
+        "https://new-host.example/",
+      );
+    } finally {
+      resetSourceAccessCoordinatorForTests();
+      if (previousStorage) {
+        Object.defineProperty(globalThis, "localStorage", previousStorage);
+      }
+    }
   });
 });

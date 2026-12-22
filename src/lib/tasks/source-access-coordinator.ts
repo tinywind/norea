@@ -1,12 +1,16 @@
+import { getPluginBaseUrl } from "../plugins/base-url";
+import { subscribePluginInputChanges } from "../plugins/inputs";
+import { pluginManager } from "../plugins/manager";
 import {
   isSourceAccessRequiredError,
   sourceAccessScopeKey,
 } from "../plugins/source-access";
-import { SourceAccessErrorCodes } from "../plugins/types";
+import { SourceAccessErrorCodes, type Plugin } from "../plugins/types";
 import {
   useSiteBrowserStore,
   type SiteBrowserOutcome,
 } from "../../store/site-browser";
+import { downloadRecovery } from "./download-recovery";
 import { enqueueSourceAccessBrowserTask } from "./source-tasks";
 import {
   taskScheduler,
@@ -192,10 +196,125 @@ export function startSourceAccessPersistence(
 }
 
 let stopSourceAccessPersistence: (() => void) | null = null;
+let stopPluginOriginListeners: (() => void) | null = null;
+
+function closeBrowserForClearedBlocks(
+  clearedBlocks: readonly SourceAccessBlock[],
+): void {
+  if (clearedBlocks.length === 0) return;
+  const browser = useSiteBrowserStore.getState();
+  if (
+    !browser.visible ||
+    !browser.taskId ||
+    browser.context?.mode !== "source-access"
+  ) {
+    return;
+  }
+  const { scopeKey, revision } = browser.context;
+  if (
+    clearedBlocks.some(
+      (block) => block.scopeKey === scopeKey && block.revision === revision,
+    )
+  ) {
+    taskScheduler.cancel(browser.taskId);
+    if (useSiteBrowserStore.getState().taskId === browser.taskId) {
+      browser.hide();
+    }
+  }
+}
+
+/**
+ * Clears stale old-origin source-access blocks and download-recovery holds for
+ * `plugin` whenever its current Base URL origin differs from persisted state.
+ */
+export function reconcilePluginSourceOrigin(
+  plugin: Pick<Plugin, "id" | "getBaseUrl">,
+): { clearedBlocks: number; releasedRecoveryEpisodes: number } {
+  let currentBaseUrl: string;
+  try {
+    currentBaseUrl = getPluginBaseUrl(plugin);
+  } catch {
+    return { clearedBlocks: 0, releasedRecoveryEpisodes: 0 };
+  }
+
+  const clearedBlocks = taskScheduler.reconcileSourceOrigin(
+    plugin.id,
+    currentBaseUrl,
+  );
+  closeBrowserForClearedBlocks(clearedBlocks);
+
+  let releasedRecoveryEpisodes = 0;
+  try {
+    releasedRecoveryEpisodes = downloadRecovery.reconcileSourceOrigin(
+      plugin.id,
+      currentBaseUrl,
+    );
+  } catch (error) {
+    console.warn(
+      `[source-access] failed to reconcile download recovery for '${plugin.id}':`,
+      error,
+    );
+  }
+
+  if (releasedRecoveryEpisodes > 0) {
+    taskScheduler.clearSourceDownloadFailureStop(plugin.id);
+  }
+
+  return {
+    clearedBlocks: clearedBlocks.length,
+    releasedRecoveryEpisodes,
+  };
+}
+
+/**
+ * Reconciles persisted blocks and recovery episodes for installed plugins without
+ * eagerly compiling lazy plugins that have no active block or recovery episode.
+ */
+export function reconcileInstalledPluginSourceOrigins(
+  plugins: Iterable<Pick<Plugin, "id" | "getBaseUrl">>,
+): void {
+  const candidateSourceIds = new Set<string>();
+  for (const block of taskScheduler.getSnapshot().sourceAccessBlocks) {
+    candidateSourceIds.add(block.sourceId);
+  }
+  try {
+    for (const episode of downloadRecovery.getSnapshot()) {
+      candidateSourceIds.add(episode.sourceId);
+    }
+  } catch {
+    // Recovery storage errors should not prevent source-access reconciliation.
+  }
+  if (candidateSourceIds.size === 0) return;
+
+  for (const plugin of plugins) {
+    if (!candidateSourceIds.has(plugin.id)) continue;
+    reconcilePluginSourceOrigin(plugin);
+  }
+}
 
 export function initializeSourceAccessCoordinator(): void {
   if (stopSourceAccessPersistence) return;
   stopSourceAccessPersistence = startSourceAccessPersistence();
+  const stopInputChanges = subscribePluginInputChanges((pluginId) => {
+    const plugin = pluginManager.getPlugin(pluginId);
+    if (plugin) reconcilePluginSourceOrigin(plugin);
+  });
+  const stopPluginsLoaded = pluginManager.subscribePluginsLoaded((plugins) => {
+    reconcileInstalledPluginSourceOrigins(plugins);
+  });
+  stopPluginOriginListeners = () => {
+    stopInputChanges();
+    stopPluginsLoaded();
+  };
+  reconcileInstalledPluginSourceOrigins(pluginManager.list());
+}
+
+/** Test hook to tear down coordinator listeners when needed. */
+export function resetSourceAccessCoordinatorForTests(): void {
+  stopSourceAccessPersistence?.();
+  stopSourceAccessPersistence = null;
+  stopPluginOriginListeners?.();
+  stopPluginOriginListeners = null;
 }
 
 function currentSourceAccessBlock(

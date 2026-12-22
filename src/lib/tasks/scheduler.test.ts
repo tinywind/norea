@@ -4106,4 +4106,79 @@ describe("TaskScheduler", () => {
     expect(snapshot.sourceQueuesTotal).toBe(525);
     expect(snapshot.sourceQueuesTruncated).toBe(false);
   }, 15_000);
+
+  it("does not deadlock new-host tasks on a stale old-host block and clears stale blocks on origin reconciliation", async () => {
+    const scheduler = new TaskScheduler({ sourceQueuesPaused: false });
+    const oldScopeKey = "plugin:source-a:site:old-host.example";
+    const newScopeKey = "plugin:source-a:site:new-host.example";
+
+    scheduler.hydrateSourceAccessBlocks([
+      {
+        challenge: { kind: "cloudflare", url: "https://old-host.example" },
+        challengeUrlRedacted: true,
+        detectedAt: 10,
+        originTaskKey: "chapter.download:source-a:1",
+        revision: 7,
+        scopeKey: oldScopeKey,
+        sourceId: "source-a",
+        verificationRequested: false,
+      },
+    ]);
+
+    // A task explicitly scoped to the new host is not blocked by the stale old-host block.
+    const newHostRun = vi.fn(async () => "ok");
+    const newHostTask = scheduler.enqueueSource({
+      kind: "source.checkLibraryUpdates",
+      title: "Check on new host",
+      priority: "deferred",
+      source: { id: "source-a", name: "Source A" },
+      sourceAccessScopeKey: newScopeKey,
+      run: newHostRun,
+    });
+    await expect(newHostTask.promise).resolves.toBe("ok");
+    expect(newHostRun).toHaveBeenCalledOnce();
+
+    // A queued chapter download (no initial scopeKey) waits behind the stale block until origin reconciliation runs.
+    const chapterRun = vi.fn(async (context) => {
+      expect(context.setSourceAccessUrl?.("https://new-host.example/chapter/1")).toBe(true);
+      return "downloaded";
+    });
+    const chapterTask = scheduler.enqueueSource({
+      kind: "chapter.download",
+      title: "Queued chapter",
+      priority: "background",
+      source: { id: "source-a", name: "Source A" },
+      resolveSourceAccessUrl: () => "https://new-host.example/chapter/1",
+      sourceAccessVerificationKey: "chapter.download:source-a:1",
+      run: chapterRun,
+    });
+    await settle();
+    expect(chapterRun).not.toHaveBeenCalled();
+
+    // Reconciling with the same host keeps the block intact.
+    expect(scheduler.reconcileSourceOrigin("source-a", "https://old-host.example")).toEqual([]);
+    expect(scheduler.getSnapshot().sourceAccessBlocks).toHaveLength(1);
+
+    // Reconciling with the new host clears the stale block and drains the queued chapter download cleanly.
+    const cleared = scheduler.reconcileSourceOrigin("source-a", "https://new-host.example");
+    expect(cleared).toMatchObject([{ scopeKey: oldScopeKey, sourceId: "source-a" }]);
+    expect(scheduler.getSnapshot().sourceAccessBlocks).toEqual([]);
+    await expect(chapterTask.promise).resolves.toBe("downloaded");
+    expect(chapterRun).toHaveBeenCalledOnce();
+  });
+
+  it("clears source download failure stops without unpausing manual source pauses", () => {
+    const scheduler = new TaskScheduler({ sourceQueuesPaused: false });
+    scheduler.hydrateDownloadFailureStops({
+      sourceErrors: { "source-a": "HTTP 403", "source-b": "Timed out" },
+    });
+    scheduler.pauseSourceQueue("source-a");
+
+    expect(scheduler.clearSourceDownloadFailureStop("source-a")).toBe(true);
+    expect(scheduler.clearSourceDownloadFailureStop("source-a")).toBe(false);
+    expect(scheduler.getDownloadFailureStops()).toEqual({
+      sourceErrors: { "source-b": "Timed out" },
+    });
+    expect(scheduler.getSnapshot().pausedSourceIds).toEqual(["source-a", "source-b"]);
+  });
 });

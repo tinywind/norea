@@ -141,6 +141,24 @@ export interface PluginInputsApi {
 
 const PLUGIN_INPUT_STORAGE_PREFIX = "plugin-v2:";
 
+type PluginInputChangeListener = (pluginId: string, key: string) => void;
+const pluginInputChangeListeners = new Set<PluginInputChangeListener>();
+
+export function subscribePluginInputChanges(
+  listener: PluginInputChangeListener,
+): () => void {
+  pluginInputChangeListeners.add(listener);
+  return () => {
+    pluginInputChangeListeners.delete(listener);
+  };
+}
+
+function notifyPluginInputChange(pluginId: string, key: string): void {
+  for (const listener of pluginInputChangeListeners) {
+    listener(pluginId, key);
+  }
+}
+
 export function getPluginInputPrefix(pluginId: string): string {
   return `${PLUGIN_INPUT_STORAGE_PREFIX}${encodeURIComponent(pluginId)}:`;
 }
@@ -161,13 +179,23 @@ export function setPluginInputValue(
 ): void {
   const { localStorage } = globalThis;
   if (!localStorage) return;
-  localStorage.setItem(`${getPluginInputPrefix(pluginId)}${key}`, value);
+  const storageKey = `${getPluginInputPrefix(pluginId)}${key}`;
+  const previous = localStorage.getItem(storageKey);
+  localStorage.setItem(storageKey, value);
+  if (previous !== value) {
+    notifyPluginInputChange(pluginId, key);
+  }
 }
 
 export function deletePluginInputValue(pluginId: string, key: string): void {
   const { localStorage } = globalThis;
   if (!localStorage) return;
-  localStorage.removeItem(`${getPluginInputPrefix(pluginId)}${key}`);
+  const storageKey = `${getPluginInputPrefix(pluginId)}${key}`;
+  const previous = localStorage.getItem(storageKey);
+  localStorage.removeItem(storageKey);
+  if (previous !== null) {
+    notifyPluginInputChange(pluginId, key);
+  }
 }
 
 export function getPluginInputValues(pluginId: string): PluginInputValues {

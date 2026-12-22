@@ -1352,6 +1352,52 @@ export class DownloadRecoveryController {
     if (idleKeys.length > 0) this.forget(idleKeys);
   }
 
+  /** Releases stale recovery episodes whose persisted origin no longer matches the source's current base URL. */
+  reconcileSourceOrigin(sourceId: string, currentBaseUrl: string): number {
+    this.assertLoaded();
+    const nextOrigin = originOf(currentBaseUrl);
+    if (!nextOrigin) return 0;
+
+    const staleKeys: string[] = [];
+    const staleOrigins = new Set<string>();
+    for (const [key, episode] of this.episodes) {
+      if (
+        episode.sourceId !== sourceId ||
+        episode.origin === null ||
+        episode.origin === nextOrigin
+      ) {
+        continue;
+      }
+      staleKeys.push(key);
+      staleOrigins.add(episode.origin);
+    }
+    if (staleKeys.length === 0) return 0;
+
+    const nextEpisodes = new Map(this.episodes);
+    for (const key of staleKeys) {
+      nextEpisodes.delete(key);
+    }
+    const nextSiteResets = new Set(this.siteResets);
+    for (const origin of staleOrigins) {
+      let stillReferenced = false;
+      for (const remaining of nextEpisodes.values()) {
+        if (remaining.origin === origin) {
+          stillReferenced = true;
+          break;
+        }
+      }
+      if (!stillReferenced) nextSiteResets.delete(origin);
+    }
+
+    this.commitPersistedState({
+      sourcePolicies: new Map(this.sourcePolicies),
+      overrides: cloneOverrides(this.overrides),
+      episodes: nextEpisodes,
+      siteResets: nextSiteResets,
+    });
+    return staleKeys.length;
+  }
+
   /** Dismisses held recovery episodes and drops their registrations without touching active recoveries. */
   dismissHeld(keys: Iterable<string>): number {
     this.assertLoaded();

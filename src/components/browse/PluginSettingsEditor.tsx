@@ -17,6 +17,7 @@ import {
   type PluginInputValue,
 } from "../../lib/plugins/inputs";
 import type { Plugin } from "../../lib/plugins/types";
+import { reconcilePluginSourceOrigin } from "../../lib/tasks/source-access-coordinator";
 import {
   SettingsFieldRow,
   SettingsInlineControls,
@@ -224,6 +225,7 @@ export function PluginSettingsEditor({
                   setPluginInputValue(plugin.id, key, String(value));
                 }
               }
+              reconcilePluginSourceOrigin(plugin);
               setSavedValues(values);
               showSettingsToast("ok", t("settings.toast.saved"));
               onSaved?.();
