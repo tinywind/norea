@@ -18,12 +18,14 @@ const mocks = vi.hoisted(() => ({
   stateIndex: 0,
   effects: [] as Array<() => void>,
   pages: [] as ServerWorkPage[],
+  hasNextPage: undefined as boolean | undefined,
   open: vi.fn(),
   quickAdd: vi.fn(),
   navigate: vi.fn(),
   server: "http://server",
   browseQueryKeys: [] as unknown[][],
   inLibrary: new Set<string>(),
+  inLibrarySourceIds: new Set<string>(),
   categories: new Map<string, string[]>(),
   categoryLookups: [] as unknown[][],
   bulkRequest: vi.fn(),
@@ -63,7 +65,7 @@ vi.mock("@tanstack/react-query", () => ({
   }),
   useInfiniteQuery: ({ queryKey }: { queryKey: unknown[] }) => {
     mocks.browseQueryKeys.push(queryKey);
-    return { data: { pages: mocks.pages } };
+    return { data: { pages: mocks.pages }, hasNextPage: mocks.hasNextPage };
   },
   useMutation: () => ({ mutate: mocks.open, isPending: false }),
 }));
@@ -87,7 +89,10 @@ vi.mock("../../store/content-server-browse", async original => {
     store,
   ) };
 });
-vi.mock("../../lib/use-library-novel-membership", () => ({ useLibraryNovelMembership: () => (_pluginId: string, path: string) => mocks.inLibrary.has(path) }));
+vi.mock("../../lib/use-library-novel-membership", () => ({
+  useLibraryNovelMembership: () => (_pluginId: string, path: string, sourceNovelId?: string | null) =>
+    mocks.inLibrary.has(path) || Boolean(sourceNovelId && mocks.inLibrarySourceIds.has(sourceNovelId.toLowerCase())),
+}));
 vi.mock("../../lib/content-sync/use-server-work-categories", () => ({
   useServerWorkCategories: (...args: unknown[]) => { mocks.categoryLookups.push(args); return (_pluginId: string, path: string) => mocks.categories.get(path) ?? []; },
 }));
@@ -121,7 +126,7 @@ interface ControlProps {
   actions?: ReactNode;
   allSelected?: boolean;
   label?: string;
-  items?: Array<{ label: string; onClick: () => void }>;
+  items?: Array<{ disabled?: boolean; label: string; onClick: () => void }>;
   onSelect?: () => void;
   onSelectAll?: () => void;
   children?: ReactNode;
@@ -140,7 +145,7 @@ function controls(node: ReactNode): ReactElement<ControlProps>[] {
   const element = node as ReactElement<ControlProps>;
   return [element, ...controls(element.props.children), ...controls(element.props.actions)];
 }
-const work = (id: string) => ({ id, novel: { name: id }, identity: { pluginId: "plugin", novelPath: `/${id}` }, chapterCount: 5 } as ServerWorkSummary);
+const work = (id: string, novelId = `nid-${id}`) => ({ id, novel: { name: id }, identity: { pluginId: "plugin", novelId, novelPath: `/${id}` }, chapterCount: 5 } as ServerWorkSummary);
 const render = () => {
   mocks.stateIndex = 0; mocks.effects.length = 0;
   return controls(BrowseServerTab({ active: true }));
@@ -157,7 +162,9 @@ beforeEach(() => {
   });
   useContentServerBrowseStore.setState({ filtersByServer: {} });
   mocks.pages = [{ items: [work("first"), work("second")], total: 2, hasMore: false }];
+  mocks.hasNextPage = undefined;
   mocks.inLibrary.clear();
+  mocks.inLibrarySourceIds.clear();
   mocks.categories.clear();
   mocks.categoryLookups.length = 0;
   mocks.selectionOptions.length = 0;
@@ -355,9 +362,13 @@ it("keeps selecting when every shown work is already in the library", () => {
 const action = (elements: ReactElement<ControlProps>[], label: string) =>
   elements.find(element => element.type === SelectionAction && element.props.label === label)!;
 
-it("adds only the selected works not in the library yet through one bulk request", () => {
+it("adds only the selected works not in the library yet through one bulk request, matching by path or sourceNovelId", () => {
   mocks.inLibrary.add("/second");
-  Object.assign(mocks.selection, { selectionMode: true, selected: new Map([["first", work("first")], ["second", work("second")]]) });
+  mocks.inLibrarySourceIds.add("nid-third");
+  Object.assign(mocks.selection, {
+    selectionMode: true,
+    selected: new Map([["first", work("first")], ["second", work("second")], ["third", work("third")]]),
+  });
   const elements = render();
   const bar = elements.find(element => element.type === SelectionBar)!;
   expect(bar.props.label).toBe("library.selectedCount");
@@ -365,6 +376,41 @@ it("adds only the selected works not in the library yet through one bulk request
   expect(mocks.selection.selectAll).toHaveBeenCalled();
   action(elements, "quickAdd.add").props.onClick!();
   expect(mocks.bulkRequest).toHaveBeenCalledWith({ count: 1, onStarted: mocks.selection.exit, works: [expect.objectContaining({ id: "first" })] });
+});
+
+it("adds all selected works when none are in the library", () => {
+  Object.assign(mocks.selection, {
+    selectionMode: true,
+    selected: new Map([["first", work("first")], ["second", work("second")]]),
+  });
+  action(render(), "quickAdd.add").props.onClick!();
+  expect(mocks.bulkRequest).toHaveBeenCalledWith({
+    count: 2,
+    onStarted: mocks.selection.exit,
+    works: [expect.objectContaining({ id: "first" }), expect.objectContaining({ id: "second" })],
+  });
+});
+
+it("filters already-in-library works directly when all matching pages are loaded for add all", () => {
+  mocks.hasNextPage = false;
+  mocks.pages = [{ items: [work("first"), work("second")], total: 2, hasMore: false }];
+  mocks.inLibrary.add("/second");
+  addAllAction(render()).onClick();
+  expect(mocks.bulkRequest).toHaveBeenCalledWith({
+    count: 1,
+    works: [expect.objectContaining({ id: "first" })],
+  });
+
+  mocks.bulkRequest.mockClear();
+  mocks.inLibrary.add("/first");
+  expect(addAllAction(render()).disabled).toBe(true);
+
+  mocks.inLibrary.clear();
+  addAllAction(render()).onClick();
+  expect(mocks.bulkRequest).toHaveBeenCalledWith({
+    count: 2,
+    works: [expect.objectContaining({ id: "first" }), expect.objectContaining({ id: "second" })],
+  });
 });
 
 it("disables adding when every selected work is already in the library", () => {
@@ -415,8 +461,8 @@ it("deletes selected server works through the confirmation dialog and exits sele
     kind: "server-works",
     title: "serverLibraryAdd.deleteSelectedConfirm",
     works: [
-      { identity: { pluginId: "plugin", novelPath: "/first" }, name: "first", source: { serverUrl: "http://server", workId: "first" } },
-      { identity: { pluginId: "plugin", novelPath: "/second" }, name: "second", source: { serverUrl: "http://server", workId: "second" } },
+      { identity: { pluginId: "plugin", novelId: "nid-first", novelPath: "/first" }, name: "first", source: { serverUrl: "http://server", workId: "first" } },
+      { identity: { pluginId: "plugin", novelId: "nid-second", novelPath: "/second" }, name: "second", source: { serverUrl: "http://server", workId: "second" } },
     ],
   });
   expect(mocks.selection.exit).not.toHaveBeenCalled();

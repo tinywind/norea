@@ -97,6 +97,16 @@ it("lists failed works with a Retry that adds only those works again", async () 
     { categoryIds: [], count: 2, server: "http://server", works: [work("b"), work("c")] }, t, expect.any(Function));
 });
 
+it("toasts only the skipped count when every work was already in the library", async () => {
+  const result: ServerLibraryAddResult = { added: 0, failed: [], pending: [], skipped: 3 };
+  mocks.enqueue.mockReturnValue({ id: "task", promise: Promise.resolve(result) });
+  startServerLibraryAdd({ categoryIds: [], count: 3, server: "http://server", works: [work("a"), work("b"), work("c")] }, t, queryClient);
+  await settle();
+  expect(mocks.show).toHaveBeenCalledWith(expect.objectContaining({
+    color: "ok", message: "serverLibraryAdd.skipped:3",
+  }));
+});
+
 it("stays quiet when the user cancels the task", async () => {
   mocks.enqueue.mockReturnValue({ id: "task", promise: Promise.reject(new DOMException("Task was cancelled.", "AbortError")) });
   startServerLibraryAdd({ categoryIds: [], count: 3, server: "http://server", works: [work("a")] }, t, queryClient);

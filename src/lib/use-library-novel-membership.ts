@@ -1,6 +1,9 @@
-import { useCallback, useMemo } from "react";
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { listLibraryNovelIdentities } from "../db/queries/novel";
+import {
+  listLibraryNovelIdentities,
+  type LibraryNovelIdentity,
+} from "../db/queries/novel";
 
 const LIBRARY_MEMBERSHIP_QUERY_KEY = [
   "novel",
@@ -8,32 +11,55 @@ const LIBRARY_MEMBERSHIP_QUERY_KEY = [
   "membership",
 ] as const;
 
-function libraryNovelIdentityKey(pluginId: string, path: string): string {
+function libraryNovelPathKey(pluginId: string, path: string): string {
   return JSON.stringify([pluginId, path]);
 }
 
-export function useLibraryNovelMembership(): (
+function libraryNovelSourceIdKey(
+  pluginId: string,
+  sourceNovelId: string,
+): string {
+  return JSON.stringify([pluginId, sourceNovelId.trim().toLowerCase()]);
+}
+
+export type LibraryNovelMembershipCheck = (
   pluginId: string,
   path: string,
-) => boolean {
+  sourceNovelId?: string | null,
+) => boolean;
+
+export function createLibraryNovelMembershipLookup(
+  identities: readonly LibraryNovelIdentity[],
+): LibraryNovelMembershipCheck {
+  const pathKeys = new Set<string>();
+  const sourceIdKeys = new Set<string>();
+  for (const { pluginId, path, sourceNovelId } of identities) {
+    pathKeys.add(libraryNovelPathKey(pluginId, path));
+    const normalizedSourceId = sourceNovelId?.trim();
+    if (normalizedSourceId) {
+      sourceIdKeys.add(libraryNovelSourceIdKey(pluginId, normalizedSourceId));
+    }
+  }
+
+  return (pluginId, path, sourceNovelId) => {
+    if (pathKeys.has(libraryNovelPathKey(pluginId, path))) return true;
+    const normalizedSourceId = sourceNovelId?.trim();
+    return Boolean(
+      normalizedSourceId &&
+        sourceIdKeys.has(libraryNovelSourceIdKey(pluginId, normalizedSourceId)),
+    );
+  };
+}
+
+export function useLibraryNovelMembership(): LibraryNovelMembershipCheck {
   const membership = useQuery({
     queryKey: LIBRARY_MEMBERSHIP_QUERY_KEY,
     queryFn: listLibraryNovelIdentities,
     staleTime: Infinity,
   });
-  const identityKeys = useMemo(
-    () =>
-      new Set(
-        (membership.data ?? []).map(({ pluginId, path }) =>
-          libraryNovelIdentityKey(pluginId, path),
-        ),
-      ),
-    [membership.data],
-  );
 
-  return useCallback(
-    (pluginId: string, path: string) =>
-      identityKeys.has(libraryNovelIdentityKey(pluginId, path)),
-    [identityKeys],
+  return useMemo(
+    () => createLibraryNovelMembershipLookup(membership.data ?? []),
+    [membership.data],
   );
 }

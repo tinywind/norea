@@ -285,13 +285,18 @@ export function BrowseServerTab({ active, onSelectionModeChange, selectionHeader
     ? t("serverLibraryAdd.gathering", { loaded: selection.gathering.loaded, total: selection.gathering.total })
     : t("serverLibraryAdd.selectionHint");
 
+  const allMatchingLoaded = works.hasNextPage === false && items.length >= matchingTotal;
+  const newLoadedWorks = allMatchingLoaded
+    ? items.filter(work => !isInLibrary(work.identity.pluginId, work.identity.novelPath, work.identity.novelId))
+    : null;
+  const addAllCount = newLoadedWorks ? newLoadedWorks.length : matchingTotal;
   const addAllMatching = {
-    label: t("serverLibraryAdd.addAll", { count: matchingTotal }),
-    disabled: !enabled || matchingTotal === 0,
-    onClick: () => bulkAdd.request({ count: matchingTotal, works: filter }),
+    label: t("serverLibraryAdd.addAll", { count: addAllCount }),
+    disabled: !enabled || addAllCount === 0,
+    onClick: () => bulkAdd.request({ count: addAllCount, works: newLoadedWorks ?? filter }),
   };
   const selectedWorks = [...selection.selected.values()];
-  const newWorks = selectedWorks.filter(work => !isInLibrary(work.identity.pluginId, work.identity.novelPath));
+  const newWorks = selectedWorks.filter(work => !isInLibrary(work.identity.pluginId, work.identity.novelPath, work.identity.novelId));
   const downloadAll = () => {
     if (newWorks.length > 0) {
       bulkAdd.request({ count: newWorks.length, downloadChaptersOf: selectedWorks, onStarted: selection.exit, works: newWorks });
@@ -438,7 +443,7 @@ export function BrowseServerTab({ active, onSelectionModeChange, selectionHeader
         }
       >
         {items.map(work => {
-          const inLibrary = isInLibrary(work.identity.pluginId, work.identity.novelPath);
+          const inLibrary = isInLibrary(work.identity.pluginId, work.identity.novelPath, work.identity.novelId);
           const selected = selection.selected.has(work.id);
           const categories = categoriesOf(work.identity.pluginId, work.identity.novelPath).map(formatUserCategoryName).join(", ");
           return (

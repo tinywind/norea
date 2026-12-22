@@ -1,9 +1,11 @@
 import { addNovelsToCategory } from "../../db/queries/category";
+import { listLibraryNovelIdentities } from "../../db/queries/novel";
 import type { TranslationKey } from "../../i18n";
-import { listAllServerWorks, openServerNovel, resolveServerNovelTarget, type ServerWorkFilter, type ServerWorkSummary } from "../../lib/content-sync/browse";
+import { listAllServerWorks, resolveServerNovelTarget, type ServerWorkFilter, type ServerWorkSummary } from "../../lib/content-sync/browse";
 import { registerContentDevice } from "../../lib/content-sync/device";
 import { describeError } from "../../lib/errors";
 import { taskScheduler, type TaskHandle } from "../../lib/tasks/scheduler";
+import { createLibraryNovelMembershipLookup } from "../../lib/use-library-novel-membership";
 import { useContentSyncStore } from "../../store/content-sync";
 import { addQuickAddTargetToLibrary } from "./use-quick-add";
 
@@ -62,11 +64,28 @@ export async function addServerWorksToLibrary({
   taskTitle,
   works,
 }: AddServerWorksOptions): Promise<ServerLibraryAddResult> {
-  const queue = [...new Map(works.map(work => [work.id, work])).values()];
+  const uniqueWorks = [...new Map(works.map(work => [work.id, work])).values()];
+  if (uniqueWorks.length === 0) {
+    return { added: 0, failed: [], pending: [], skipped: 0 };
+  }
+
+  const isInLibrary = createLibraryNovelMembershipLookup(await listLibraryNovelIdentities());
+  const queue: ServerWorkSummary[] = [];
+  let skipped = 0;
+  for (const work of uniqueWorks) {
+    if (isInLibrary(work.identity.pluginId, work.identity.novelPath, work.identity.novelId)) {
+      skipped += 1;
+    } else {
+      queue.push(work);
+    }
+  }
+  if (queue.length === 0) {
+    return { added: 0, failed: [], pending: [], skipped };
+  }
+
   const settled = new Set<string>();
   const failed: ServerLibraryAddFailure[] = [];
   let added = 0;
-  let skipped = 0;
   let next = 0;
   let done = 0;
   onProgress(0, queue.length);
@@ -77,7 +96,6 @@ export async function addServerWorksToLibrary({
       try {
         const target = await resolveServerNovelTarget(server, work);
         if (target.novel?.inLibrary) {
-          if (target.migrated) await openServerNovel(server, work);
           skipped += 1;
         } else {
           const novelId = await addQuickAddTargetToLibrary({ kind: "server", server, work }, taskTitle);
@@ -111,7 +129,7 @@ export interface ServerLibraryAddRequest {
 
 export function serverLibraryAddSummary(t: Translate, result: ServerLibraryAddResult): string {
   return [
-    t("serverLibraryAdd.added", { count: result.added }),
+    result.added > 0 || result.skipped === 0 ? t("serverLibraryAdd.added", { count: result.added }) : null,
     result.skipped > 0 ? t("serverLibraryAdd.skipped", { count: result.skipped }) : null,
     result.failed.length > 0 ? t("serverLibraryAdd.failedCount", { count: result.failed.length }) : null,
   ].filter(Boolean).join(" · ");

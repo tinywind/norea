@@ -108,6 +108,7 @@ export interface LibraryTagFilter {
 export interface LibraryNovelIdentity {
   pluginId: string;
   path: string;
+  sourceNovelId: string | null;
 }
 
 interface LibraryNovelPageFilter extends LibraryFilter {
