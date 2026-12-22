@@ -45,6 +45,7 @@ export function useLibrarySelection(
     repairNeededOnly,
     statuses,
     tags,
+    tagMatchMode,
   } = libraryFilter;
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(
     () => new Set(),
@@ -72,6 +73,7 @@ export function useLibrarySelection(
     repairNeededOnly,
     statusesKey,
     tagsKey,
+    tagMatchMode,
   ]);
 
   const invalidateLibraryCategories = useCallback(() => {

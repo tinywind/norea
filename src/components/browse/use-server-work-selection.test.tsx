@@ -19,7 +19,7 @@ const work = (id: string) => ({ id, novel: { name: id }, identity: { pluginId: "
 
 let root: Root;
 let selection: ReturnType<typeof useServerWorkSelection>;
-const EMPTY_FILTER: ServerWorkFilter = { categories: [], query: "", source: "", statuses: [], tags: [], uncategorized: false };
+const EMPTY_FILTER: ServerWorkFilter = { categories: [], query: "", source: "", statuses: [], tagMatch: "and", tags: [], uncategorized: false };
 let filter: ServerWorkFilter = { ...EMPTY_FILTER };
 
 function Probe() {
@@ -71,14 +71,14 @@ it("selects every matching work across unloaded pages, works in the library incl
     onPage(100, 250);
     return new Promise((resolve) => { finish = resolve; });
   });
-  filter = { categories: ["cat-1"], query: "saga", source: "source", statuses: ["Completed"], tags: ["Fantasy"], uncategorized: false };
+  filter = { categories: ["cat-1"], query: "saga", source: "source", statuses: ["Completed"], tagMatch: "or", tags: ["Fantasy", "Drama"], uncategorized: false };
   await render();
   await act(async () => selection.enter());
   await act(async () => selection.selectAll());
   expect(mocks.listAll).toHaveBeenCalledWith(
     "http://server",
     "device",
-    { categories: ["cat-1"], query: "saga", source: "source", statuses: ["Completed"], tags: ["Fantasy"], uncategorized: false },
+    { categories: ["cat-1"], query: "saga", source: "source", statuses: ["Completed"], tagMatch: "or", tags: ["Fantasy", "Drama"], uncategorized: false },
     expect.any(Function),
     expect.any(AbortSignal),
   );
@@ -102,7 +102,7 @@ it("discards a gather in flight and clears the selection when the filters change
   });
   await act(async () => selection.enter(work("a")));
   await act(async () => selection.selectAll());
-  filter = { ...EMPTY_FILTER, statuses: ["Ongoing"] };
+  filter = { ...EMPTY_FILTER, tagMatch: "or" };
   await render();
   expect(signal.aborted).toBe(true);
   expect(selection.selected.size).toBe(0);

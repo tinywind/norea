@@ -1,6 +1,11 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { isNovelStatus, type NovelStatusValue } from "../lib/plugins/types";
+import {
+  DEFAULT_TAG_MATCH_MODE,
+  normalizeTagMatchMode,
+  type TagMatchMode,
+} from "../lib/tag-filter";
 
 export type LibraryDisplayMode =
   | "compact"
@@ -95,6 +100,7 @@ interface LibraryState {
   repairNeededOnlyMode: boolean;
   selectedStatuses: NovelStatusValue[];
   selectedTags: string[];
+  tagMatchMode: TagMatchMode;
   incognitoMode: boolean;
   defaultChapterSort: DefaultChapterSort;
   checkIntervalHours: CheckIntervalHours;
@@ -125,6 +131,7 @@ interface LibraryState {
   toggleStatus: (status: NovelStatusValue) => void;
   setSelectedTags: (tags: readonly string[]) => void;
   toggleTag: (tag: string) => void;
+  setTagMatchMode: (mode: TagMatchMode) => void;
   clearFilters: () => void;
   setIncognitoMode: (incognitoMode: boolean) => void;
   setDefaultChapterSort: (defaultChapterSort: DefaultChapterSort) => void;
@@ -149,6 +156,7 @@ export const useLibraryStore = create<LibraryState>()(
       showContinueReading: true,
       continueReadingCollapsed: false,
       ...CLEARED_LIBRARY_FILTERS,
+      tagMatchMode: DEFAULT_TAG_MATCH_MODE,
       incognitoMode: false,
       defaultChapterSort: "asc",
       checkIntervalHours: DEFAULT_CHECK_INTERVAL_HOURS,
@@ -236,6 +244,8 @@ export const useLibraryStore = create<LibraryState>()(
           };
         });
       },
+      setTagMatchMode: (mode) =>
+        set({ tagMatchMode: normalizeTagMatchMode(mode) }),
       clearFilters: () => set(CLEARED_LIBRARY_FILTERS),
       setIncognitoMode: (incognitoMode) => set({ incognitoMode }),
       setDefaultChapterSort: (defaultChapterSort) =>
@@ -255,6 +265,7 @@ export const useLibraryStore = create<LibraryState>()(
           ...partial,
           selectedStatuses: sanitizeStatusList(partial.selectedStatuses),
           selectedTags: sanitizeTagList(partial.selectedTags),
+          tagMatchMode: normalizeTagMatchMode(partial.tagMatchMode),
         };
       },
       partialize: (state) => ({
@@ -273,6 +284,7 @@ export const useLibraryStore = create<LibraryState>()(
         repairNeededOnlyMode: state.repairNeededOnlyMode,
         selectedStatuses: state.selectedStatuses,
         selectedTags: state.selectedTags,
+        tagMatchMode: state.tagMatchMode,
         defaultCategoryId: state.defaultCategoryId,
         incognitoMode: state.incognitoMode,
         defaultChapterSort: state.defaultChapterSort,

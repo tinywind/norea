@@ -201,12 +201,12 @@ export function BrowseServerTab({ active, onSelectionModeChange, selectionHeader
   const novelsPerRow = useBrowseStore(state => state.serverNovelsPerRow);
   const isInLibrary = useLibraryNovelMembership();
   const installed = useInstalledPlugins(active && !!server);
-  const { categories, draft, query, source, statuses, tags, uncategorized } = useContentServerBrowseStore(
+  const { categories, draft, query, source, statuses, tagMatch, tags, uncategorized } = useContentServerBrowseStore(
     state => state.filtersByServer[server] ?? EMPTY_CONTENT_SERVER_BROWSE_FILTERS,
   );
   const filter = useMemo(
-    () => ({ categories, query, source, statuses, tags, uncategorized }),
-    [categories, query, source, statuses, tags, uncategorized],
+    () => ({ categories, query, source, statuses, tagMatch, tags, uncategorized }),
+    [categories, query, source, statuses, tagMatch, tags, uncategorized],
   );
   const setFilters = useContentServerBrowseStore(state => state.setFilters);
   const device = useQuery({
@@ -218,7 +218,7 @@ export function BrowseServerTab({ active, onSelectionModeChange, selectionHeader
   const enabled = active && !!server && !!device.data;
   const catalogFilters = useQuery({
     meta: { errorPresentation: "inline" },
-    queryKey: ["content-server", server, "filters", query, source, statuses, categories, uncategorized, tags],
+    queryKey: ["content-server", server, "filters", query, source, statuses, categories, uncategorized, tags, tagMatch],
     queryFn: ({ signal }) => listServerCatalogFilters(server, device.data!, filter, signal),
     enabled,
     placeholderData: previous => previous,
@@ -226,7 +226,7 @@ export function BrowseServerTab({ active, onSelectionModeChange, selectionHeader
   });
   const works = useInfiniteQuery({
     meta: { errorPresentation: "inline" },
-    queryKey: ["content-server", server, "browse", query, source, statuses, categories, uncategorized, tags],
+    queryKey: ["content-server", server, "browse", query, source, statuses, categories, uncategorized, tags, tagMatch],
     initialPageParam: 0,
     queryFn: ({ pageParam, signal }) => listServerWorks(server, device.data!, filter, { offset: pageParam, signal }),
     getNextPageParam: (last, _pages, offset) => last.hasMore ? offset + last.items.length : undefined,

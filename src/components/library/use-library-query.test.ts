@@ -5,7 +5,8 @@ import { notifyChapterDownloadsSettled } from "../../lib/tasks/chapter-download-
 const harness = vi.hoisted(() => ({
   effects: [] as Array<() => void | (() => void)>,
   client: undefined as QueryClient | undefined,
-  infiniteOptions: [] as Array<{ placeholderData?: unknown }>,
+  infiniteOptions: [] as Array<{ placeholderData?: unknown; queryKey?: unknown[] }>,
+  queryOptions: [] as Array<{ queryKey?: unknown[] }>,
 }));
 vi.mock("react", async (importOriginal) => ({
   ...await importOriginal<typeof import("react")>(),
@@ -17,8 +18,11 @@ vi.mock("react", async (importOriginal) => ({
 vi.mock("@tanstack/react-query", async (importOriginal) => ({
   ...await importOriginal<typeof import("@tanstack/react-query")>(),
   useQueryClient: () => harness.client,
-  useQuery: () => ({}),
-  useInfiniteQuery: (options: { placeholderData?: unknown }) => {
+  useQuery: (options: { queryKey?: unknown[] }) => {
+    harness.queryOptions.push(options);
+    return {};
+  },
+  useInfiniteQuery: (options: { placeholderData?: unknown; queryKey?: unknown[] }) => {
     harness.infiniteOptions.push(options);
     return { data: { pages: [] } };
   },
@@ -31,6 +35,8 @@ const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   harness.effects.length = 0;
+  harness.infiniteOptions.length = 0;
+  harness.queryOptions.length = 0;
   harness.client?.clear();
 });
 
@@ -89,6 +95,42 @@ it("keeps the current grid while a filter change loads, so cards are not remount
   harness.client = new QueryClient();
   useLibraryQuery(true, { categoryId: 2 }, "nameAsc");
   expect(harness.infiniteOptions.at(-1)?.placeholderData).toBe(keepPreviousData);
+});
+
+it("includes tagMatchMode in novel, summary, status filter, and tag filter query keys", () => {
+  harness.client = new QueryClient();
+  useLibraryQuery(
+    true,
+    { categoryId: 2, statuses: ["Ongoing"], tagMatchMode: "or", tags: ["Fantasy", "Drama"] },
+    "nameAsc",
+  );
+  expect(harness.infiniteOptions.at(-1)?.queryKey).toEqual([
+    "novel",
+    "library",
+    {
+      categoryId: 2,
+      limit: 100,
+      sortOrder: "nameAsc",
+      statuses: ["Ongoing"],
+      tagMatchMode: "or",
+      tags: ["Fantasy", "Drama"],
+    },
+  ]);
+  const statusQuery = harness.queryOptions.find(
+    (option) => Array.isArray(option.queryKey) && option.queryKey[2] === "statuses",
+  );
+  const tagQuery = harness.queryOptions.find(
+    (option) => Array.isArray(option.queryKey) && option.queryKey[2] === "tags",
+  );
+  expect(statusQuery?.queryKey?.[3]).toMatchObject({
+    tagMatchMode: "or",
+    tags: ["Fantasy", "Drama"],
+  });
+  expect(tagQuery?.queryKey?.[3]).toMatchObject({
+    statuses: ["Ongoing"],
+    tagMatchMode: "or",
+    tags: ["Fantasy", "Drama"],
+  });
 });
 
 it("refreshes library tags at most once a second while 1000 downloads settle, and again after the last", async () => {

@@ -39,10 +39,19 @@ export function LibraryQuickFilters({
 }: LibraryQuickFiltersProps) {
   const { t } = useTranslation();
   const flags = useLibraryFilterFlags(counts);
-  const { selectedStatuses, selectedTags, toggleStatus, toggleTag } = useLibraryStore(
+  const {
+    selectedStatuses,
+    selectedTags,
+    setTagMatchMode,
+    tagMatchMode,
+    toggleStatus,
+    toggleTag,
+  } = useLibraryStore(
     useShallow((s) => ({
       selectedStatuses: s.selectedStatuses,
       selectedTags: s.selectedTags,
+      setTagMatchMode: s.setTagMatchMode,
+      tagMatchMode: s.tagMatchMode,
       toggleStatus: s.toggleStatus,
       toggleTag: s.toggleTag,
     })),
@@ -106,6 +115,27 @@ export function LibraryQuickFilters({
             {canonicalNovelStatusLabel(status, t)}
           </ChipButton>
         ))}
+        {selectedTags.length >= 2 ? (
+          <ChipButton
+            aria-label={t(
+              tagMatchMode === "or"
+                ? "library.tagFilters.switchToAnd"
+                : "library.tagFilters.switchToOr",
+            )}
+            className="norea-library-chip"
+            key="tag-match-mode"
+            onClick={() =>
+              setTagMatchMode(tagMatchMode === "or" ? "and" : "or")
+            }
+            tone="accent"
+          >
+            {t(
+              tagMatchMode === "or"
+                ? "library.tagFilters.quickOr"
+                : "library.tagFilters.quickAnd",
+            )}
+          </ChipButton>
+        ) : null}
         {selectedTags.map((tag) => (
           <ChipButton
             className="norea-library-chip"

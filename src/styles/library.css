@@ -315,6 +315,19 @@
   margin-bottom: var(--norea-space-1);
 }
 
+.norea-library-tag-header {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--norea-space-2);
+  justify-content: space-between;
+  margin-bottom: var(--norea-space-2);
+}
+
+.norea-library-tag-header .norea-library-option-group-label {
+  margin-bottom: 0;
+}
+
 .norea-library-tag-selected {
   display: flex;
   flex-wrap: wrap;

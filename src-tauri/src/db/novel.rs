@@ -161,6 +161,14 @@ pub struct LibraryNovelDto {
     pub categories: Vec<LibraryNovelCategoryDto>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LibraryTagMatchModeDto {
+    #[default]
+    And,
+    Or,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryFilterDto {
@@ -184,6 +192,8 @@ pub struct LibraryFilterDto {
     pub statuses: Option<Vec<String>>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub tag_match_mode: Option<LibraryTagMatchModeDto>,
     #[serde(default)]
     pub sort_order: Option<String>,
     #[serde(default)]
@@ -901,25 +911,55 @@ fn build_library_filter_conditions(
         ));
     }
     let mut seen_tags = HashSet::new();
+    let mut tags: Vec<String> = Vec::new();
     for raw_tag in filter.tags.iter().flatten() {
         let cleaned = raw_tag.trim().trim_start_matches('#').trim();
         if cleaned.is_empty() || !seen_tags.insert(cleaned.to_lowercase()) {
             continue;
         }
-        let p = add_param(params, SqlParam::Text(cleaned.to_string()));
-        conditions.push(format!(
-            "EXISTS ( \
-               WITH RECURSIVE tag_split(raw_tok, rest) AS ( \
-                 SELECT '', replace(replace(replace(replace(replace(COALESCE({EFFECTIVE_NOVEL_GENRES_SQL}, ''), '|', ','), char(13), ' '), char(10), ' '), char(9), ' '), ' #', ',') || ',' \
-                 UNION ALL \
-                 SELECT trim(substr(rest, 1, instr(rest, ',') - 1)), substr(rest, instr(rest, ',') + 1) \
-                 FROM tag_split WHERE instr(rest, ',') > 0 \
-               ) \
-               SELECT 1 FROM tag_split \
-               WHERE trim(ltrim(trim(raw_tok), '#')) <> '' \
-                 AND trim(ltrim(trim(raw_tok), '#')) = {p} COLLATE NOCASE \
-             )"
-        ));
+        tags.push(cleaned.to_string());
+    }
+    if !tags.is_empty() {
+        match filter.tag_match_mode.unwrap_or_default() {
+            LibraryTagMatchModeDto::And => {
+                for tag in tags {
+                    let p = add_param(params, SqlParam::Text(tag));
+                    conditions.push(format!(
+                        "EXISTS ( \
+                           WITH RECURSIVE tag_split(raw_tok, rest) AS ( \
+                             SELECT '', replace(replace(replace(replace(replace(COALESCE({EFFECTIVE_NOVEL_GENRES_SQL}, ''), '|', ','), char(13), ' '), char(10), ' '), char(9), ' '), ' #', ',') || ',' \
+                             UNION ALL \
+                             SELECT trim(substr(rest, 1, instr(rest, ',') - 1)), substr(rest, instr(rest, ',') + 1) \
+                             FROM tag_split WHERE instr(rest, ',') > 0 \
+                           ) \
+                           SELECT 1 FROM tag_split \
+                           WHERE trim(ltrim(trim(raw_tok), '#')) <> '' \
+                             AND trim(ltrim(trim(raw_tok), '#')) = {p} COLLATE NOCASE \
+                         )"
+                    ));
+                }
+            }
+            LibraryTagMatchModeDto::Or => {
+                let placeholders: Vec<String> = tags
+                    .into_iter()
+                    .map(|tag| add_param(params, SqlParam::Text(tag)))
+                    .collect();
+                conditions.push(format!(
+                    "EXISTS ( \
+                       WITH RECURSIVE tag_split(raw_tok, rest) AS ( \
+                         SELECT '', replace(replace(replace(replace(replace(COALESCE({EFFECTIVE_NOVEL_GENRES_SQL}, ''), '|', ','), char(13), ' '), char(10), ' '), char(9), ' '), ' #', ',') || ',' \
+                         UNION ALL \
+                         SELECT trim(substr(rest, 1, instr(rest, ',') - 1)), substr(rest, instr(rest, ',') + 1) \
+                         FROM tag_split WHERE instr(rest, ',') > 0 \
+                       ) \
+                       SELECT 1 FROM tag_split \
+                       WHERE trim(ltrim(trim(raw_tok), '#')) <> '' \
+                         AND trim(ltrim(trim(raw_tok), '#')) COLLATE NOCASE IN ({}) \
+                     )",
+                    placeholders.join(", ")
+                ));
+            }
+        }
     }
 
     conditions
@@ -1377,6 +1417,9 @@ pub async fn list_library_tag_filters_in_conn(
     filter: &LibraryFilterDto,
 ) -> Result<Vec<LibraryTagFilterDto>, String> {
     let mut stripped = filter.clone();
+    if stripped.tag_match_mode.unwrap_or_default() == LibraryTagMatchModeDto::Or {
+        stripped.tags = None;
+    }
     stripped.sort_order = None;
     stripped.limit = None;
     let mut params = Vec::new();
@@ -3412,6 +3455,132 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(by_tags, vec![2]);
+
+        let by_tags_explicit_and = list_library_novel_ids_in_conn(
+            &mut conn,
+            &LibraryFilterDto {
+                tags: Some(vec!["Romance".to_string(), "Action".to_string()]),
+                tag_match_mode: Some(LibraryTagMatchModeDto::And),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_tags_explicit_and, vec![2]);
+
+        let by_tags_or = list_library_novel_ids_in_conn(
+            &mut conn,
+            &LibraryFilterDto {
+                tags: Some(vec!["Mystery".to_string(), "Action".to_string()]),
+                tag_match_mode: Some(LibraryTagMatchModeDto::Or),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_tags_or, vec![1, 2]);
+
+        let by_single_tag_and = list_library_novel_ids_in_conn(
+            &mut conn,
+            &LibraryFilterDto {
+                tags: Some(vec!["drama".to_string()]),
+                tag_match_mode: Some(LibraryTagMatchModeDto::And),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let by_single_tag_or = list_library_novel_ids_in_conn(
+            &mut conn,
+            &LibraryFilterDto {
+                tags: Some(vec!["drama".to_string()]),
+                tag_match_mode: Some(LibraryTagMatchModeDto::Or),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_single_tag_and, vec![3, 4]);
+        assert_eq!(by_single_tag_or, vec![3, 4]);
+
+        let by_empty_tags_or = list_library_novel_ids_in_conn(
+            &mut conn,
+            &LibraryFilterDto {
+                tags: Some(vec![]),
+                tag_match_mode: Some(LibraryTagMatchModeDto::Or),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_empty_tags_or, vec![1, 2, 3, 4]);
+
+        let and_tag_facet = list_library_tag_filters_in_conn(
+            &mut conn,
+            &LibraryFilterDto {
+                tags: Some(vec!["Mystery".to_string()]),
+                tag_match_mode: Some(LibraryTagMatchModeDto::And),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            and_tag_facet,
+            vec![
+                LibraryTagFilterDto {
+                    tag: "Mystery".to_string(),
+                    total_novels: 1,
+                },
+                LibraryTagFilterDto {
+                    tag: "Romance".to_string(),
+                    total_novels: 1,
+                },
+            ]
+        );
+
+        let or_tag_facet = list_library_tag_filters_in_conn(
+            &mut conn,
+            &LibraryFilterDto {
+                tags: Some(vec!["Mystery".to_string()]),
+                tag_match_mode: Some(LibraryTagMatchModeDto::Or),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(or_tag_facet.contains(&LibraryTagFilterDto {
+            tag: "Action".to_string(),
+            total_novels: 1,
+        }));
+        assert!(or_tag_facet.contains(&LibraryTagFilterDto {
+            tag: "Drama".to_string(),
+            total_novels: 2,
+        }));
+
+        let status_counts_or = list_library_status_filters_in_conn(
+            &mut conn,
+            &LibraryFilterDto {
+                tags: Some(vec!["Mystery".to_string(), "Action".to_string()]),
+                tag_match_mode: Some(LibraryTagMatchModeDto::Or),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            status_counts_or,
+            vec![
+                LibraryStatusFilterDto {
+                    status: "Completed".to_string(),
+                    total_novels: 1,
+                },
+                LibraryStatusFilterDto {
+                    status: "On Hiatus".to_string(),
+                    total_novels: 1,
+                },
+            ]
+        );
 
         let check_list = list_novels_for_update_check_in_conn(&mut conn, Some(&[1]))
             .await

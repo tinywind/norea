@@ -107,6 +107,7 @@ export function useLibraryQuery(
       localOnly: libraryFilter.localOnly,
       completedOnly: libraryFilter.completedOnly,
       tags: libraryFilter.tags,
+      tagMatchMode: libraryFilter.tagMatchMode,
     }),
     [
       libraryFilter.categoryId,
@@ -116,6 +117,7 @@ export function useLibraryQuery(
       libraryFilter.repairNeededOnly,
       libraryFilter.search,
       libraryFilter.sourceId,
+      libraryFilter.tagMatchMode,
       libraryFilter.tags,
       libraryFilter.unreadOnly,
     ],

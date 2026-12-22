@@ -135,7 +135,7 @@ it("gathers every work of a listing when the task starts", async () => {
     return [work("a"), work("b")];
   });
   const retry = vi.fn();
-  const filter = { categories: [], query: "Book", source: "source", statuses: ["Completed"] as const, tags: [], uncategorized: false };
+  const filter = { categories: [], query: "Book", source: "source", statuses: ["Completed"] as const, tagMatch: "and" as const, tags: [], uncategorized: false };
   enqueueServerLibraryAdd({ categoryIds: [], count: 2, server: "http://server", works: filter }, t, retry);
   const taskContext = context();
   await expect(enqueuedSpec().run(taskContext)).resolves.toEqual({ added: 2, failed: [], pending: [], skipped: 0 });

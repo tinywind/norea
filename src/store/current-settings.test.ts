@@ -225,4 +225,22 @@ describe("library entry preferences", () => {
     useLibraryStore.getState().setUnreadOnlyMode(true);
     expect(useLibraryStore.getState()).toMatchObject({ unreadOnlyMode: true, completedOnlyMode: false });
   });
+
+  it("persists tag match mode and defaults safely to and when absent or invalid", async () => {
+    useLibraryStore.getState().setTagMatchMode("or");
+    const saved = storageHarness.values.get("norea-library-settings")!;
+    expect(JSON.parse(saved).state.tagMatchMode).toBe("or");
+
+    useLibraryStore.setState({ tagMatchMode: "and" });
+    storageHarness.values.set("norea-library-settings", saved);
+    await useLibraryStore.persist.rehydrate();
+    expect(useLibraryStore.getState().tagMatchMode).toBe("or");
+
+    storageHarness.values.set(
+      "norea-library-settings",
+      JSON.stringify({ version: 0, state: { tagMatchMode: "invalid" } }),
+    );
+    await useLibraryStore.persist.rehydrate();
+    expect(useLibraryStore.getState().tagMatchMode).toBe("and");
+  });
 });

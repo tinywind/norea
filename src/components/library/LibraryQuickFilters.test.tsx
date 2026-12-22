@@ -74,6 +74,7 @@ afterEach(async () => {
 
 beforeEach(() => {
   useLibraryStore.getState().clearFilters();
+  useLibraryStore.getState().setTagMatchMode("and");
   onToggleSelection.mockClear();
   onClearSource.mockClear();
 });
@@ -99,8 +100,29 @@ it.each([en, ko])("shows active extra flags, source, status, and tag chips and o
   expect(chip(strings["novel.status.completed"])[0]!.props.selected).toBe(true);
   expect(chip("Romance")[0]!.props.selected).toBe(true);
   expect(chip(strings["common.clear"])).toHaveLength(1);
+  expect(chip(strings["library.tagFilters.quickAnd"])).toHaveLength(0);
   (chip("Source A")[0]!.props.onClick as () => void)();
   expect(onClearSource).toHaveBeenCalledOnce();
+});
+
+it.each([en, ko])("shows and toggles the quick AND/OR tag match chip when multiple tags are selected", async (strings) => {
+  locale.strings = strings;
+  useLibraryStore.getState().setSelectedTags(["Fantasy", "Romance"]);
+  const chip = await render();
+  expect(chip(strings["library.tagFilters.quickAnd"])).toHaveLength(1);
+  expect(chip(strings["library.tagFilters.quickOr"])).toHaveLength(0);
+
+  await harness!.run(() => {
+    (chip(strings["library.tagFilters.quickAnd"])[0]!.props.onClick as () => void)();
+  });
+  expect(useLibraryStore.getState().tagMatchMode).toBe("or");
+  expect(useLibraryStore.getState().selectedTags).toEqual(["Fantasy", "Romance"]);
+  expect(chip(strings["library.tagFilters.quickOr"])).toHaveLength(1);
+
+  await harness!.run(() => {
+    (chip(strings["library.tagFilters.quickOr"])[0]!.props.onClick as () => void)();
+  });
+  expect(useLibraryStore.getState().tagMatchMode).toBe("and");
 });
 
 it("offers selection directly beside the filters and reports its active and unavailable states", async () => {
