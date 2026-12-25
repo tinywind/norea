@@ -239,11 +239,12 @@ export function SiteBrowserOverlay() {
             block.scopeKey === expectedScopeKey &&
             block.revision === expectedRevision,
         );
-      // Authentication can redirect to a new hostname. Only a real request to
-      // the blocked scope can release it; with no queued work, wait for that request.
+      // Authentication can redirect to a new hostname. When queued work exists,
+      // retry a single canary request; when idle, clear the pause so the next
+      // real request checks access naturally without leaving a stuck banner.
       if (
         !currentBlock ||
-        !taskScheduler.beginSourceAccessVerification(expectedScopeKey, { waitForTask: true })
+        !taskScheduler.beginSourceAccessVerification(expectedScopeKey, { clearIfIdle: true })
       ) {
         return false;
       }
@@ -560,6 +561,9 @@ export function SiteBrowserOverlay() {
     displayedOrigin !== null &&
     sourceAccessContext !== null;
 
+  const hasQueuedSourceWork = sourceAccessContext
+    ? taskScheduler.hasQueuedSourceAccessWork(sourceAccessContext.scopeKey)
+    : false;
   const pageHost = siteHost(currentObservation?.url ?? currentUrl);
   const closeLabel = sourceAccessContext
     ? t("sourceAccess.closeKeepPaused")
@@ -667,7 +671,11 @@ export function SiteBrowserOverlay() {
               }
               variant="subtle"
             >
-              {t("sourceAccess.forceStopAndContinue")}
+              {t(
+                hasQueuedSourceWork
+                  ? "sourceAccess.forceStopAndContinue"
+                  : "sourceAccess.dismissBlock",
+              )}
             </Button>
             <Button
               variant="default"

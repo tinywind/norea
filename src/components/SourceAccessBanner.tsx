@@ -48,8 +48,9 @@ export function SourceAccessBannerGroup({ entries }: {
       ? `${label} (${block.sourceId})` : label;
     const verifying = block.verificationTaskId !== undefined;
     const canOpenVerification = taskScheduler.canOpenSourceAccessBrowser(block.scopeKey);
+    const hasQueuedWork = taskScheduler.hasQueuedSourceAccessWork(block.scopeKey);
     return {
-      block, sourceLabel, verifying, canOpenVerification,
+      block, sourceLabel, verifying, canOpenVerification, hasQueuedWork,
       verifyDisabled: browserVisible || verifying || !canOpenVerification,
     };
   });
@@ -117,14 +118,19 @@ export function SourceAccessBannerGroup({ entries }: {
             <VerifyIcon />
           </IconButton>
         )}
-        <OverflowMenu items={members.flatMap(member => [
-          { label: grouped ? `${member.sourceLabel} · ${t("sourceAccess.verifyAndResume")}` : t("sourceAccess.verifyAndResume"),
-            disabled: member.verifyDisabled,
-            onClick: () => applySourceAccessBrowserOutcome(taskScheduler, member.block, "verify") },
-          { label: grouped ? `${member.sourceLabel} · ${t("sourceAccess.forceStopAndContinue")}` : t("sourceAccess.forceStopAndContinue"),
-            danger: true,
-            onClick: () => cancelSourceAccessWait(member.block.scopeKey, member.block.revision) },
-        ])} label={t("downloads.queue.verifyOptions", { source: sourceLabel })} />
+        <OverflowMenu items={members.flatMap(member => {
+          const skipLabel = member.hasQueuedWork
+            ? t("sourceAccess.forceStopAndContinue")
+            : t("sourceAccess.dismissBlock");
+          return [
+            { label: grouped ? `${member.sourceLabel} · ${t("sourceAccess.verifyAndResume")}` : t("sourceAccess.verifyAndResume"),
+              disabled: member.verifyDisabled,
+              onClick: () => applySourceAccessBrowserOutcome(taskScheduler, member.block, "verify") },
+            { label: grouped ? `${member.sourceLabel} · ${skipLabel}` : skipLabel,
+              danger: true,
+              onClick: () => cancelSourceAccessWait(member.block.scopeKey, member.block.revision) },
+          ];
+        })} label={t("downloads.queue.verifyOptions", { source: sourceLabel })} />
       </div>
     </section>
   );

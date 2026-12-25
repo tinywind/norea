@@ -304,6 +304,19 @@ export class SourceAccessGate {
     this.blocks.delete(scopeKey);
   }
 
+  clearOrdinaryBlocks(): SourceAccessBlock[] {
+    const cleared: SourceAccessBlock[] = [];
+    for (const [scopeKey, block] of [...this.blocks.entries()]) {
+      if (block.rangeId !== undefined) continue;
+      this.blocks.delete(scopeKey);
+      cleared.push({
+        ...block,
+        challenge: { ...block.challenge },
+      });
+    }
+    return cleared;
+  }
+
   clearMismatchedOriginBlocks(
     sourceId: string,
     currentBaseUrl: string,

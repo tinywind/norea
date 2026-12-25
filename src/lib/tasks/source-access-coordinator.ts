@@ -1,4 +1,9 @@
+import { getChapterById } from "../../db/queries/chapter";
+import { getNovelById, listLibraryNovelPage } from "../../db/queries/novel";
+import { normalizeChapterContentType } from "../chapter-content";
+import { subscribePluginVpnRouteChanges } from "../plugin-vpn";
 import { getPluginBaseUrl } from "../plugins/base-url";
+import { validateChapterAcquisitionPlan } from "../plugins/chapter-acquisition";
 import { subscribePluginInputChanges } from "../plugins/inputs";
 import { pluginManager } from "../plugins/manager";
 import {
@@ -6,12 +11,14 @@ import {
   sourceAccessScopeKey,
 } from "../plugins/source-access";
 import { SourceAccessErrorCodes, type Plugin } from "../plugins/types";
+import { isTauriRuntime } from "../tauri-runtime";
 import {
   useSiteBrowserStore,
   type SiteBrowserOutcome,
 } from "../../store/site-browser";
 import { downloadRecovery } from "./download-recovery";
 import { enqueueSourceAccessBrowserTask } from "./source-tasks";
+import { normalizedSourceAccessUrl } from "./source-access-gate";
 import {
   taskScheduler,
   type SourceAccessBlock,
@@ -33,7 +40,7 @@ interface SourceAccessPersistenceScheduler {
 }
 
 interface SourceAccessOutcomeScheduler {
-  beginSourceAccessVerification: (scopeKey: string, options?: { waitForTask?: boolean }) => boolean;
+  beginSourceAccessVerification: (scopeKey: string, options?: { clearIfIdle?: boolean }) => boolean;
   getSnapshot: () => Pick<TaskSnapshot, "sourceAccessBlocks">;
   keepSourceAccessBlocked: (scopeKey: string) => boolean;
 }
@@ -69,12 +76,149 @@ function challengeUrlForPersistence(value: string): {
   };
 }
 
+const PERSISTED_ORIGIN_TASK_KEY_PATTERN =
+  /^(chapter\.download|novel):([a-z0-9]+(?:-[a-z0-9]+)*):([1-9]\d*)$/;
+
 function persistedOriginTaskKey(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const key = value.trim();
-  return /^chapter\.download:[a-z0-9]+(?:-[a-z0-9]+)*:[1-9]\d*$/.test(key)
-    ? key
-    : undefined;
+  return PERSISTED_ORIGIN_TASK_KEY_PATTERN.test(key) ? key : undefined;
+}
+
+function isOriginRootUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.pathname === "/" && url.search === "" && url.hash === "";
+  } catch {
+    return false;
+  }
+}
+
+function acceptSameScopeSubpageUrl(
+  candidate: string | null | undefined,
+  block: Pick<SourceAccessBlock, "scopeKey" | "sourceId">,
+): string | null {
+  if (!candidate) return null;
+  const normalized = normalizedSourceAccessUrl(
+    candidate,
+    block.scopeKey,
+    block.sourceId,
+  );
+  if (!normalized || isOriginRootUrl(normalized)) return null;
+  return normalized;
+}
+
+function resolvePluginPathUrl(
+  plugin: Pick<Plugin, "id" | "getBaseUrl"> & Partial<Pick<Plugin, "resolveUrl">>,
+  path: string,
+  isNovel: boolean,
+): string | null {
+  const candidates: string[] = [];
+  if (plugin.resolveUrl) {
+    try {
+      const resolved = plugin.resolveUrl(path, isNovel);
+      if (resolved) candidates.push(resolved);
+    } catch {
+      // Fall back to resolving the raw path against the plugin base URL.
+    }
+  }
+  candidates.push(path);
+  let baseUrl: string;
+  try {
+    baseUrl = getPluginBaseUrl(plugin);
+  } catch {
+    return null;
+  }
+  for (const candidate of candidates) {
+    try {
+      return new URL(candidate).href;
+    } catch {
+      try {
+        return new URL(candidate, baseUrl).href;
+      } catch {
+        continue;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Rebuilds a real work/chapter verification URL for a persisted block whose
+ * challenge URL was redacted to the site origin and has no queued tasks.
+ */
+export async function resolveRedactedSourceAccessFallbackUrl(
+  block: SourceAccessBlock,
+): Promise<string | null> {
+  if (!block.challengeUrlRedacted || block.rangeId !== undefined || !isTauriRuntime()) {
+    return null;
+  }
+  try {
+    let plugin = pluginManager.getPlugin(block.sourceId);
+    if (!plugin) {
+      await pluginManager.loadInstalledFromDb();
+      plugin = pluginManager.getPlugin(block.sourceId);
+    }
+    if (!plugin) return null;
+
+    const originMatch = block.originTaskKey
+      ? PERSISTED_ORIGIN_TASK_KEY_PATTERN.exec(block.originTaskKey)
+      : null;
+    if (originMatch && originMatch[2] === block.sourceId) {
+      const targetId = Number(originMatch[3]);
+      if (originMatch[1] === "chapter.download") {
+        const chapter = await getChapterById(targetId, "committed");
+        if (chapter && !chapter.path.startsWith("norea-folder:")) {
+          let chapterUrl: string | null = null;
+          if (typeof plugin.getChapterAcquisitionPlan === "function") {
+            try {
+              const plan = validateChapterAcquisitionPlan(
+                plugin.getChapterAcquisitionPlan(
+                  chapter.path,
+                  normalizeChapterContentType(
+                    chapter.sourceContentType ?? chapter.contentType,
+                  ),
+                ),
+              );
+              if (plan.type === "page") chapterUrl = plan.url;
+            } catch {
+              // Fall back to resolving chapter.path below.
+            }
+          }
+          const accepted = acceptSameScopeSubpageUrl(
+            chapterUrl ?? resolvePluginPathUrl(plugin, chapter.path, false),
+            block,
+          );
+          if (accepted) return accepted;
+        }
+      } else if (originMatch[1] === "novel") {
+        const novel = await getNovelById(targetId, "committed");
+        if (novel && !novel.isLocal && !novel.path.startsWith("norea-folder:")) {
+          const accepted = acceptSameScopeSubpageUrl(
+            resolvePluginPathUrl(plugin, novel.path, true),
+            block,
+          );
+          if (accepted) return accepted;
+        }
+      }
+    }
+
+    const page = await listLibraryNovelPage(
+      { sourceId: block.sourceId, limit: 5, sortOrder: "lastUpdatedDesc" },
+      "committed",
+    );
+    for (const novel of page.novels) {
+      if (novel.isLocal || novel.path.startsWith("norea-folder:")) continue;
+      const accepted = acceptSameScopeSubpageUrl(
+        resolvePluginPathUrl(plugin, novel.path, true),
+        block,
+      );
+      if (accepted) return accepted;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function persistedSourceAccessBlock(value: unknown): SourceAccessBlock | null {
@@ -292,6 +436,18 @@ export function reconcileInstalledPluginSourceOrigins(
   }
 }
 
+/**
+ * Clears stale ordinary source-access blocks when the foreground browsing VPN
+ * route switches to a different profile or toggles between VPN and direct access.
+ */
+export function reconcilePluginVpnRouteChange(): number {
+  const cleared = taskScheduler.clearOrdinarySourceAccessBlocks(
+    "plugin VPN route changed",
+  );
+  closeBrowserForClearedBlocks(cleared);
+  return cleared.length;
+}
+
 export function initializeSourceAccessCoordinator(): void {
   if (stopSourceAccessPersistence) return;
   stopSourceAccessPersistence = startSourceAccessPersistence();
@@ -302,9 +458,13 @@ export function initializeSourceAccessCoordinator(): void {
   const stopPluginsLoaded = pluginManager.subscribePluginsLoaded((plugins) => {
     reconcileInstalledPluginSourceOrigins(plugins);
   });
+  const stopVpnRouteChanges = subscribePluginVpnRouteChanges(() => {
+    reconcilePluginVpnRouteChange();
+  });
   stopPluginOriginListeners = () => {
     stopInputChanges();
     stopPluginsLoaded();
+    stopVpnRouteChanges();
   };
   reconcileInstalledPluginSourceOrigins(pluginManager.list());
 }
@@ -343,7 +503,7 @@ export function applySourceAccessBrowserOutcome(
     return scheduler.keepSourceAccessBlocked(block.scopeKey);
   }
   if (current.verificationRequested || current.verificationTaskId) return true;
-  return scheduler.beginSourceAccessVerification(block.scopeKey, { waitForTask: true });
+  return scheduler.beginSourceAccessVerification(block.scopeKey, { clearIfIdle: true });
 }
 
 let activeSourceAccessBrowserTaskId: string | null = null;
@@ -418,15 +578,39 @@ export async function openSourceAccessBrowser(
       return false;
     }
 
+    let browserUrl = target.url;
+    let activeBlock = current;
+    if (current.challengeUrlRedacted && isOriginRootUrl(browserUrl)) {
+      const fallbackUrl = await resolveRedactedSourceAccessFallbackUrl(current);
+      const latestCurrent = taskScheduler
+        .getSnapshot()
+        .sourceAccessBlocks.find(
+          (candidate) =>
+            candidate.scopeKey === target.scopeKey &&
+            candidate.revision === target.revision,
+        );
+      if (
+        options.isRequestCurrent?.() === false ||
+        !latestCurrent ||
+        activeSourceAccessBrowserTaskId ||
+        useSiteBrowserStore.getState().visible ||
+        !taskScheduler.canOpenSourceAccessBrowser(target.scopeKey)
+      ) {
+        return false;
+      }
+      activeBlock = latestCurrent;
+      if (fallbackUrl) browserUrl = fallbackUrl;
+    }
+
     const resolvedBlock: SourceAccessBlock = {
-      ...current,
-      challenge: { ...current.challenge, url: target.url },
+      ...activeBlock,
+      challenge: { ...activeBlock.challenge, url: browserUrl },
     };
     const sourceId = target.sourceId;
     const sourceName = options.sourceName.trim() || sourceId;
     const handle = enqueueSourceAccessBrowserTask(
       {
-        getBaseUrl: () => target.url,
+        getBaseUrl: () => browserUrl,
         id: sourceId,
         name: sourceName,
       },

@@ -17,6 +17,7 @@ vi.mock("../lib/tasks/hooks", () => ({
 vi.mock("../lib/tasks/scheduler", () => ({
   taskScheduler: {
     canOpenSourceAccessBrowser: (scopeKey: string) => mocks.canVerifyByScope.get(scopeKey) ?? mocks.canVerify,
+    hasQueuedSourceAccessWork: () => false,
   },
 }));
 vi.mock("../lib/tasks/source-access-coordinator", () => ({

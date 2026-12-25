@@ -45,10 +45,12 @@ import {
   pluginVpnFinderLoadFailure,
   preparePluginVpnProfileChange,
   removePluginVpnProfile,
+  resetPluginVpnRouteTrackingForTests,
   restorePluginVpnConnection,
   PluginVpnConnectionNotEstablishedError,
   shouldShowPluginVpnReconnectedToast,
   startPluginVpnStatusListener,
+  subscribePluginVpnRouteChanges,
   switchPluginVpnFinderServer,
   type PluginVpnCredentials,
   type PluginVpnFinderServer,
@@ -1146,6 +1148,53 @@ describe("plugin VPN", () => {
     expect(configure.mock.invocationCallOrder[1]).toBeLessThan(
       invokeMock.mock.invocationCallOrder[2],
     );
+  });
+
+  it("notifies browsing route listeners on VPN profile switches and explicit disconnect, but not same-profile restore", async () => {
+    resetPluginVpnRouteTrackingForTests();
+    const events: Array<{ previous: string | null; current: string }> = [];
+    const unsubscribe = subscribePluginVpnRouteChanges((route) => {
+      events.push(route);
+    });
+    const profileAHash = STATUS.profile!.hash;
+    const profileBHash = "b".repeat(64);
+    try {
+      invokeMock.mockResolvedValueOnce(CONNECTED_STATUS);
+      await connectPluginVpn(EMPTY_CREDENTIALS);
+      expect(events).toEqual([{ previous: null, current: `vpn:${profileAHash}` }]);
+
+      // Same-profile restore does not fire a route change.
+      invokeMock
+        .mockResolvedValueOnce({ ...STATUS, phase: "disabled" })
+        .mockResolvedValueOnce(CONNECTED_STATUS);
+      await restorePluginVpnConnection();
+      expect(events).toHaveLength(1);
+
+      // Switching to a different profile fires a route change.
+      invokeMock
+        .mockResolvedValueOnce({ ...STATUS, phase: "disabled" })
+        .mockResolvedValueOnce({
+          ...CONNECTED_STATUS,
+          profile: { ...STATUS.profile!, hash: profileBHash },
+        });
+      await connectPluginVpn(EMPTY_CREDENTIALS);
+      expect(events).toEqual([
+        { previous: null, current: `vpn:${profileAHash}` },
+        { previous: `vpn:${profileAHash}`, current: `vpn:${profileBHash}` },
+      ]);
+
+      // Explicit disconnect returns to direct route and fires a route change.
+      invokeMock.mockResolvedValueOnce({ ...STATUS, phase: "disabled" });
+      await disconnectPluginVpn(false);
+      expect(events).toEqual([
+        { previous: null, current: `vpn:${profileAHash}` },
+        { previous: `vpn:${profileAHash}`, current: `vpn:${profileBHash}` },
+        { previous: `vpn:${profileBHash}`, current: "direct" },
+      ]);
+    } finally {
+      unsubscribe();
+      resetPluginVpnRouteTrackingForTests();
+    }
   });
 
   it("classifies VPN Gate list errors into network or server-list advice", () => {

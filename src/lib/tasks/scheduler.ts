@@ -238,7 +238,6 @@ export class TaskScheduler {
   >();
   private readonly sourceCooldowns = new SourceCooldowns(() => this.drain());
   private readonly sourceAccess = new SourceAccessGate();
-  private readonly sourceAccessWaitingForTask = new Map<string, number>();
   private readonly sourceExecutors: SourceExecutorLeases;
   private readonly sourceQueueOrder: string[] = [];
   private readonly sourceQueues = new Map<string, string[]>();
@@ -800,7 +799,6 @@ export class TaskScheduler {
     }
     const scopeKey = configuredScopeKey;
 
-    this.sourceAccessWaitingForTask.delete(scopeKey);
     const { block, revokedVerificationTaskId } = this.sourceAccess.recordChallenge(
       scopeKey,
       error.challenge,
@@ -920,10 +918,6 @@ export class TaskScheduler {
         block,
       );
       if (!entry) {
-        // Only an explicit confirmation without queued work waits for a later
-        // real request. Never probe a redacted origin or retain a VPN canary.
-        if (block.rangeId === undefined && this.sourceAccessWaitingForTask.get(scopeKey) === block.revision) continue;
-        this.sourceAccessWaitingForTask.delete(scopeKey);
         this.sourceAccess.prepareVerification(scopeKey, undefined);
         this.debug("source access verification request reset", undefined, {
           scopeKey,
@@ -938,7 +932,6 @@ export class TaskScheduler {
           (entry.record.kind === "chapter.download" || entry.record.kind === "chapter.repairMedia"))) continue;
       if (entry.spec.vpnWorker && this.vpnWorkerSlotBusy(entry.spec.vpnWorker.slot)) continue;
 
-      this.sourceAccessWaitingForTask.delete(scopeKey);
       if (!entry.spec.sourceAccessScopeKey) {
         entry.spec = { ...entry.spec, sourceAccessScopeKey: scopeKey };
       }
@@ -983,7 +976,6 @@ export class TaskScheduler {
     // storage work. Keep the running canary pinned to its verified hostname.
     const block = this.sourceAccess.get(scopeKey);
     this.sourceAccess.clear(scopeKey);
-    this.sourceAccessWaitingForTask.delete(scopeKey);
     this.debug("source access verified", entry, {
       scopeKey,
       sourceAccessRevision: expectedRevision,
@@ -1628,7 +1620,6 @@ export class TaskScheduler {
 
     const replacementScopeByStale = new Map<string, string>();
     for (const block of cleared) {
-      this.sourceAccessWaitingForTask.delete(block.scopeKey);
       if (block.verificationTaskId) {
         const verificationEntry = this.entries.get(block.verificationTaskId);
         if (verificationEntry) {
@@ -1667,8 +1658,28 @@ export class TaskScheduler {
     return cleared;
   }
 
+  /** Clears ordinary source-access blocks after a browsing route change (e.g. VPN profile switch). */
+  clearOrdinarySourceAccessBlocks(reason: string): SourceAccessBlock[] {
+    const cleared = this.sourceAccess.clearOrdinaryBlocks();
+    if (cleared.length === 0) return [];
+    for (const block of cleared) {
+      if (block.verificationTaskId) {
+        const verificationEntry = this.entries.get(block.verificationTaskId);
+        if (verificationEntry) {
+          verificationEntry.sourceAccessVerificationRevision = undefined;
+        }
+      }
+    }
+    this.debug("cleared ordinary source access blocks", undefined, {
+      clearedScopes: cleared.map((block) => block.scopeKey),
+      reason,
+    });
+    this.publishSnapshot();
+    this.requestDrain();
+    return cleared;
+  }
+
   hydrateSourceAccessBlocks(blocks: Iterable<SourceAccessBlock>): void {
-    this.sourceAccessWaitingForTask.clear();
     this.sourceAccess.hydrate(blocks);
     for (const entry of this.entries.values()) {
       entry.sourceAccessVerificationRevision = undefined;
@@ -1693,6 +1704,13 @@ export class TaskScheduler {
         block.rangeId === undefined &&
         block.verificationTaskId === undefined &&
         normalizedSourceAccessUrl(block.challenge.url, scopeKey, block.sourceId),
+    );
+  }
+
+  hasQueuedSourceAccessWork(scopeKey: string): boolean {
+    const block = this.sourceAccess.get(scopeKey);
+    return Boolean(
+      block && this.sourceAccessVerificationCandidates(scopeKey, block).length > 0,
     );
   }
 
@@ -1811,17 +1829,33 @@ export class TaskScheduler {
 
   beginSourceAccessVerification(
     scopeKey: string,
-    options: { waitForTask?: boolean } = {},
+    options: { clearIfIdle?: boolean } = {},
   ): boolean {
     const block = this.sourceAccess.get(scopeKey);
-    const waitForTask = options.waitForTask === true && block?.rangeId === undefined;
-    if (!block || !(waitForTask
+    const clearIfIdle = options.clearIfIdle === true && block?.rangeId === undefined;
+    if (!block || !(clearIfIdle
       ? this.canOpenSourceAccessBrowser(scopeKey)
       : this.canBeginSourceAccessVerification(scopeKey))) return false;
-    if (block.verificationRequested) return waitForTask;
-    if (waitForTask && this.sourceAccessVerificationCandidates(scopeKey, block).length === 0) {
-      this.sourceAccessWaitingForTask.set(scopeKey, block.revision);
+    const hasCandidates = this.sourceAccessVerificationCandidates(scopeKey, block).length > 0;
+    if (!hasCandidates) {
+      if (!clearIfIdle) return false;
+      downloadRecovery.resume(block.sourceId);
+      this.sourceAccess.clear(scopeKey);
+      this.debug("source access cleared without queued work", undefined, {
+        scopeKey,
+        sourceAccessRevision: block.revision,
+      });
+      this.publishSnapshot();
+      this.requestDrain();
+      const confirmation: SourceAccessConfirmation = {
+        revision: block.revision,
+        scopeKey,
+        sourceId: block.sourceId,
+      };
+      for (const listener of this.sourceAccessConfirmedListeners) listener(confirmation);
+      return true;
     }
+    if (block.verificationRequested) return clearIfIdle;
 
     downloadRecovery.resume(block.sourceId);
     this.sourceAccess.requestVerification(scopeKey);
@@ -1859,7 +1893,6 @@ export class TaskScheduler {
   cancelSourceAccessBlock(scopeKey: string, expectedRevision: number): boolean {
     const block = this.sourceAccess.get(scopeKey);
     if (!block || block.revision !== expectedRevision) return false;
-    this.sourceAccessWaitingForTask.delete(scopeKey);
 
     const taskId = block.verificationTaskId ?? block.originTaskId;
     const entry =
@@ -1898,7 +1931,6 @@ export class TaskScheduler {
   keepSourceAccessBlocked(scopeKey: string): boolean {
     const block = this.sourceAccess.get(scopeKey);
     if (!block) return false;
-    this.sourceAccessWaitingForTask.delete(scopeKey);
 
     const verificationTaskId = block.verificationTaskId;
     if (!block.verificationRequested && verificationTaskId === undefined) {

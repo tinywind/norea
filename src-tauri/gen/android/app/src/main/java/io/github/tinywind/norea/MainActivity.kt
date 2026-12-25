@@ -177,6 +177,11 @@ class MainActivity : TauriActivity() {
     ViewCompat.requestApplyInsets(webView)
   }
 
+  override fun onWebViewHistoryChanged(webView: WebView) {
+    if (isDestroyed || isFinishing || webView !== mainWebView) return
+    super.onWebViewHistoryChanged(webView)
+  }
+
   override fun onDestroy() {
     AndroidActivityLifecycle.publishDestruction(id, false)
     TaskBackgroundExecution.detach(onBackgroundExecutionSuspended)
