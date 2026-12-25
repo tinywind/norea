@@ -24,6 +24,10 @@ class AppPlugin(private val activity: Activity): Plugin(activity) {
   // that otherwise the system handles back and can play its predictive back animation.
   private val callback = object : OnBackPressedCallback(false) {
     override fun handleOnBackPressed() {
+      if (this@AppPlugin.activity.isDestroyed) {
+        this.isEnabled = false
+        return
+      }
       if (!hasListener(BACK_BUTTON_EVENT)) {
         if (this@AppPlugin.webView?.canGoBack() == true) {
           this@AppPlugin.webView!!.goBack()
@@ -51,6 +55,7 @@ class AppPlugin(private val activity: Activity): Plugin(activity) {
   }
 
   override fun onWebViewHistoryChanged(webView: WebView) {
+    if (activity.isDestroyed || this.webView !== webView) return
     updateCallback()
   }
 
@@ -68,7 +73,12 @@ class AppPlugin(private val activity: Activity): Plugin(activity) {
 
   private fun updateCallback() {
     activity.runOnUiThread {
-      callback.isEnabled = hasListener(BACK_BUTTON_EVENT) || webView?.canGoBack() == true    }
+      if (activity.isDestroyed) {
+        callback.isEnabled = false
+        return@runOnUiThread
+      }
+      callback.isEnabled = hasListener(BACK_BUTTON_EVENT) || webView?.canGoBack() == true
+    }
   }
 
   // Called by the Rust side when the app exits so the activity (and any other activity

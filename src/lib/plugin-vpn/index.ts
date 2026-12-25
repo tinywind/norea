@@ -14,6 +14,69 @@ const VPN_PROXY_CONFIGURE_CAPABILITY = "vpn.proxy.configure";
 
 export const PLUGIN_VPN_QUERY_KEY = ["plugin-vpn"] as const;
 export const PLUGIN_VPN_PROFILE_RELEASED_EVENT = "norea-plugin-vpn-profile-released";
+export const PLUGIN_VPN_ROUTE_CHANGED_EVENT = "norea-plugin-vpn-route-changed";
+
+const PLUGIN_VPN_LAST_ROUTE_KEY = "plugin-vpn-last-route";
+type PluginVpnRouteChangeListener = (route: { previous: string | null; current: string }) => void;
+const browsingRouteChangeListeners = new Set<PluginVpnRouteChangeListener>();
+let lastBrowsingRoute: string | null = null;
+
+function readPersistedBrowsingRoute(): string | null {
+  try {
+    const value = globalThis.localStorage?.getItem(PLUGIN_VPN_LAST_ROUTE_KEY)?.trim();
+    return value ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedBrowsingRoute(route: string): void {
+  try {
+    globalThis.localStorage?.setItem(PLUGIN_VPN_LAST_ROUTE_KEY, route);
+  } catch {
+    // Route tracking remains active in memory when storage is unavailable.
+  }
+}
+
+function notifyBrowsingRouteChange(
+  nextRoute: string,
+  options: { notifyIfUnknown: boolean },
+): void {
+  const previous = lastBrowsingRoute ?? readPersistedBrowsingRoute();
+  lastBrowsingRoute = nextRoute;
+  writePersistedBrowsingRoute(nextRoute);
+  const changed = previous !== null ? previous !== nextRoute : options.notifyIfUnknown;
+  if (!changed) return;
+  for (const listener of [...browsingRouteChangeListeners]) {
+    listener({ previous, current: nextRoute });
+  }
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    window.dispatchEvent(
+      new CustomEvent(PLUGIN_VPN_ROUTE_CHANGED_EVENT, {
+        detail: { previous, current: nextRoute },
+      }),
+    );
+  }
+}
+
+export function subscribePluginVpnRouteChanges(
+  listener: PluginVpnRouteChangeListener,
+): () => void {
+  browsingRouteChangeListeners.add(listener);
+  return () => {
+    browsingRouteChangeListeners.delete(listener);
+  };
+}
+
+/** Test hook to clear remembered browsing route state. */
+export function resetPluginVpnRouteTrackingForTests(): void {
+  lastBrowsingRoute = null;
+  try {
+    globalThis.localStorage?.removeItem(PLUGIN_VPN_LAST_ROUTE_KEY);
+  } catch {
+    // Ignore unavailable storage in non-browser tests.
+  }
+}
 
 function notifyProfileRelease(): void {
   if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") window.dispatchEvent(new Event(PLUGIN_VPN_PROFILE_RELEASED_EVENT));
@@ -429,7 +492,7 @@ function startPluginVpnConnection(
           await invoke<PluginVpnStatus>("plugin_vpn_disconnect", { preserveBlock: true });
         }
         if (!current()) return null;
-        return await establishPluginVpnConnection(credentials, current);
+        return await establishPluginVpnConnection(credentials, current, { explicitSwitch: true });
       } catch (error) {
         if (!current()) return null;
         // A failed attempt is not permission to send source traffic directly.
@@ -444,6 +507,7 @@ function startPluginVpnConnection(
 async function establishPluginVpnConnection(
   credentials: PluginVpnCredentials,
   isCurrent: () => boolean,
+  options: { explicitSwitch: boolean } = { explicitSwitch: false },
 ): Promise<PluginVpnStatus | null> {
   await ensureAndroidPluginVpnProxy();
   if (!isCurrent()) return null;
@@ -478,7 +542,12 @@ async function establishPluginVpnConnection(
     throw error;
   }
   if (!isCurrent()) return null;
-  if (status.profile) recordPluginVpnProfileSuccess(status.profile.hash);
+  if (status.profile) {
+    recordPluginVpnProfileSuccess(status.profile.hash);
+    notifyBrowsingRouteChange(`vpn:${status.profile.hash}`, {
+      notifyIfUnknown: options.explicitSwitch,
+    });
+  }
   return status;
 }
 
@@ -509,7 +578,10 @@ export async function disconnectPluginVpn(
   await probesStopped;
   await resetPluginVpnBrowserSession();
   const status = await invoke<PluginVpnStatus>("plugin_vpn_disconnect", { preserveBlock });
-  if (!preserveBlock) await configureAndroidPluginVpnProxy(status);
+  if (!preserveBlock) {
+    await configureAndroidPluginVpnProxy(status);
+    notifyBrowsingRouteChange("direct", { notifyIfUnknown: true });
+  }
   if (!profileReplacementPending) notifyProfileRelease();
   return status;
 }
@@ -597,6 +669,7 @@ export function restorePluginVpnConnection(): Promise<PluginVpnStatus | null> {
         username: "",
       },
       current,
+      { explicitSwitch: false },
     );
   })().catch((error: unknown) => {
     if (!current()) return null;

@@ -158,7 +158,7 @@ describe("source access browser controls", () => {
 
     expect(verify.props.disabled).toBe(false);
     verify.props.onClick!();
-    await vi.waitFor(() => expect(begin).toHaveBeenCalledWith("plugin:source-a:site:source.test", { waitForTask: true }));
+    await vi.waitFor(() => expect(begin).toHaveBeenCalledWith("plugin:source-a:site:source.test", { clearIfIdle: true }));
     expect(begin).not.toHaveBeenCalledWith("plugin:source-a:site:source-new.test");
     expect(useSiteBrowserStore.getState()).toMatchObject({
       completion: { outcome: "verify", taskId: "browser-task", revision: 3 },
@@ -186,16 +186,32 @@ describe("source access browser controls", () => {
     expect(useSiteBrowserStore.getState().completion?.outcome).toBe("keep-paused");
   });
 
-  it.each(["queued", "loading", "ready", "error"] as const)("keeps force stop available while %s", (phase) => {
+  it.each(["queued", "loading", "ready", "error"] as const)("keeps dismiss available while %s with an empty queue", (phase) => {
+    vi.spyOn(taskScheduler, "hasQueuedSourceAccessWork").mockReturnValue(false);
+    const cancel = vi.spyOn(sourceAccessCoordinator, "cancelSourceAccessWait")
+      .mockReturnValue(true);
+    const dismiss = findControl(
+      openBrowser(phase),
+      "sourceAccess.dismissBlock",
+    );
+
+    expect(dismiss).toBeDefined();
+    expect(dismiss!.props.disabled).not.toBe(true);
+    dismiss!.props.onClick!();
+    expect(cancel).toHaveBeenCalledWith("plugin:source-a:site:source.test", 3);
+  });
+
+  it("shows skip instead of dismiss when queued work is blocked", () => {
+    vi.spyOn(taskScheduler, "hasQueuedSourceAccessWork").mockReturnValue(true);
     const cancel = vi.spyOn(sourceAccessCoordinator, "cancelSourceAccessWait")
       .mockReturnValue(true);
     const forceStop = findControl(
-      openBrowser(phase),
+      openBrowser("ready"),
       "sourceAccess.forceStopAndContinue",
     );
 
     expect(forceStop).toBeDefined();
-    expect(forceStop!.props.disabled).not.toBe(true);
+    expect(findControl(SiteBrowserOverlay(), "sourceAccess.dismissBlock")).toBeUndefined();
     forceStop!.props.onClick!();
     expect(cancel).toHaveBeenCalledWith("plugin:source-a:site:source.test", 3);
   });
@@ -237,13 +253,13 @@ describe("site browser chrome", () => {
     expect(findControl(view, "sourceAccess.verifyAndResume")).toBeUndefined();
   });
 
-  it("offers Verify and resume, Keep paused and the skip action for an access check", () => {
+  it("offers Verify and resume, Keep paused and Dismiss for an idle access check", () => {
     const view = openBrowser("ready");
     expect(textOf(headerTitle(view))).toContain("sourceAccess.captchaTitle");
     for (const label of [
       "sourceAccess.verifyAndResume",
       "sourceAccess.keepPaused",
-      "sourceAccess.forceStopAndContinue",
+      "sourceAccess.dismissBlock",
     ]) {
       expect(findControl(view, label)).toBeDefined();
     }

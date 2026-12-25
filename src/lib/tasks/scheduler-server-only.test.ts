@@ -83,12 +83,11 @@ it("does not offer a server-first download as a source verification candidate", 
   expect(scheduler.canBeginSourceAccessVerification(scopeKey)).toBe(false);
   await scheduler.resolveSourceAccessBrowserUrl(scopeKey, 7);
   expect(resolveSourceAccessUrl).not.toHaveBeenCalled();
-  expect(scheduler.beginSourceAccessVerification(scopeKey, { waitForTask: true })).toBe(true);
+  expect(scheduler.beginSourceAccessVerification(scopeKey, { clearIfIdle: true })).toBe(true);
   scheduler.setBackgroundExecutionSuspended(false);
   await settle(); await copy.promise;
   expect(contexts).toMatchObject([{ executor: "server:0", sourceAccessVerification: false }]);
-  expect(scheduler.getSourceAccessBlock(scopeKey)).toMatchObject({ revision: 7, verificationRequested: true });
-  expect(scheduler.getSourceAccessBlock(scopeKey)?.verificationTaskId).toBeUndefined();
+  expect(scheduler.getSourceAccessBlock(scopeKey)).toBeUndefined();
 });
 
 it("defers a missing server body to the existing source route before allowing source access", async () => {

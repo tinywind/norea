@@ -79,6 +79,25 @@ describe("enqueueSourceTask", () => {
     expect(confirmSourceAccess).toHaveBeenCalledOnce();
   });
 
+  it("populates resolveSourceAccessUrl and novel verification key for novel-scoped tasks", () => {
+    enqueueSourceTask({
+      kind: "source.refreshNovel",
+      plugin: {
+        getBaseUrl: () => "https://source.test/",
+        id: "source-a",
+        name: "Source A",
+        resolveUrl: (path: string, isNovel?: boolean) =>
+          isNovel ? `https://source.test/works/${path}` : `https://source.test/${path}`,
+      },
+      subject: { novelId: 42, path: "my-novel" },
+      run: async () => undefined,
+      title: "Refresh novel",
+    });
+
+    expect(capturedSpec?.sourceAccessVerificationKey).toBe("novel:source-a:42");
+    expect(capturedSpec?.resolveSourceAccessUrl?.()).toBe("https://source.test/works/my-novel");
+  });
+
   it("does not confirm access when source work fails", async () => {
     const confirmSourceAccess = vi.fn(() => true);
     const failure = new Error("source failed");

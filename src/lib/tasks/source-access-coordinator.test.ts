@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as chapterQueries from "../../db/queries/chapter";
+import * as novelQueries from "../../db/queries/novel";
 import { useSiteBrowserStore } from "../../store/site-browser";
+import * as pluginVpn from "../plugin-vpn";
 import { getPluginInputValue, setPluginInputValue } from "../plugins/inputs";
 import { pluginManager } from "../plugins/manager";
+import * as tauriRuntime from "../tauri-runtime";
 import { downloadRecovery } from "./download-recovery";
 import { taskScheduler, type SourceAccessBlock } from "./scheduler";
 import {
@@ -11,9 +15,12 @@ import {
   cancelSourceAccessWait,
   initializeSourceAccessCoordinator,
   loadPersistedSourceAccessBlocks,
+  openSourceAccessBrowser,
   reconcileInstalledPluginSourceOrigins,
   reconcilePluginSourceOrigin,
+  reconcilePluginVpnRouteChange,
   resetSourceAccessCoordinatorForTests,
+  resolveRedactedSourceAccessFallbackUrl,
   startSourceAccessPersistence,
 } from "./source-access-coordinator";
 
@@ -114,21 +121,27 @@ describe("source access persistence", () => {
     );
   });
 
-  it("drops an untrusted persisted origin task key", () => {
+  it("persists safe novel origin task keys and drops untrusted keys", () => {
     const storage = memoryStorage(
       JSON.stringify({
         version: 1,
         blocks: [
           sourceAccessBlock({
+            originTaskKey: "novel:source-a:42",
+          }),
+          sourceAccessBlock({
             originTaskKey: "https://source.test/?token=secret",
+            scopeKey: "plugin:source-b:site:source.test",
+            sourceId: "source-b",
           }),
         ],
       }),
     );
 
-    const [block] = loadPersistedSourceAccessBlocks(storage);
-    expect(block).toBeDefined();
-    expect(block).not.toHaveProperty("originTaskKey");
+    const [novelBlock, untrustedBlock] = loadPersistedSourceAccessBlocks(storage);
+    expect(novelBlock?.originTaskKey).toBe("novel:source-a:42");
+    expect(untrustedBlock).toBeDefined();
+    expect(untrustedBlock).not.toHaveProperty("originTaskKey");
   });
 
   it("persists every blocked scope", () => {
@@ -262,7 +275,7 @@ describe("source access persistence", () => {
     ).toBe(true);
     expect(scheduler.beginSourceAccessVerification).toHaveBeenCalledWith(
       current.scopeKey,
-      { waitForTask: true },
+      { clearIfIdle: true },
     );
   });
 
@@ -497,5 +510,194 @@ describe("plugin base URL origin reconciliation", () => {
         Object.defineProperty(globalThis, "localStorage", previousStorage);
       }
     }
+  });
+});
+
+describe("redacted challenge URL fallback resolution", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    taskScheduler.cancelActiveTasks({ discardQueued: true });
+    taskScheduler.hydrateSourceAccessBlocks([]);
+    useSiteBrowserStore.getState().hide();
+  });
+
+  it("resolves a library work subpage when challengeUrlRedacted is true and queue & originTaskKey are empty", async () => {
+    vi.spyOn(tauriRuntime, "isTauriRuntime").mockReturnValue(true);
+    vi.spyOn(pluginManager, "getPlugin").mockReturnValue({
+      id: "source-a",
+      getBaseUrl: () => "https://source.test",
+      resolveUrl: (path: string) => `https://source.test/${path.replace(/^\//, "")}`,
+    } as unknown as ReturnType<typeof pluginManager.getPlugin>);
+    vi.spyOn(novelQueries, "listLibraryNovelPage").mockResolvedValue({
+      hasMore: false,
+      nextCursor: null,
+      novels: [
+        {
+          id: 11,
+          pluginId: "source-a",
+          sourceNovelId: null,
+          path: "works/example-work",
+          name: "Example Work",
+          cover: null,
+          author: null,
+          inLibrary: true,
+          isLocal: false,
+          totalChapters: 10,
+          chaptersDownloaded: 0,
+          chaptersUnread: 10,
+          readingProgress: 0,
+          lastReadAt: null,
+          lastUpdatedAt: 100,
+        },
+      ],
+    });
+
+    const redacted = sourceAccessBlock({
+      challenge: { kind: "captcha", url: "https://source.test" },
+      challengeUrlRedacted: true,
+      originTaskKey: undefined,
+    });
+    taskScheduler.hydrateSourceAccessBlocks([redacted]);
+
+    expect(await openSourceAccessBrowser(redacted, {
+      sourceName: "Source A",
+      title: "Complete CAPTCHA",
+    })).toBe(true);
+    expect(useSiteBrowserStore.getState()).toMatchObject({
+      visible: true,
+      sourceId: "source-a",
+      currentUrl: "https://source.test/works/example-work",
+    });
+  });
+
+  it("prefers persisted chapter and novel originTaskKey targets before falling back to library novels", async () => {
+    vi.spyOn(tauriRuntime, "isTauriRuntime").mockReturnValue(true);
+    vi.spyOn(pluginManager, "getPlugin").mockReturnValue({
+      id: "source-a",
+      getBaseUrl: () => "https://source.test",
+      getChapterAcquisitionPlan: (path: string) => ({
+        type: "page" as const,
+        url: `https://source.test/${path.replace(/^\//, "")}`,
+        contentType: "html" as const,
+      }),
+      resolveUrl: (path: string) => `https://source.test/${path.replace(/^\//, "")}`,
+    } as unknown as ReturnType<typeof pluginManager.getPlugin>);
+    vi.spyOn(chapterQueries, "getChapterById").mockResolvedValue({
+      id: 99,
+      novelId: 7,
+      path: "chapters/99",
+      name: "Chapter 99",
+      contentType: "html",
+      sourceContentType: "html",
+    } as Awaited<ReturnType<typeof chapterQueries.getChapterById>>);
+    vi.spyOn(novelQueries, "getNovelById").mockResolvedValue({
+      id: 7,
+      pluginId: "source-a",
+      path: "works/novel-7",
+      name: "Novel 7",
+      isLocal: false,
+    } as Awaited<ReturnType<typeof novelQueries.getNovelById>>);
+
+    const chapterBlock = sourceAccessBlock({
+      challenge: { kind: "captcha", url: "https://source.test" },
+      challengeUrlRedacted: true,
+      originTaskKey: "chapter.download:source-a:99",
+    });
+    const novelBlock = sourceAccessBlock({
+      challenge: { kind: "captcha", url: "https://source.test" },
+      challengeUrlRedacted: true,
+      originTaskKey: "novel:source-a:7",
+    });
+
+    await expect(resolveRedactedSourceAccessFallbackUrl(chapterBlock)).resolves.toBe(
+      "https://source.test/chapters/99",
+    );
+    await expect(resolveRedactedSourceAccessFallbackUrl(novelBlock)).resolves.toBe(
+      "https://source.test/works/novel-7",
+    );
+  });
+
+  it("rejects cross-host or root-only fallback URLs", async () => {
+    vi.spyOn(tauriRuntime, "isTauriRuntime").mockReturnValue(true);
+    vi.spyOn(pluginManager, "getPlugin").mockReturnValue({
+      id: "source-a",
+      getBaseUrl: () => "https://other.test",
+      resolveUrl: () => "https://other.test/works/cross-host",
+    } as unknown as ReturnType<typeof pluginManager.getPlugin>);
+    vi.spyOn(novelQueries, "listLibraryNovelPage").mockResolvedValue({
+      hasMore: false,
+      nextCursor: null,
+      novels: [
+        {
+          id: 12,
+          pluginId: "source-a",
+          sourceNovelId: null,
+          path: "works/cross-host",
+          name: "Cross Host",
+          cover: null,
+          author: null,
+          inLibrary: true,
+          isLocal: false,
+          totalChapters: 1,
+          chaptersDownloaded: 0,
+          chaptersUnread: 1,
+          readingProgress: 0,
+          lastReadAt: null,
+          lastUpdatedAt: 100,
+        },
+      ],
+    });
+
+    const redacted = sourceAccessBlock({
+      challenge: { kind: "captcha", url: "https://source.test" },
+      challengeUrlRedacted: true,
+      originTaskKey: undefined,
+    });
+    await expect(resolveRedactedSourceAccessFallbackUrl(redacted)).resolves.toBeNull();
+  });
+});
+
+describe("VPN browsing route change reconciliation", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetSourceAccessCoordinatorForTests();
+    pluginVpn.resetPluginVpnRouteTrackingForTests();
+    taskScheduler.cancelActiveTasks({ discardQueued: true });
+    taskScheduler.hydrateSourceAccessBlocks([]);
+    useSiteBrowserStore.getState().hide();
+  });
+
+  it("clears stale ordinary blocks and closes their browser while keeping VPN-worker blocks intact", () => {
+    const ordinary = sourceAccessBlock({
+      challenge: { kind: "captcha", url: "https://source.test" },
+      challengeUrlRedacted: true,
+      revision: 4,
+    });
+    const vpnWorker = sourceAccessBlock({
+      challenge: { kind: "captcha", url: "https://source.test/chapter/2" },
+      rangeId: "range-1",
+      workerGeneration: 1,
+      revision: 5,
+      scopeKey: "plugin:source-a:site:source.test:range:range-1",
+    });
+    taskScheduler.hydrateSourceAccessBlocks([ordinary, vpnWorker]);
+    useSiteBrowserStore.getState().queueAt(
+      "source-a",
+      ordinary.challenge.url,
+      "browser-ordinary",
+      {
+        mode: "source-access",
+        challenge: ordinary.challenge,
+        revision: ordinary.revision,
+        scopeKey: ordinary.scopeKey,
+        sourceName: "Source A",
+      },
+    );
+    const cancelSpy = vi.spyOn(taskScheduler, "cancel").mockReturnValue(true);
+
+    expect(reconcilePluginVpnRouteChange()).toBe(1);
+    expect(cancelSpy).toHaveBeenCalledWith("browser-ordinary");
+    expect(useSiteBrowserStore.getState().visible).toBe(false);
+    expect(taskScheduler.getSnapshot().sourceAccessBlocks).toEqual([vpnWorker]);
   });
 });

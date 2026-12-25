@@ -20,7 +20,7 @@ import {
 } from "./scheduler";
 
 interface SourceTaskOptions<T> {
-  plugin: Pick<Plugin, "getBaseUrl" | "id" | "name">;
+  plugin: Pick<Plugin, "getBaseUrl" | "id" | "name"> & Partial<Pick<Plugin, "resolveUrl">>;
   kind: SourceTaskKind;
   title: string;
   priority?: Exclude<TaskPriority, "background">;
@@ -29,6 +29,35 @@ interface SourceTaskOptions<T> {
   canCancel?: boolean;
   exclusive?: boolean;
   run: (context: TaskRunContext) => Promise<T>;
+}
+
+function resolvePluginSubjectUrl(
+  plugin: Pick<Plugin, "getBaseUrl" | "id"> & Partial<Pick<Plugin, "resolveUrl">>,
+  path: string,
+): string {
+  const candidates: string[] = [];
+  if (plugin.resolveUrl) {
+    try {
+      const resolved = plugin.resolveUrl(path, true);
+      if (resolved) candidates.push(resolved);
+    } catch {
+      // Fall back to resolving the raw path against the plugin base URL.
+    }
+  }
+  candidates.push(path);
+  const baseUrl = getPluginBaseUrl(plugin);
+  for (const candidate of candidates) {
+    try {
+      return new URL(candidate).href;
+    } catch {
+      try {
+        return new URL(candidate, baseUrl).href;
+      } catch {
+        continue;
+      }
+    }
+  }
+  return baseUrl;
 }
 
 function debugOpenSiteTask(message: string, data?: unknown): void {
@@ -48,6 +77,19 @@ export function enqueueSourceTask<T>({
 }: SourceTaskOptions<T>): TaskHandle<T> {
   const sourceAccessUrl = getPluginBaseUrl(plugin);
   const sourceAccessScope = sourceAccessScopeKey(sourceAccessUrl, plugin.id);
+  const isUtilityTask = kind === "source.openSite" || kind === "source.clearCookies";
+  const subjectPath = (subject?.path ?? subject?.novelPath)?.trim();
+  const resolveSourceAccessUrl =
+    !isUtilityTask && subjectPath && !subjectPath.startsWith("norea-folder:")
+      ? () => resolvePluginSubjectUrl(plugin, subjectPath)
+      : undefined;
+  const sourceAccessVerificationKey =
+    !isUtilityTask &&
+    typeof subject?.novelId === "number" &&
+    Number.isSafeInteger(subject.novelId) &&
+    subject.novelId > 0
+      ? `novel:${plugin.id}:${subject.novelId}`
+      : undefined;
   return taskScheduler.enqueueSource<T>({
     kind,
     priority,
@@ -59,8 +101,10 @@ export function enqueueSourceTask<T>({
     exclusive,
     canCompleteWithoutSourceAccess: kind === "source.clearCookies",
     sourceAccessScopeKey: sourceAccessScope,
+    ...(resolveSourceAccessUrl ? { resolveSourceAccessUrl } : {}),
+    ...(sourceAccessVerificationKey ? { sourceAccessVerificationKey } : {}),
     run:
-      kind === "source.openSite" || kind === "source.clearCookies"
+      isUtilityTask
         ? run
         : async (context) => {
             const result = await run(context);

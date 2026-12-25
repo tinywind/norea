@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useSiteBrowserStore } from "../../store/site-browser";
-import { TaskScheduler, taskScheduler, type SourceAccessBlock, type TaskRunContext } from "./scheduler";
+import {
+  TaskScheduler,
+  taskScheduler,
+  type SourceAccessBlock,
+} from "./scheduler";
 import { applySourceAccessBrowserOutcome, openSourceAccessBrowser } from "./source-access-coordinator";
 
 const source = { id: "source-a", name: "Source A" };
@@ -69,77 +73,58 @@ describe("source verification without queued work", () => {
     expect(taskScheduler.getSourceAccessBlock(scopeKey)).toEqual(current);
   });
 
-  it("finishes and reopens a confirmation while waiting for an actual source response", async () => {
+  it("clears an idle ordinary block immediately on verification without affecting sibling sources", async () => {
     const current = block();
     const sibling = block({ sourceId: "source-b", scopeKey: "plugin:source-b:site:source.test", revision: 8 });
     taskScheduler.hydrateSourceAccessBlocks([current, sibling]);
-    expect(await openSourceAccessBrowser(current, { sourceName: source.name, title: "Verify access" })).toBe(true);
-    expect(taskScheduler.beginSourceAccessVerification(scopeKey, { waitForTask: true })).toBe(true);
-    await finishBrowser("verify");
-    expect(taskScheduler.getSourceAccessBlock(scopeKey)).toMatchObject({
-      revision: current.revision, verificationRequested: true, challengeUrlRedacted: true,
+    const confirmed: Array<{ scopeKey: string; revision: number }> = [];
+    const unsubscribe = taskScheduler.subscribeSourceAccessConfirmed((event) => {
+      confirmed.push({ scopeKey: event.scopeKey, revision: event.revision });
     });
-    expect(taskScheduler.getSourceAccessBlock(scopeKey)?.verificationTaskId).toBeUndefined();
-    expect(taskScheduler.getSnapshot().records.every(record => record.kind === "source.openSite")).toBe(true);
+    try {
+      expect(await openSourceAccessBrowser(current, { sourceName: source.name, title: "Verify access" })).toBe(true);
+      expect(taskScheduler.beginSourceAccessVerification(scopeKey, { clearIfIdle: true })).toBe(true);
+      await finishBrowser("verify");
+      expect(taskScheduler.getSourceAccessBlock(scopeKey)).toBeUndefined();
+      expect(taskScheduler.getSourceAccessBlock(sibling.scopeKey)).toEqual(sibling);
+      expect(confirmed).toEqual([{ scopeKey, revision: current.revision }]);
+      expect(taskScheduler.getSnapshot().records.every(record => record.kind === "source.openSite")).toBe(true);
 
-    expect(await openSourceAccessBrowser(current, { sourceName: source.name, title: "Verify access" })).toBe(true);
-    expect(taskScheduler.beginSourceAccessVerification(scopeKey, { waitForTask: true })).toBe(true);
-    await finishBrowser("verify");
-
-    const siblingRun = vi.fn(async () => undefined);
-    const siblingTask = taskScheduler.enqueueSource({
-      kind: "source.refreshNovel", title: "Other source", source: { id: sibling.sourceId, name: "Source B" },
-      sourceAccessScopeKey: sibling.scopeKey, run: siblingRun,
-    });
-    void siblingTask.promise.catch(() => undefined);
-    let finish!: () => void;
-    let context!: TaskRunContext;
-    const request = taskScheduler.enqueueSource({
-      kind: "source.refreshNovel", title: "Read the actual source", source, sourceAccessScopeKey: scopeKey,
-      run: async currentContext => {
-        context = currentContext;
-        await new Promise<void>(resolve => { finish = resolve; });
-        expect(currentContext.confirmSourceAccess?.()).toBe(true);
-      },
-    });
-    await settle();
-    expect(context.sourceAccessVerification).toBe(true);
-    expect(context.executor).toBe("immediate");
-    expect(taskScheduler.getSourceAccessBlock(scopeKey)?.verificationTaskId).toBe(request.id);
-    expect(siblingRun).not.toHaveBeenCalled();
-
-    finish();
-    await request.promise;
-    expect(taskScheduler.getSourceAccessBlock(scopeKey)).toBeUndefined();
-    expect(taskScheduler.getSourceAccessBlock(sibling.scopeKey)).toEqual(sibling);
-  });
-
-  it("does not consume a future confirmation with cookie clearing or site opening", async () => {
-    const scheduler = schedulerWith();
-    expect(scheduler.beginSourceAccessVerification(scopeKey, { waitForTask: true })).toBe(true);
-    for (const kind of ["source.clearCookies", "source.openSite"] as const) {
-      const handle = scheduler.enqueueSource({
-        kind, title: kind, priority: "user", source, sourceAccessScopeKey: scopeKey,
-        canCompleteWithoutSourceAccess: kind === "source.clearCookies",
-        run: async context => {
-          expect(context.sourceAccessVerification).toBe(false);
-        },
+      const siblingRun = vi.fn(async () => undefined);
+      const siblingTask = taskScheduler.enqueueSource({
+        kind: "source.refreshNovel", title: "Other source", source: { id: sibling.sourceId, name: "Source B" },
+        sourceAccessScopeKey: sibling.scopeKey, run: siblingRun,
       });
-      await handle.promise;
-      expect(scheduler.getSourceAccessBlock(scopeKey)).toMatchObject({ verificationRequested: true });
-      expect(scheduler.getSourceAccessBlock(scopeKey)?.verificationTaskId).toBeUndefined();
+      void siblingTask.promise.catch(() => undefined);
+      const requestRun = vi.fn(async () => undefined);
+      const request = taskScheduler.enqueueSource({
+        kind: "source.refreshNovel", title: "Read the actual source", source, sourceAccessScopeKey: scopeKey,
+        run: requestRun,
+      });
+      await request.promise;
+      expect(requestRun).toHaveBeenCalledOnce();
+      expect(siblingRun).not.toHaveBeenCalled();
+      expect(taskScheduler.getSourceAccessBlock(sibling.scopeKey)).toEqual(sibling);
+    } finally {
+      unsubscribe();
     }
   });
 
-  it("withdraws a future confirmation when the browser is closed with keep paused", async () => {
+  it("clears an idle ordinary block when browser completion applies verify directly", async () => {
     const current = block();
     taskScheduler.hydrateSourceAccessBlocks([current]);
-    expect(taskScheduler.beginSourceAccessVerification(scopeKey, { waitForTask: true })).toBe(true);
+    expect(await openSourceAccessBrowser(current, { sourceName: source.name, title: "Verify access" })).toBe(true);
+    await finishBrowser("verify");
+    expect(taskScheduler.getSourceAccessBlock(scopeKey)).toBeUndefined();
+    expect(applySourceAccessBrowserOutcome(taskScheduler, current, "verify")).toBe(false);
+  });
+
+  it("keeps the idle block paused when the browser is closed with keep paused", async () => {
+    const current = block();
+    taskScheduler.hydrateSourceAccessBlocks([current]);
     expect(await openSourceAccessBrowser(current, { sourceName: source.name, title: "Verify access" })).toBe(true);
     await finishBrowser("keep-paused");
-    expect(taskScheduler.getSourceAccessBlock(scopeKey)).toMatchObject({ verificationRequested: false });
-    expect(taskScheduler.getSourceAccessBlock(scopeKey)!.revision).toBeGreaterThan(current.revision);
-    expect(applySourceAccessBrowserOutcome(taskScheduler, current, "verify")).toBe(false);
+    expect(taskScheduler.getSourceAccessBlock(scopeKey)).toEqual(current);
 
     const run = vi.fn(async () => undefined);
     const future = taskScheduler.enqueueSource({
@@ -150,10 +135,9 @@ describe("source verification without queued work", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it("does not retain a waiting confirmation across a newer challenge revision", async () => {
+  it("ignores stale browser outcomes after a newer challenge revision replaces the block", async () => {
     const current = block();
     const scheduler = schedulerWith([current]);
-    expect(scheduler.beginSourceAccessVerification(scopeKey, { waitForTask: true })).toBe(true);
     const replacement = block({ revision: current.revision + 1 });
     scheduler.hydrateSourceAccessBlocks([replacement]);
 
@@ -197,7 +181,7 @@ describe("source verification without queued work", () => {
     const scheduler = schedulerWith([current]);
     expect(scheduler.canOpenSourceAccessBrowser(current.scopeKey)).toBe(false);
     await expect(scheduler.resolveSourceAccessBrowserUrl(current.scopeKey, current.revision)).resolves.toBeNull();
-    expect(scheduler.beginSourceAccessVerification(current.scopeKey, { waitForTask: true })).toBe(false);
+    expect(scheduler.beginSourceAccessVerification(current.scopeKey, { clearIfIdle: true })).toBe(false);
     expect(scheduler.getSourceAccessBlock(current.scopeKey)).toEqual(current);
   });
 
@@ -231,18 +215,16 @@ describe("source verification without queued work", () => {
   });
 });
 
-describe("execution limits after a confirmation waits for work", () => {
+describe("execution limits after clearing an idle block", () => {
   it.each(["offline", "background", "storage"] as const)("does not start a future download while %s", async reason => {
     const scheduler = schedulerWith();
-    expect(scheduler.beginSourceAccessVerification(scopeKey, { waitForTask: true })).toBe(true);
+    expect(scheduler.beginSourceAccessVerification(scopeKey, { clearIfIdle: true })).toBe(true);
+    expect(scheduler.getSourceAccessBlock(scopeKey)).toBeUndefined();
     if (reason === "offline") scheduler.setNetworkAvailable(false);
     else if (reason === "background") scheduler.setBackgroundExecutionSuspended(true);
     else scheduler.hydrateDownloadFailureStops({ sourceErrors: {}, globalError: "Storage unavailable" });
 
-    const run = vi.fn(async (context: TaskRunContext) => {
-      expect(context.sourceAccessVerification).toBe(true);
-      expect(context.confirmSourceAccess?.()).toBe(true);
-    });
+    const run = vi.fn(async () => undefined);
     const handle = scheduler.enqueueSource({
       kind: "chapter.download", title: "Future download", source, sourceAccessScopeKey: scopeKey, run,
     });
@@ -250,7 +232,6 @@ describe("execution limits after a confirmation waits for work", () => {
     await settle();
     expect(run).not.toHaveBeenCalled();
     expect(scheduler.getTask(handle.id)?.status).toBe("queued");
-    expect(scheduler.getSourceAccessBlock(scopeKey)?.verificationTaskId).toBeUndefined();
 
     if (reason === "offline") scheduler.setNetworkAvailable(true);
     else if (reason === "background") scheduler.setBackgroundExecutionSuspended(false);
@@ -260,21 +241,19 @@ describe("execution limits after a confirmation waits for work", () => {
     expect(scheduler.getSourceAccessBlock(scopeKey)).toBeUndefined();
   });
 
-  it("opens and verifies browsing while a storage failure still holds downloads", async () => {
+  it("opens and clears an idle block for browsing while a storage failure still holds downloads", async () => {
     const current = block();
     taskScheduler.hydrateSourceAccessBlocks([current]);
     taskScheduler.hydrateDownloadFailureStops({ sourceErrors: {}, globalError: "Storage unavailable" });
     expect(taskScheduler.canOpenSourceAccessBrowser(scopeKey)).toBe(true);
     expect(await openSourceAccessBrowser(current, { sourceName: source.name, title: "Verify access" })).toBe(true);
-    expect(taskScheduler.beginSourceAccessVerification(scopeKey, { waitForTask: true })).toBe(true);
+    expect(taskScheduler.beginSourceAccessVerification(scopeKey, { clearIfIdle: true })).toBe(true);
     await finishBrowser("verify");
+    expect(taskScheduler.getSourceAccessBlock(scopeKey)).toBeUndefined();
 
     const browse = taskScheduler.enqueueSource({
       kind: "source.listPopular", title: "Browse source", priority: "interactive", source,
-      sourceAccessScopeKey: scopeKey, run: async context => {
-        expect(context.sourceAccessVerification).toBe(true);
-        expect(context.confirmSourceAccess?.()).toBe(true);
-      },
+      sourceAccessScopeKey: scopeKey, run: async () => undefined,
     });
     await browse.promise;
     expect(taskScheduler.getSourceAccessBlock(scopeKey)).toBeUndefined();

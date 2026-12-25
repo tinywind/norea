@@ -8,6 +8,7 @@ import type { OverflowMenu } from "./ui/OverflowMenu";
 
 const mocks = vi.hoisted(() => ({
   eligible: new Set<string>(),
+  queued: new Set<string>(),
   browserVisible: false,
   open: vi.fn(),
   apply: vi.fn(),
@@ -19,6 +20,7 @@ vi.mock("../lib/tasks/scheduler", () => ({
   taskScheduler: {
     canOpenSourceAccessBrowser: (scopeKey: string) => mocks.eligible.has(scopeKey),
     canBeginSourceAccessVerification: () => false,
+    hasQueuedSourceAccessWork: (scopeKey: string) => mocks.queued.has(scopeKey),
   },
 }));
 vi.mock("../lib/tasks/source-access-coordinator", () => ({
@@ -72,6 +74,7 @@ function options() {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.eligible.clear();
+  mocks.queued.clear();
   mocks.browserVisible = false;
   mocks.buttons = [];
   mocks.menus = [];
@@ -117,16 +120,21 @@ describe("grouped source access recovery", () => {
 
   it("keeps resume and skip source-specific, passing the original block and revision", () => {
     mocks.eligible.add(B.scopeKey);
+    mocks.queued.add(A.scopeKey);
     render();
     const menu = options();
     expect(menu).toHaveLength(4);
     const resumeA = menu.find(item => item.label.startsWith("Source A · ") && !item.danger)!;
     const resumeB = menu.find(item => item.label.startsWith("Source B · ") && !item.danger)!;
+    const skipA = menu.find(item => item.label.startsWith("Source A · ") && item.danger)!;
+    const dismissB = menu.find(item => item.label.startsWith("Source B · ") && item.danger)!;
     expect(resumeA.disabled).toBe(true);
     expect(resumeB.disabled).toBe(false);
+    expect(skipA.label).toBe("Source A · Skip the blocked request");
+    expect(dismissB.label).toBe("Source B · Dismiss");
     resumeB.onClick();
     expect(mocks.apply).toHaveBeenCalledExactlyOnceWith(taskScheduler, B, "verify");
-    menu.find(item => item.label.startsWith("Source A · ") && item.danger)!.onClick();
+    skipA.onClick();
     expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith(A.scopeKey, A.revision);
   });
 
