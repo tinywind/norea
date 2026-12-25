@@ -8,13 +8,34 @@ const chapter = (id: number, extra: Partial<GoalChapter> = {}): GoalChapter =>
 const ids = (chapters: readonly GoalChapter[]) => chapters.map((row) => row.id);
 const order = [1, 2, 3, 4, 5, 6].map((id) => chapter(id));
 
-it("covers the chapters after the reading position, or every chapter for the entire novel", () => {
-  expect(ids(goalTargetChapters({ kind: "keep_ahead", count: 3 }, order, 2))).toEqual([3, 4, 5]);
-  expect(ids(goalTargetChapters({ kind: "keep_ahead", count: 3 }, order, 5))).toEqual([6]);
-  expect(ids(goalTargetChapters({ kind: "all_remaining" }, order, 4))).toEqual([5, 6]);
-  expect(ids(goalTargetChapters({ kind: "entire" }, order, 4))).toEqual([1, 2, 3, 4, 5, 6]);
+const finishedOrder = [1, 2, 3, 4, 5, 6].map((id) => chapter(id, { progress: 100 }));
+
+it("covers the chapters after a finished reading position, or every chapter for the entire novel", () => {
+  expect(ids(goalTargetChapters({ kind: "keep_ahead", count: 3 }, finishedOrder, 2))).toEqual([3, 4, 5]);
+  expect(ids(goalTargetChapters({ kind: "keep_ahead", count: 3 }, finishedOrder, 5))).toEqual([6]);
+  expect(ids(goalTargetChapters({ kind: "all_remaining" }, finishedOrder, 4))).toEqual([5, 6]);
+  expect(ids(goalTargetChapters({ kind: "entire" }, finishedOrder, 4))).toEqual([1, 2, 3, 4, 5, 6]);
   expect(ids(goalTargetChapters({ kind: "keep_ahead", count: 2 }, order, undefined))).toEqual([1, 2]);
-  expect(goalTargetChapters({ kind: "none" }, order, 2)).toEqual([]);
+  expect(goalTargetChapters({ kind: "keep_ahead", count: 0 }, order, 2)).toEqual([]);
+  expect(goalTargetChapters({ kind: "none" }, finishedOrder, 2)).toEqual([]);
+});
+
+it("includes an unfinished or partially-read reading anchor for all_remaining and keep_ahead", () => {
+  const partial = [
+    chapter(1, { progress: 100, readAt: 10 }),
+    chapter(2, { progress: 100, readAt: 20 }),
+    chapter(3, { progress: 45, readAt: 30 }),
+    chapter(4, { progress: 0 }),
+    chapter(5, { progress: 0 }),
+    chapter(6, { progress: 0 }),
+  ];
+  expect(goalReadingChapterId(partial, 3)).toBe(3);
+  expect(goalReadingChapterId(partial, undefined)).toBe(3);
+  expect(ids(goalTargetChapters({ kind: "all_remaining" }, partial, 3))).toEqual([3, 4, 5, 6]);
+  // keep_ahead covers the unfinished anchor plus `count` chapters ahead so read-ahead still works when anchor is stored.
+  expect(ids(goalTargetChapters({ kind: "keep_ahead", count: 2 }, partial, 3))).toEqual([3, 4, 5]);
+  expect(ids(goalTargetChapters({ kind: "keep_ahead", count: 1 }, partial, 3))).toEqual([3, 4]);
+  expect(ids(goalTargetChapters({ kind: "keep_ahead", count: 3 }, partial, 6))).toEqual([6]);
 });
 
 it("uses the remembered position, else the latest read chapter, else furthest finished progress", () => {
@@ -42,7 +63,7 @@ it("uses the remembered position, else the latest read chapter, else furthest fi
 
 it("counts stored chapters, reports missing images separately and requests only unowned, unexcluded gaps", () => {
   const chapters = [
-    chapter(1), chapter(2, { isDownloaded: true, contentBytes: 10 }), chapter(3, { contentBytes: 8, mediaRepairNeeded: true }),
+    chapter(1, { progress: 100 }), chapter(2, { isDownloaded: true, contentBytes: 10 }), chapter(3, { contentBytes: 8, mediaRepairNeeded: true }),
     chapter(4), chapter(5), chapter(6),
   ];
   const targets = resolveGoalTargets({ kind: "all_remaining" }, chapters, 1, (row) => row.id === 4, (row) => row.id === 5);

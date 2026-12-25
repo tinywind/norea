@@ -161,7 +161,7 @@ beforeEach(() => {
     { id: 2, pluginId: "source", path: "/two", name: "Two", lastReadAt: 100, goal: { kind: "entire" } },
   ];
   mocks.chapters = new Map([
-    [1, [row(10, { readAt: 50 }), row(11), row(12, { isDownloaded: true, contentBytes: 5 }), row(13), row(14), row(15)]],
+    [1, [row(10, { readAt: 50, progress: 100 }), row(11), row(12, { isDownloaded: true, contentBytes: 5 }), row(13, { progress: 100 }), row(14), row(15)]],
     [2, [row(20), row(21, { isDownloadQueued: true }), row(22), row(23)]],
   ]);
   mocks.queued = new Set([14]);
@@ -444,5 +444,58 @@ it("splits immediate interactive ahead chapters from remaining deferred chapters
   expect((await jobsOf(2)).map((job) => [job.id, job.priority])).toEqual([
     [20, "background"],
     [23, "background"],
+  ]);
+});
+
+it("downloads an unstored partially-read chapter and its ahead chapters under keep_ahead and all_remaining", async () => {
+  mocks.novels = [{ id: 1, pluginId: "source", path: "/one", name: "One", lastReadAt: 900, goal: null }];
+  mocks.chapters = new Map([
+    [1, [
+      row(10, { progress: 100, readAt: 50 }),
+      row(11, { progress: 45, readAt: 100 }),
+      row(12),
+      row(13),
+      row(14),
+    ]],
+  ]);
+  mocks.queued = new Set();
+  useReaderStore.setState({ lastReadChapterByNovel: { 1: 11 } });
+  useDownloadGoalSettingsStore.setState({ automaticGoal: { kind: "keep_ahead", count: 2 }, automaticOnMobileData: false });
+
+  startDownloadGoals();
+  await settle();
+  expect((await jobsOf(0)).map((job) => job.id)).toEqual([11, 12, 13]);
+
+  mocks.submitted = [];
+  useDownloadGoalSettingsStore.getState().setAutomaticGoal({ kind: "all_remaining" });
+  await settle();
+  expect((await jobsOf(0)).map((job) => job.id)).toEqual([11, 12, 13, 14]);
+});
+
+it("promotes the full interactive ahead count under all_remaining when the active reader chapter is stored and unfinished", async () => {
+  mocks.novels = [{ id: 1, pluginId: "source", path: "/one", name: "One", lastReadAt: 900, goal: null }];
+  mocks.chapters = new Map([
+    [1, [
+      row(10, { isDownloaded: true, contentBytes: 50, progress: 40, readAt: 100 }),
+      row(11),
+      row(12),
+      row(13),
+      row(14),
+    ]],
+  ]);
+  mocks.queued = new Set();
+  mocks.inScheduler = new Set();
+  useDownloadGoalSettingsStore.setState({ automaticGoal: { kind: "all_remaining" }, automaticOnMobileData: false });
+  setActiveReaderChapters([10], 1);
+
+  startDownloadGoals();
+  await settle();
+  expect((await jobsOf(0)).map((job) => [job.id, job.priority])).toEqual([
+    [11, "interactive"],
+    [12, "interactive"],
+    [13, "interactive"],
+  ]);
+  expect((await jobsOf(1)).map((job) => [job.id, job.priority])).toEqual([
+    [14, "deferred"],
   ]);
 });

@@ -19,7 +19,7 @@ vi.mock("../../store/reader", () => ({ useReaderStore: { getState: () => ({ last
 import { queueChapterDownloadsOnce, selectDownloadChaptersOnce } from "./download-once";
 const chapter = (id: number, extra: Partial<LibraryDownloadChapter> = {}) => ({
   id, novelId: 1, name: `Chapter ${id}`, path: `/chapter/${id}`, chapterNumber: String(id), position: id,
-  isDownloaded: false, contentBytes: 0, mediaRepairNeeded: false, isDownloadQueued: false, readAt: null, contentType: "html",
+  isDownloaded: false, contentBytes: 0, mediaRepairNeeded: false, isDownloadQueued: false, readAt: null, progress: 0, contentType: "html",
   ...extra,
 }) as LibraryDownloadChapter;
 const t = (key: string) => key;
@@ -98,11 +98,127 @@ it("handles empty chapter lists and non-positive or non-finite counts safely", (
     .toEqual([1, 2]);
 });
 
-it("uses the remembered or latest reading position and leaves all-before-current chapters out", () => {
-  const rows = (mocks.chapters as LibraryDownloadChapter[]).map(row => row.id === 2 ? { ...row, readAt: 20 } : row);
+it("uses the remembered or latest finished reading position and leaves all-before-current chapters out", () => {
+  const rows = (mocks.chapters as LibraryDownloadChapter[]).map(row =>
+    row.id === 2
+      ? { ...row, readAt: 20, progress: 100 }
+      : row.id === 5
+        ? { ...row, progress: 100 }
+        : row,
+  );
   mocks.queued.add(6);
   expect(selectDownloadChaptersOnce(rows, { kind: "remaining" }, undefined).map(row => row.id)).toEqual([5]);
   expect(selectDownloadChaptersOnce(rows, { kind: "remaining" }, 5).map(row => row.id)).toEqual([]);
+});
+
+it("includes an unfinished partially-read chapter for remaining downloads locally and after content-server sync", () => {
+  const syncedOnSecondDevice = [
+    chapter(1, { progress: 100, readAt: 100 }),
+    chapter(2, { progress: 100, readAt: 200 }),
+    chapter(3, { progress: 45, readAt: 300 }),
+    chapter(4, { progress: 0 }),
+    chapter(5, { progress: 0 }),
+  ];
+
+  // With synced Resume anchor (rememberedChapterId = 3)
+  expect(selectDownloadChaptersOnce(syncedOnSecondDevice, { kind: "remaining" }, 3).map(row => row.id))
+    .toEqual([3, 4, 5]);
+  // Without Resume anchor (only Reading progress + readAt materialized)
+  expect(selectDownloadChaptersOnce(syncedOnSecondDevice, { kind: "remaining" }, undefined).map(row => row.id))
+    .toEqual([3, 4, 5]);
+
+  // If the partially-read chapter is already stored (e.g. on Device A), stored chapters are skipped as usual.
+  const storedOnFirstDevice = syncedOnSecondDevice.map(row =>
+    row.id === 3 ? { ...row, isDownloaded: true, contentBytes: 120 } : row,
+  );
+  expect(selectDownloadChaptersOnce(storedOnFirstDevice, { kind: "remaining" }, 3).map(row => row.id))
+    .toEqual([4, 5]);
+
+  // Opened at 0% (or marked unread with preserved readAt) is still unfinished and included.
+  const openedZero = [
+    chapter(1, { progress: 100, readAt: 100 }),
+    chapter(2, { progress: 0, readAt: 200 }),
+    chapter(3, { progress: 0 }),
+  ];
+  expect(selectDownloadChaptersOnce(openedZero, { kind: "remaining" }, 2).map(row => row.id))
+    .toEqual([2, 3]);
+  expect(selectDownloadChaptersOnce(openedZero, { kind: "remaining" }, undefined).map(row => row.id))
+    .toEqual([2, 3]);
+});
+
+it("handles remaining-download edge cases across unread, completed, partial-only, multiple partials, and reversed order", () => {
+  // No chapters read
+  const unread = [chapter(1), chapter(2), chapter(3)];
+  expect(selectDownloadChaptersOnce(unread, { kind: "remaining" }, undefined).map(row => row.id))
+    .toEqual([1, 2, 3]);
+
+  // All chapters completed
+  const allCompleted = [
+    chapter(1, { progress: 100, readAt: 10 }),
+    chapter(2, { progress: 100, readAt: 20 }),
+  ];
+  expect(selectDownloadChaptersOnce(allCompleted, { kind: "remaining" }, 2)).toEqual([]);
+  expect(selectDownloadChaptersOnce(allCompleted, { kind: "remaining" }, undefined)).toEqual([]);
+
+  // Last chapter partially read -> downloads the last chapter itself
+  const lastPartial = [
+    chapter(1, { progress: 100, readAt: 10 }),
+    chapter(2, { progress: 35, readAt: 20 }),
+  ];
+  expect(selectDownloadChaptersOnce(lastPartial, { kind: "remaining" }, 2).map(row => row.id))
+    .toEqual([2]);
+
+  // Partial chapter K only, with earlier chapters unread
+  const partialMidOnly = [
+    chapter(1),
+    chapter(2),
+    chapter(3, { progress: 40, readAt: 300 }),
+    chapter(4),
+  ];
+  expect(selectDownloadChaptersOnce(partialMidOnly, { kind: "remaining" }, 3).map(row => row.id))
+    .toEqual([3, 4]);
+  expect(selectDownloadChaptersOnce(partialMidOnly, { kind: "remaining" }, undefined).map(row => row.id))
+    .toEqual([3, 4]);
+
+  // Multiple partial chapters: follows the active/latest reading anchor and includes it
+  const multiPartialForward = [
+    chapter(1, { progress: 100, readAt: 100 }),
+    chapter(2, { progress: 40, readAt: 200 }),
+    chapter(3, { progress: 20, readAt: 300 }),
+    chapter(4),
+  ];
+  expect(selectDownloadChaptersOnce(multiPartialForward, { kind: "remaining" }, undefined).map(row => row.id))
+    .toEqual([3, 4]);
+  const multiPartialBackward = [
+    chapter(1, { progress: 100, readAt: 100 }),
+    chapter(2, { progress: 40, readAt: 300 }),
+    chapter(3, { progress: 20, readAt: 200 }),
+    chapter(4),
+  ];
+  expect(selectDownloadChaptersOnce(multiPartialBackward, { kind: "remaining" }, undefined).map(row => row.id))
+    .toEqual([2, 3, 4]);
+
+  // Reversed (descending) chapter input still resolves in reading order
+  const descending = [...multiPartialForward].reverse();
+  expect(selectDownloadChaptersOnce(descending, { kind: "remaining" }, 3).map(row => row.id))
+    .toEqual([3, 4]);
+});
+
+it("queues the partially-read chapter when running download-once remaining on a server-backed novel", async () => {
+  mocks.listNovels.mockResolvedValue([{ id: 1, pluginId: "source", name: "Book", path: "/book", isLocal: true }]);
+  mocks.serverSource.mockResolvedValue({ serverUrl: "https://content.example", workId: "server-work" });
+  mocks.reading = { 1: 3 };
+  mocks.chapters = [
+    chapter(1, { progress: 100, readAt: 100 }),
+    chapter(2, { progress: 100, readAt: 200 }),
+    chapter(3, { progress: 60, readAt: 300 }),
+    chapter(4, { progress: 0 }),
+  ];
+
+  await expect(queueChapterDownloadsOnce([1], t, client, { kind: "remaining" }))
+    .resolves.toEqual({ queued: 2, skippedLocal: 0 });
+  const batch = await mocks.submit.mock.calls[0]![0].prepare();
+  expect(batch.jobs.map((job: { id: number }) => job.id)).toEqual([3, 4]);
 });
 
 it("queues the same immediate range once per selected work at user priority without an automatic goal", async () => {

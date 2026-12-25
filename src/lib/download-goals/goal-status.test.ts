@@ -3,9 +3,9 @@ import type { ChapterListRow } from "../../db/queries/chapter";
 import { describeDownloadGoalProgress, formatDownloadEta } from "./goal-status";
 
 const chapter = (id: number, extra: Partial<ChapterListRow> = {}) =>
-  ({ id, isDownloaded: false, contentBytes: 0, mediaRepairNeeded: false, readAt: null, ...extra }) as ChapterListRow;
+  ({ id, isDownloaded: false, contentBytes: 0, mediaRepairNeeded: false, readAt: null, progress: 0, ...extra }) as ChapterListRow;
 const order = [
-  chapter(1, { isDownloaded: true, contentBytes: 5 }), chapter(2, { contentBytes: 3, mediaRepairNeeded: true }),
+  chapter(1, { isDownloaded: true, contentBytes: 5, progress: 100 }), chapter(2, { contentBytes: 3, mediaRepairNeeded: true, progress: 100 }),
   chapter(3), chapter(4), chapter(5),
 ];
 

@@ -4,6 +4,7 @@ import type {
   NovelDownloadGoal,
   RememberedNovelChapter,
 } from "../../db/queries/novel-download-goal";
+import { FINISHED_PROGRESS } from "../reader/progress-policy";
 import { DEFAULT_AUTOMATIC_ACTIVE_WINDOW, type AutomaticActiveWindowChoice } from "../../store/download-goals";
 
 const DAY_SECONDS = 24 * 60 * 60;
@@ -77,12 +78,16 @@ export function goalReadingChapterId(
   if (latest !== undefined) return latest.id;
   let furthestFinished: GoalChapter | undefined;
   for (const chapter of chapters) {
-    if (chapter.progress >= 100) furthestFinished = chapter;
+    if (chapter.progress >= FINISHED_PROGRESS) furthestFinished = chapter;
   }
   return furthestFinished?.id;
 }
 
-/** Chapters a goal covers: after the reading position for keep-ahead and all-remaining, or every chapter. */
+/**
+ * Chapters a goal covers: from the reading position onward for keep-ahead and
+ * all-remaining (including the anchor chapter itself while unfinished, plus
+ * `count` chapters ahead of it for keep-ahead), or every chapter for entire.
+ */
 export function goalTargetChapters<C extends GoalChapter>(
   goal: NovelDownloadGoal,
   readingOrder: readonly C[],
@@ -90,9 +95,16 @@ export function goalTargetChapters<C extends GoalChapter>(
 ): C[] {
   if (goal.kind === "none") return [];
   if (goal.kind === "entire") return [...readingOrder];
+  if (goal.kind === "keep_ahead" && goal.count <= 0) return [];
   const current = readingChapterId === undefined ? -1 : readingOrder.findIndex((chapter) => chapter.id === readingChapterId);
-  const after = readingOrder.slice(current + 1);
-  return goal.kind === "keep_ahead" ? after.slice(0, goal.count) : after;
+  const currentChapter = current >= 0 ? readingOrder[current] : undefined;
+  const includeCurrent = currentChapter !== undefined && !(currentChapter.progress >= FINISHED_PROGRESS);
+  const start = current < 0 ? 0 : includeCurrent ? current : current + 1;
+  const remaining = readingOrder.slice(start);
+  if (goal.kind === "keep_ahead") {
+    return remaining.slice(0, includeCurrent ? goal.count + 1 : goal.count);
+  }
+  return remaining;
 }
 
 /** Extracts remembered reading anchors only for `novelIds` that have one in the reader store. */
