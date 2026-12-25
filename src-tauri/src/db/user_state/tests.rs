@@ -5143,3 +5143,151 @@ async fn offline_read_recorded_before_source_novel_id_is_held_against_id_keyed_s
     assert_eq!(op.entity.work().unwrap().source_novel_id.as_deref(), Some("book"));
     assert_eq!(op.value, parse_val(json!({ "progress": 100, "readAt": 500 })));
 }
+
+#[tokio::test]
+async fn synced_partial_read_on_newly_added_server_work_is_included_in_remaining_download_window() {
+    use crate::db::chapter::list_download_goal_window_chapters_in_conn;
+    use crate::db::novel_download_goal::{NovelDownloadGoalDto, RememberedNovelChapterDto};
+
+    let test = open_test_db().await;
+    let pool = test.db.writer();
+    let binding = sample_binding();
+    let work = json!({
+        "pluginId": "source",
+        "sourceNovelId": "book-partial",
+        "novelPath": "/book-partial",
+        "name": "Partial Book",
+    });
+
+    // Device B receives Device A's reading state and resume anchor before adding the work.
+    with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        let work = work.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                bind_user_state_workspace_in_tx(conn, ctx, &binding).await?;
+                let page = parse_page(json!({
+                    "version": 1,
+                    "workspaceId": binding.workspace_id,
+                    "epoch": binding.epoch,
+                    "headRevision": 4,
+                    "through": 4,
+                    "nextCursor": 4,
+                    "hasMore": false,
+                    "records": [
+                        shared_record(
+                            json!({ "kind": "reading", "work": work, "chapter": { "chapterPath": "/book-partial/1" } }),
+                            json!({ "progress": 100, "readAt": 100 }),
+                            1,
+                            "dev-a-1",
+                        ),
+                        shared_record(
+                            json!({ "kind": "reading", "work": work, "chapter": { "chapterPath": "/book-partial/2" } }),
+                            json!({ "progress": 100, "readAt": 200 }),
+                            2,
+                            "dev-a-2",
+                        ),
+                        shared_record(
+                            json!({ "kind": "reading", "work": work, "chapter": { "chapterPath": "/book-partial/3" } }),
+                            json!({ "progress": 45, "readAt": 300 }),
+                            3,
+                            "dev-a-3",
+                        ),
+                        shared_record(
+                            json!({ "kind": "resume", "work": work }),
+                            json!({ "chapter": { "chapterPath": "/book-partial/3" }, "anchor": null, "openedAt": 300 }),
+                            4,
+                            "dev-a-4",
+                        ),
+                    ],
+                }));
+                apply_user_state_read_page_in_tx(conn, ctx, &binding, &page).await?;
+                Ok(())
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    // Device B adds the work to its library from Content Server (no local chapter bodies downloaded yet).
+    sqlx::query(
+        "INSERT INTO novel (id, plugin_id, source_novel_id, path, name, in_library, is_local) \
+         VALUES (1, 'source', 'book-partial', '/book-partial', 'Partial Book', 1, 0)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chapter (id, novel_id, path, name, position, progress, read_at, is_downloaded, content_bytes) VALUES \
+           (11, 1, '/book-partial/1', 'Ch 1', 1, 0, NULL, 0, 0), \
+           (12, 1, '/book-partial/2', 'Ch 2', 2, 0, NULL, 0, 0), \
+           (13, 1, '/book-partial/3', 'Ch 3', 3, 0, NULL, 0, 0), \
+           (14, 1, '/book-partial/4', 'Ch 4', 4, 0, NULL, 0, 0), \
+           (15, 1, '/book-partial/5', 'Ch 5', 5, 0, NULL, 0, 0)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let effects = with_write_tx(pool, TxOptions::default(), {
+        let binding = binding.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                project_pending_user_state_in_tx(None, conn, ctx, &binding, &HashSet::new()).await
+            })
+        }
+    })
+    .await
+    .unwrap()
+    .value;
+
+    assert_eq!(effects.resumes.len(), 1);
+    assert_eq!(effects.resumes[0].novel_id, 1);
+    assert_eq!(effects.resumes[0].chapter_id, Some(13));
+
+    let mut conn = pool.acquire().await.unwrap();
+    let with_resume = list_download_goal_window_chapters_in_conn(
+        &mut conn,
+        &[1],
+        &NovelDownloadGoalDto::AllRemaining,
+        &[RememberedNovelChapterDto {
+            novel_id: 1,
+            chapter_id: 13,
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        with_resume.iter().map(|row| row.chapter.id).collect::<Vec<_>>(),
+        vec![13, 14, 15]
+    );
+
+    let without_resume = list_download_goal_window_chapters_in_conn(
+        &mut conn,
+        &[1],
+        &NovelDownloadGoalDto::AllRemaining,
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        without_resume.iter().map(|row| row.chapter.id).collect::<Vec<_>>(),
+        vec![13, 14, 15]
+    );
+
+    let keep_ahead = list_download_goal_window_chapters_in_conn(
+        &mut conn,
+        &[1],
+        &NovelDownloadGoalDto::KeepAhead { count: 1 },
+        &[RememberedNovelChapterDto {
+            novel_id: 1,
+            chapter_id: 13,
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        keep_ahead.iter().map(|row| row.chapter.id).collect::<Vec<_>>(),
+        vec![13, 14]
+    );
+}

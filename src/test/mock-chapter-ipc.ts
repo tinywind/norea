@@ -589,11 +589,16 @@ export function createChapterIpcHandler(options: ChapterIpcBridgeOptions) {
               if (list[i]!.progress >= 100) anchorIdx = i;
             }
           }
-          const after = list.slice(anchorIdx + 1);
+          const includeAnchor =
+            anchorIdx >= 0 && !(list[anchorIdx]!.progress >= FINISHED_PROGRESS);
+          const startIdx =
+            anchorIdx < 0 ? 0 : includeAnchor ? anchorIdx : anchorIdx + 1;
+          const remaining = list.slice(startIdx);
+          const count = goal.count ?? 0;
           out.push(
             ...(goal.kind === "keep_ahead"
-              ? after.slice(0, goal.count ?? 0)
-              : after),
+              ? remaining.slice(0, includeAnchor ? count + 1 : count)
+              : remaining),
           );
         }
         return { handled: true, result: out };

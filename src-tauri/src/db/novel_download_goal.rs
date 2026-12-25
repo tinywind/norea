@@ -543,31 +543,43 @@ pub async fn resume_stopped_novel_download_goals_in_tx(
         .collect())
 }
 
-/// Resolves the reading anchor `(position, id)` for download-goal windowing:
-/// the remembered chapter if it still belongs to `novel_id`, else the latest
-/// chapter by `read_at` (tie-breaking earliest in reading order), else the
-/// furthest finished chapter (`progress >= 100`) in reading order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GoalReadingAnchor {
+    pub position: i64,
+    pub id: i64,
+    pub is_finished: bool,
+}
+
+/// Resolves the reading anchor `(position, id, is_finished)` for download-goal
+/// windowing: the remembered chapter if it still belongs to `novel_id`, else
+/// the latest chapter by `read_at` (tie-breaking earliest in reading order),
+/// else the furthest finished chapter (`progress >= 100`) in reading order.
 pub(crate) async fn resolve_goal_reading_anchor_in_conn(
     conn: &mut SqliteConnection,
     novel_id: i64,
     remembered_chapter_id: Option<i64>,
-) -> Result<Option<(i64, i64)>, String> {
+) -> Result<Option<GoalReadingAnchor>, String> {
     if let Some(remembered_id) = remembered_chapter_id {
-        let row: Option<(i64, i64)> = sqlx::query_as(
-            "SELECT position, id FROM chapter WHERE novel_id = ?1 AND id = ?2 LIMIT 1",
+        let row: Option<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT position, id, (progress >= 100) AS is_finished \
+             FROM chapter WHERE novel_id = ?1 AND id = ?2 LIMIT 1",
         )
         .bind(novel_id)
         .bind(remembered_id)
         .fetch_optional(&mut *conn)
         .await
         .map_err(|err| format!("db novel goal: resolve remembered reading anchor: {err}"))?;
-        if row.is_some() {
-            return Ok(row);
+        if let Some((position, id, is_finished)) = row {
+            return Ok(Some(GoalReadingAnchor {
+                position,
+                id,
+                is_finished: is_finished != 0,
+            }));
         }
     }
 
-    let latest_read: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT position, id FROM chapter \
+    let latest_read: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT position, id, (progress >= 100) AS is_finished FROM chapter \
          WHERE novel_id = ?1 AND read_at IS NOT NULL \
          ORDER BY read_at DESC, position ASC, id ASC LIMIT 1",
     )
@@ -575,11 +587,15 @@ pub(crate) async fn resolve_goal_reading_anchor_in_conn(
     .fetch_optional(&mut *conn)
     .await
     .map_err(|err| format!("db novel goal: resolve read_at reading anchor: {err}"))?;
-    if latest_read.is_some() {
-        return Ok(latest_read);
+    if let Some((position, id, is_finished)) = latest_read {
+        return Ok(Some(GoalReadingAnchor {
+            position,
+            id,
+            is_finished: is_finished != 0,
+        }));
     }
 
-    sqlx::query_as(
+    let furthest_finished: Option<(i64, i64)> = sqlx::query_as(
         "SELECT position, id FROM chapter \
          WHERE novel_id = ?1 AND progress >= 100 \
          ORDER BY position DESC, id DESC LIMIT 1",
@@ -587,7 +603,12 @@ pub(crate) async fn resolve_goal_reading_anchor_in_conn(
     .bind(novel_id)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|err| format!("db novel goal: resolve finished reading anchor: {err}"))
+    .map_err(|err| format!("db novel goal: resolve finished reading anchor: {err}"))?;
+    Ok(furthest_finished.map(|(position, id)| GoalReadingAnchor {
+        position,
+        id,
+        is_finished: true,
+    }))
 }
 
 async fn list_active_goal_novel_ids_in_conn(
@@ -695,15 +716,29 @@ pub async fn list_download_goal_protected_chapter_ids_in_conn(
         )
         .await?;
         let ids: Vec<i64> = match (goal, anchor) {
-            (NovelDownloadGoalDto::KeepAhead { count }, Some((pos, id))) => sqlx::query_scalar(
+            (NovelDownloadGoalDto::KeepAhead { count }, Some(anchor)) if anchor.is_finished => {
+                sqlx::query_scalar(
+                    "SELECT id FROM chapter \
+                     WHERE novel_id = ?1 AND (position > ?2 OR (position = ?2 AND id > ?3)) \
+                     ORDER BY position ASC, id ASC LIMIT ?4",
+                )
+                .bind(novel_id)
+                .bind(anchor.position)
+                .bind(anchor.id)
+                .bind(*count)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(|err| format!("db novel goal: list keep_ahead protected chapters: {err}"))?
+            }
+            (NovelDownloadGoalDto::KeepAhead { count }, Some(anchor)) => sqlx::query_scalar(
                 "SELECT id FROM chapter \
-                 WHERE novel_id = ?1 AND (position > ?2 OR (position = ?2 AND id > ?3)) \
+                 WHERE novel_id = ?1 AND (position > ?2 OR (position = ?2 AND id >= ?3)) \
                  ORDER BY position ASC, id ASC LIMIT ?4",
             )
             .bind(novel_id)
-            .bind(pos)
-            .bind(id)
-            .bind(*count)
+            .bind(anchor.position)
+            .bind(anchor.id)
+            .bind(count.saturating_add(1))
             .fetch_all(&mut *conn)
             .await
             .map_err(|err| format!("db novel goal: list keep_ahead protected chapters: {err}"))?,
@@ -717,14 +752,27 @@ pub async fn list_download_goal_protected_chapter_ids_in_conn(
             .fetch_all(&mut *conn)
             .await
             .map_err(|err| format!("db novel goal: list keep_ahead protected chapters: {err}"))?,
-            (NovelDownloadGoalDto::AllRemaining, Some((pos, id))) => sqlx::query_scalar(
+            (NovelDownloadGoalDto::AllRemaining, Some(anchor)) if anchor.is_finished => {
+                sqlx::query_scalar(
+                    "SELECT id FROM chapter \
+                     WHERE novel_id = ?1 AND (position > ?2 OR (position = ?2 AND id > ?3)) \
+                     ORDER BY position ASC, id ASC",
+                )
+                .bind(novel_id)
+                .bind(anchor.position)
+                .bind(anchor.id)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(|err| format!("db novel goal: list remaining protected chapters: {err}"))?
+            }
+            (NovelDownloadGoalDto::AllRemaining, Some(anchor)) => sqlx::query_scalar(
                 "SELECT id FROM chapter \
-                 WHERE novel_id = ?1 AND (position > ?2 OR (position = ?2 AND id > ?3)) \
+                 WHERE novel_id = ?1 AND (position > ?2 OR (position = ?2 AND id >= ?3)) \
                  ORDER BY position ASC, id ASC",
             )
             .bind(novel_id)
-            .bind(pos)
-            .bind(id)
+            .bind(anchor.position)
+            .bind(anchor.id)
             .fetch_all(&mut *conn)
             .await
             .map_err(|err| format!("db novel goal: list remaining protected chapters: {err}"))?,
@@ -809,8 +857,14 @@ pub async fn is_chapter_goal_protected_in_conn(
     }
 
     let anchor = resolve_goal_reading_anchor_in_conn(conn, novel_id, remembered_chapter_id).await?;
-    if let Some((anchor_pos, anchor_id)) = anchor {
-        if !(target_pos > anchor_pos || (target_pos == anchor_pos && target_id > anchor_id)) {
+    if let Some(anchor) = anchor {
+        let in_range = if anchor.is_finished {
+            target_pos > anchor.position || (target_pos == anchor.position && target_id > anchor.id)
+        } else {
+            target_pos > anchor.position
+                || (target_pos == anchor.position && target_id >= anchor.id)
+        };
+        if !in_range {
             return Ok(false);
         }
     }
@@ -818,8 +872,12 @@ pub async fn is_chapter_goal_protected_in_conn(
     match goal {
         NovelDownloadGoalDto::AllRemaining => Ok(true),
         NovelDownloadGoalDto::KeepAhead { count } => {
+            let limit = match anchor {
+                Some(anchor) if !anchor.is_finished => count.saturating_add(1),
+                _ => *count,
+            };
             let preceding: i64 = match anchor {
-                Some((anchor_pos, anchor_id)) => sqlx::query_scalar(
+                Some(anchor) if anchor.is_finished => sqlx::query_scalar(
                     "SELECT COUNT(*) FROM ( \
                        SELECT 1 FROM chapter \
                        WHERE novel_id = ?1 \
@@ -829,11 +887,29 @@ pub async fn is_chapter_goal_protected_in_conn(
                      )",
                 )
                 .bind(novel_id)
-                .bind(anchor_pos)
-                .bind(anchor_id)
+                .bind(anchor.position)
+                .bind(anchor.id)
                 .bind(target_pos)
                 .bind(target_id)
-                .bind(*count)
+                .bind(limit)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(|err| format!("db novel goal: count preceding window chapters: {err}"))?,
+                Some(anchor) => sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM ( \
+                       SELECT 1 FROM chapter \
+                       WHERE novel_id = ?1 \
+                         AND (position > ?2 OR (position = ?2 AND id >= ?3)) \
+                         AND (position < ?4 OR (position = ?4 AND id < ?5)) \
+                       LIMIT ?6 \
+                     )",
+                )
+                .bind(novel_id)
+                .bind(anchor.position)
+                .bind(anchor.id)
+                .bind(target_pos)
+                .bind(target_id)
+                .bind(limit)
                 .fetch_one(&mut *conn)
                 .await
                 .map_err(|err| format!("db novel goal: count preceding window chapters: {err}"))?,
@@ -848,12 +924,12 @@ pub async fn is_chapter_goal_protected_in_conn(
                 .bind(novel_id)
                 .bind(target_pos)
                 .bind(target_id)
-                .bind(*count)
+                .bind(limit)
                 .fetch_one(&mut *conn)
                 .await
                 .map_err(|err| format!("db novel goal: count preceding window chapters: {err}"))?,
             };
-            Ok(preceding < *count)
+            Ok(preceding < limit)
         }
         NovelDownloadGoalDto::Entire => Ok(true),
         NovelDownloadGoalDto::None => Ok(false),
@@ -1389,5 +1465,42 @@ mod tests {
         // Paused novel 3 is not protected even under Entire.
         assert!(!is_chapter_goal_protected_in_conn(&mut conn, filter, &NovelDownloadGoalDto::Entire, 3, 30, None).await.unwrap());
         assert!(is_chapter_goal_protected_in_conn(&mut conn, filter, &NovelDownloadGoalDto::Entire, 1, 10, None).await.unwrap());
+
+        // Partially-read anchor (progress < 100) is included in both KeepAhead and AllRemaining protection.
+        sqlx::query("UPDATE chapter SET progress = 45, read_at = 300 WHERE id = 12")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let partial_keep_ahead = list_download_goal_protected_chapter_ids_in_conn(
+            &mut conn,
+            filter,
+            &NovelDownloadGoalDto::KeepAhead { count: 1 },
+            &[1],
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(partial_keep_ahead, vec![12, 13]);
+        assert!(!is_chapter_goal_protected_in_conn(&mut conn, filter, &NovelDownloadGoalDto::KeepAhead { count: 1 }, 1, 11, None).await.unwrap());
+        assert!(is_chapter_goal_protected_in_conn(&mut conn, filter, &NovelDownloadGoalDto::KeepAhead { count: 1 }, 1, 12, None).await.unwrap());
+        assert!(is_chapter_goal_protected_in_conn(&mut conn, filter, &NovelDownloadGoalDto::KeepAhead { count: 1 }, 1, 13, None).await.unwrap());
+        assert!(!is_chapter_goal_protected_in_conn(&mut conn, filter, &NovelDownloadGoalDto::KeepAhead { count: 1 }, 1, 14, None).await.unwrap());
+
+        let partial_remaining = list_download_goal_protected_chapter_ids_in_conn(
+            &mut conn,
+            filter,
+            &NovelDownloadGoalDto::AllRemaining,
+            &[1],
+            &[RememberedNovelChapterDto {
+                novel_id: 1,
+                chapter_id: 12,
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(partial_remaining, vec![12, 13, 14]);
+        assert!(!is_chapter_goal_protected_in_conn(&mut conn, filter, &NovelDownloadGoalDto::AllRemaining, 1, 11, Some(12)).await.unwrap());
+        assert!(is_chapter_goal_protected_in_conn(&mut conn, filter, &NovelDownloadGoalDto::AllRemaining, 1, 12, Some(12)).await.unwrap());
+        assert!(is_chapter_goal_protected_in_conn(&mut conn, filter, &NovelDownloadGoalDto::AllRemaining, 1, 14, Some(12)).await.unwrap());
     }
 }

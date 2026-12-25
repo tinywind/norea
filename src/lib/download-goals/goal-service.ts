@@ -75,13 +75,20 @@ function interactiveAheadChapterIds(
     return new Set(windowChapters.map((chapter) => chapter.id));
   }
   const aheadCount = DEFAULT_AUTOMATIC_DOWNLOAD_GOAL.count;
-  if (goal.kind === "all_remaining") {
-    return new Set(windowChapters.slice(0, aheadCount).map((chapter) => chapter.id));
-  }
   const anchorIndex =
     anchorChapterId !== null
       ? windowChapters.findIndex((chapter) => chapter.id === anchorChapterId)
       : -1;
+  if (goal.kind === "all_remaining") {
+    if (anchorIndex >= 0) {
+      return new Set(
+        windowChapters
+          .slice(anchorIndex, anchorIndex + 1 + aheadCount)
+          .map((chapter) => chapter.id),
+      );
+    }
+    return new Set(windowChapters.slice(0, aheadCount).map((chapter) => chapter.id));
+  }
   return new Set(
     windowChapters
       .slice(anchorIndex + 1, anchorIndex + 1 + aheadCount)

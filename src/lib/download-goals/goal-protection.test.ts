@@ -4,10 +4,10 @@ import type {
   NovelDownloadGoal,
   RememberedNovelChapter,
 } from "../../db/queries/novel-download-goal";
-import { goalReadingChapterId, goalTargetChapters } from "./goal-targets";
+import { goalReadingChapterId, goalTargetChapters, type GoalChapter } from "./goal-targets";
 
 const mocks = vi.hoisted(() => ({
-  chapters: [10, 11, 12, 13].map(id => ({ id, isDownloaded: true, contentBytes: 5, mediaRepairNeeded: false, readAt: null, progress: 0 })),
+  chapters: [10, 11, 12, 13].map(id => ({ id, isDownloaded: true, contentBytes: 5, mediaRepairNeeded: false, readAt: null as number | null, progress: id <= 11 ? 100 : 0 })) as GoalChapter[],
   listProtected: vi.fn(),
   isProtected: vi.fn(),
 }));
@@ -43,6 +43,13 @@ beforeEach(() => {
 it("protects the global range in one batched query rather than per-novel chapter loads", async () => {
   expect(await listGoalProtectedChapterIds([1])).toEqual(new Set([12]));
   expect(mocks.listProtected).toHaveBeenCalledOnce();
+});
+
+it("also protects an unfinished partially-read anchor chapter alongside its keep-ahead window", async () => {
+  mocks.chapters = [10, 11, 12, 13].map(id => ({
+    id, isDownloaded: true, contentBytes: 5, mediaRepairNeeded: false, readAt: id === 11 ? 200 : null, progress: id === 10 ? 100 : id === 11 ? 45 : 0,
+  }));
+  expect(await listGoalProtectedChapterIds([1])).toEqual(new Set([11, 12]));
 });
 
 it("protects every covered chapter from cleanup under the global entire policy", async () => {

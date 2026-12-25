@@ -62,11 +62,11 @@ beforeEach(() => {
   useReaderStore.setState({ lastReadChapterByNovel: { 1: 10, 2: 20, 3: 30, 4: 40, 5: 50 } });
   mocks.novels = [novel(1, { goal: { kind: "entire" } }), novel(2), novel(3), novel(4, { goal: { kind: "entire" } }), novel(5, { pluginId: "gone" }), novel(6)];
   mocks.chapters = new Map([
-    [1, [row(10), row(11, stored)]],
-    [2, [row(20), row(21, { isDownloadQueued: true })]],
-    [3, [row(30), row(31)]],
-    [4, [row(40, stored), row(41, { ...stored, mediaRepairNeeded: true })]],
-    [6, [row(60, stored), row(61)]],
+    [1, [row(10, { progress: 100 }), row(11, stored)]],
+    [2, [row(20, { progress: 100 }), row(21, { isDownloadQueued: true })]],
+    [3, [row(30, { progress: 100 }), row(31)]],
+    [4, [row(40, { ...stored, progress: 100 }), row(41, { ...stored, mediaRepairNeeded: true })]],
+    [6, [row(60, { ...stored, progress: 100 }), row(61)]],
   ]);
   mocks.excluded = new Map([[6, [61]]]);
   mocks.failed = [{ chapterId: 31 }];
@@ -97,5 +97,10 @@ it("reports no automatic goal state when the global policy is off despite retain
 
 it("uses the global entire range for offline state", async () => {
   useDownloadGoalSettingsStore.getState().setAutomaticGoal({ kind: "entire" });
+  expect((await describeDownloadGoalOfflineStates()).get(1)).toBe("downloading");
+});
+
+it("reports downloading when an unfinished partially-read anchor chapter is not yet stored", async () => {
+  mocks.chapters.set(1, [row(10, { progress: 45, readAt: 100 }), row(11, stored)]);
   expect((await describeDownloadGoalOfflineStates()).get(1)).toBe("downloading");
 });

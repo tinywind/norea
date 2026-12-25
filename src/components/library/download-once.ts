@@ -12,7 +12,7 @@ import { throwIfAborted } from "../../lib/abort";
 import { isChapterDownloadQueued, type ChapterDownloadJob } from "../../lib/tasks/chapter-download";
 import { submitChapterDownloadRequest } from "../../lib/tasks/chapter-download-requests";
 import { MAX_ROUTE_QUERY_ROWS } from "../../lib/performance-budgets";
-import { goalReadingChapterId } from "../../lib/download-goals/goal-targets";
+import { goalReadingChapterId, goalTargetChapters } from "../../lib/download-goals/goal-targets";
 import { readServerNovelSource } from "../../lib/content-sync/novel-source";
 import { useReaderStore } from "../../store/reader";
 
@@ -42,6 +42,24 @@ function normalizeDownloadCount(count: number): number {
   return Math.max(0, Math.floor(count));
 }
 
+function orderChaptersForDownload(
+  chapters: readonly LibraryDownloadChapter[],
+): readonly LibraryDownloadChapter[] {
+  for (let index = 1; index < chapters.length; index += 1) {
+    const previous = chapters[index - 1]!;
+    const current = chapters[index]!;
+    if (
+      previous.position > current.position ||
+      (previous.position === current.position && previous.id > current.id)
+    ) {
+      return [...chapters].sort(
+        (left, right) => left.position - right.position || left.id - right.id,
+      );
+    }
+  }
+  return chapters;
+}
+
 /**
  * Selects the requested reading-order chapters for an immediate download,
  * excluding stored and already queued chapters.
@@ -51,22 +69,22 @@ export function selectDownloadChaptersOnce(
   selection: DownloadOnceSelection,
   rememberedChapterId: number | undefined,
 ): LibraryDownloadChapter[] {
+  const ordered = orderChaptersForDownload(chapters);
   if (selection.kind === "all") {
-    return chapters.filter(isDownloadableChapter);
+    return ordered.filter(isDownloadableChapter);
   }
   if (selection.kind === "fromStartMissing") {
     const count = normalizeDownloadCount(selection.count);
-    return count === 0 ? [] : chapters.filter(isDownloadableChapter).slice(0, count);
+    return count === 0 ? [] : ordered.filter(isDownloadableChapter).slice(0, count);
   }
   if (selection.kind === "afterLastDownloaded") {
     const count = normalizeDownloadCount(selection.count);
     if (count === 0) return [];
-    const lastIndex = lastDownloadedChapterIndex(chapters);
-    return chapters.slice(lastIndex + 1).filter(isDownloadableChapter).slice(0, count);
+    const lastIndex = lastDownloadedChapterIndex(ordered);
+    return ordered.slice(lastIndex + 1).filter(isDownloadableChapter).slice(0, count);
   }
-  const current = goalReadingChapterId(chapters, rememberedChapterId);
-  const currentIndex = current === undefined ? -1 : chapters.findIndex(chapter => chapter.id === current);
-  return chapters.slice(currentIndex + 1).filter(isDownloadableChapter);
+  const current = goalReadingChapterId(ordered, rememberedChapterId);
+  return goalTargetChapters({ kind: "all_remaining" }, ordered, current).filter(isDownloadableChapter);
 }
 
 export interface DownloadOnceOutcome {
