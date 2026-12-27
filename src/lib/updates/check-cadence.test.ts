@@ -1,6 +1,14 @@
 import { expect, it } from "vitest";
 import type { CheckCandidate } from "../../db/queries/novel-freshness";
-import { checkIntervalSeconds, isCheckDue, selectDueChecks, SOURCE_CHECKS_PER_HOUR } from "./check-cadence";
+import {
+  automaticCheckCooldownMs,
+  checkIntervalSeconds,
+  isCheckDue,
+  MAX_AUTOMATIC_CHECK_COOLDOWN_MS,
+  MIN_AUTOMATIC_CHECK_COOLDOWN_MS,
+  selectDueChecks,
+  SOURCE_CHECKS_PER_HOUR,
+} from "./check-cadence";
 
 const HOUR = 3600;
 const DAY = 24 * HOUR;
@@ -42,4 +50,15 @@ it("checks novels being read first and keeps each source within its hourly budge
   expect(selectDueChecks(candidates, {
     intervalHours: 12, nowSeconds: now, recentChecksBySource: new Map([["s", SOURCE_CHECKS_PER_HOUR - 1]]),
   })).toEqual([3, 2]);
+});
+
+it("computes bounded per-source cooldown for automatic update checks", () => {
+  expect(automaticCheckCooldownMs(0)).toBe(0);
+  expect(automaticCheckCooldownMs(-5)).toBe(0);
+  expect(automaticCheckCooldownMs(Number.NaN)).toBe(0);
+  expect(automaticCheckCooldownMs(1)).toBe(MIN_AUTOMATIC_CHECK_COOLDOWN_MS);
+  expect(automaticCheckCooldownMs(2)).toBe(2_000);
+  expect(automaticCheckCooldownMs(10)).toBe(10_000);
+  expect(automaticCheckCooldownMs(60)).toBe(MAX_AUTOMATIC_CHECK_COOLDOWN_MS);
+  expect(automaticCheckCooldownMs(120)).toBe(MAX_AUTOMATIC_CHECK_COOLDOWN_MS);
 });

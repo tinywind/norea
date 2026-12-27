@@ -7,11 +7,31 @@ const DAY = 24 * HOUR;
 /** Automatic checks per source per hour; catch-up beyond it is spread over the following hours. */
 export const SOURCE_CHECKS_PER_HOUR = 30;
 
+/** Minimum inter-check delay for automatic source checks when per-source cooldown is enabled. */
+export const MIN_AUTOMATIC_CHECK_COOLDOWN_MS = 2_000;
+
+/** Upper bound for per-source automatic update-check cooldown (matches browse settings). */
+export const MAX_AUTOMATIC_CHECK_COOLDOWN_MS = 60_000;
+
 /** Failed checks in a row after which a novel's checks back off and show as paused. */
 export const CHECK_BACKOFF_FAILURES = 3;
 
 /** A novel opened after this long without a check is checked in the background. */
 export const STALE_ON_OPEN_SECONDS = 6 * HOUR;
+
+/**
+ * Delay between consecutive automatic update checks for the same source.
+ * Returns 0 when cooldown is disabled (<= 0), otherwise honors the configured cooldown
+ * within `[MIN_AUTOMATIC_CHECK_COOLDOWN_MS, MAX_AUTOMATIC_CHECK_COOLDOWN_MS]`.
+ */
+export function automaticCheckCooldownMs(cooldownSeconds: number): number {
+  if (!Number.isFinite(cooldownSeconds) || cooldownSeconds <= 0) return 0;
+  const configuredMs = Math.round(cooldownSeconds * 1_000);
+  return Math.min(
+    MAX_AUTOMATIC_CHECK_COOLDOWN_MS,
+    Math.max(MIN_AUTOMATIC_CHECK_COOLDOWN_MS, configuredMs),
+  );
+}
 
 const isReading = (novel: CheckCandidate) =>
   novel.hasGoal || (novel.lastReadAt !== null && novel.unreadChapters > 0);

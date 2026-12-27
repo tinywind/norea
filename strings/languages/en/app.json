@@ -956,7 +956,7 @@
   "browseSettings.sourceRequestTimeout": "Source request timeout",
   "browseSettings.sourceRequestTimeout.description": "Stop waiting for a source page after this many seconds.",
   "browseSettings.chapterDownloadCooldown": "Per-source chapter download cooldown",
-  "browseSettings.chapterDownloadCooldown.description": "Seconds to wait between chapter downloads from the same source. Browsing and reading are not delayed.",
+  "browseSettings.chapterDownloadCooldown.description": "Seconds between chapter downloads and automatic checks on the same source. Browsing and reading are not delayed.",
   "settings.downloads.mobileData.label": "Automatic downloads on mobile data",
   "settings.downloads.mobileData.description": "Off waits for Wi-Fi. Downloads you start yourself always run.",
   "settings.downloads.finishedCleanup.label": "Remove finished chapters automatically",
