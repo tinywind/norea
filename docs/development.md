@@ -212,7 +212,7 @@ retries, because the Gradle Plugin Portal intermittently fails to serve the
 
 Advanced CodeQL jobs prepare a verified language-specific CLI archive with
 `node scripts/prepare-codeql.mjs` inside `node:26-trixie-slim` before
-initialization. The script pins CLI 2.27.4 and official asset hashes, and
+initialization. The script pins CLI 2.27.7 and official asset hashes, and
 passes the local archive through the action's `tools` input (or to the CodeQL
 CLI inside the Android builder container for `java-kotlin`). Update those pins
 when intentionally updating the CLI. Android plugin dependencies prefer Maven

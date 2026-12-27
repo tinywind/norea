@@ -9,25 +9,25 @@ import { pathToFileURL } from "node:url";
 
 // Keep the CLI version already selected by the CodeQL Action in these workflows.
 // Asset IDs, sizes and SHA-256 digests come from the official release API:
-// https://api.github.com/repos/github/codeql-action/releases/tags/codeql-bundle-v2.27.4
+// https://api.github.com/repos/github/codeql-action/releases/tags/codeql-bundle-v2.27.7
 // Update all four assets together when updating the CodeQL CLI version.
-export const CODEQL_VERSION = "2.27.4";
+export const CODEQL_VERSION = "2.27.7";
 export const CODEQL_BUNDLES = {
   actions: {
-    language: "actions", id: 692238277, bytes: 97_007_028,
-    sha256: "f12b84c1ed3540c54691257ddea1b72b62f785c8bb3eca907562c6a8a2361d32",
+    language: "actions", id: 833155674, bytes: 97_123_504,
+    sha256: "c6adcfa0f826514a1540ab4b04a0e0f9ce5a8a202f4de239469e89f1bc1a773e",
   },
   "javascript-typescript": {
-    language: "javascript", id: 692239234, bytes: 136_296_871,
-    sha256: "082e798c97831283a2a5f69e9198c51270e5767013d5333daeeab6520af9ce72",
+    language: "javascript", id: 833156666, bytes: 136_133_904,
+    sha256: "89ebdf1db6e4ef18e0e7a0112e04f085b5e01b75ac5341121ce75caab654b680",
   },
   rust: {
-    language: "rust", id: 692239605, bytes: 98_269_325,
-    sha256: "1c2f867094b80e43c9a0e511090e57e0ea3bf107600b4b3763c52b9020b4ec4b",
+    language: "rust", id: 833157315, bytes: 98_470_280,
+    sha256: "dd26c2b3ac35582b6001b67a55165fc335f9678ca01634bf050688d3f4ed5ed9",
   },
   "java-kotlin": {
-    language: "java", id: 692239162, bytes: 278_757_821,
-    sha256: "dbeb8e2f4454bf4aad35fe16d8770dcc4a4ce0c3585d8952d57e41905396aff8",
+    language: "java", id: 833156491, bytes: 278_410_124,
+    sha256: "9796271edcf3707a876d7c72bd89c15b126bc95d1e0d23997bf2f3283bf7e309",
   },
 };
 
