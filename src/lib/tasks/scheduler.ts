@@ -3151,8 +3151,11 @@ export class TaskScheduler {
   private scheduleSnapshotFlush(): void {
     if (this.snapshotFlushScheduled) return;
     this.snapshotFlushScheduled = true;
+    const now = performance.now();
     const throttleMs =
-      this.lastSnapshotFlushAt + SNAPSHOT_FLUSH_MIN_INTERVAL_MS - performance.now();
+      this.lastSnapshotFlushAt > now
+        ? 0
+        : this.lastSnapshotFlushAt + SNAPSHOT_FLUSH_MIN_INTERVAL_MS - now;
     if (throttleMs > 0) {
       this.snapshotTimeoutHandle = setTimeout(
         () => this.runScheduledSnapshotFlush(),

@@ -66,15 +66,23 @@ vi.mock("../tasks/scheduler", () => ({
 }));
 
 import { recordNovelCheck } from "../../db/queries/novel-freshness";
+import { useBrowseStore } from "../../store/browse";
 import { syncNovelFromSource } from "../plugins/sync-novel";
 import { enqueueSourceTask } from "../tasks/source-tasks";
 import { SOURCE_CHECKS_PER_HOUR } from "./check-cadence";
-import { cancelLibraryUpdateCheck, checkForNewChapters, newChapterCheckDedupeKey } from "./check-library-updates";
+import {
+  cancelLibraryUpdateCheck,
+  checkForNewChapters,
+  newChapterCheckDedupeKey,
+  resetAutomaticCheckPacingForTests,
+} from "./check-library-updates";
 
 const novel = (id: number, pluginId = "source") => ({ id, pluginId, path: `/n/${id}`, name: `Novel ${id}` });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetAutomaticCheckPacingForTests();
+  useBrowseStore.setState({ chapterDownloadCooldownSeconds: 0 });
   mocks.records = [];
   mocks.recent = new Map();
   mocks.latest = undefined;

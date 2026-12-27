@@ -44,8 +44,9 @@ vi.mock("../plugins/sync-novel", () => ({
   syncNovelFromSource: mocks.syncNovelFromSource,
 }));
 
+import { useBrowseStore } from "../../store/browse";
 import { taskScheduler } from "../tasks/scheduler";
-import { checkForNewChapters } from "./check-library-updates";
+import { checkForNewChapters, resetAutomaticCheckPacingForTests } from "./check-library-updates";
 
 function makeNovels(pluginId: string, startId: number, count: number) {
   return Array.from({ length: count }, (_, index) => ({
@@ -69,6 +70,8 @@ function hasActiveUpdateCheck(): boolean {
 describe("library.checkUpdates cross-source starvation resistance", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAutomaticCheckPacingForTests();
+    useBrowseStore.setState({ chapterDownloadCooldownSeconds: 0 });
     taskScheduler.cancelActiveTasks({ discardQueued: true });
     taskScheduler.hydrateSourceAccessBlocks([]);
     taskScheduler.hydrateDownloadFailureStops({ sourceErrors: {} });

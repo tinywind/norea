@@ -6,6 +6,7 @@ import {
 } from "../../db/queries/chapter";
 import { listLibraryNovelRefreshTargets, type LibraryNovelRefreshFilter } from "../../db/queries/novel";
 import { countRecentChecksBySource, recordNovelCheck } from "../../db/queries/novel-freshness";
+import { useBrowseStore } from "../../store/browse";
 import { isAbortError } from "../abort";
 import { getPluginBaseUrl } from "../plugins/base-url";
 import { pluginManager } from "../plugins/manager";
@@ -17,7 +18,7 @@ import { runBoundedTaskBatch } from "../tasks/batch-window";
 import { hasUnverifiedSourceAccessBlock } from "../tasks/source-access-gate";
 import { enqueueSourceTask } from "../tasks/source-tasks";
 import { taskScheduler, type TaskHandle, type TaskRunContext } from "../tasks/scheduler";
-import { SOURCE_CHECKS_PER_HOUR } from "./check-cadence";
+import { automaticCheckCooldownMs, SOURCE_CHECKS_PER_HOUR } from "./check-cadence";
 
 export interface NovelForCheck {
   id: number;
@@ -147,6 +148,8 @@ interface CheckRun {
   strikes: Map<string, number>;
   /** Source check task per novel handed to its source. */
   taskIds: Map<number, string>;
+  /** Callbacks notified when pending queue, pause state, blocks, or cancellation changes. */
+  wakeWaiters: Set<() => void>;
   onProgress: Set<(progress: CheckProgress) => void>;
   taskTitle: (novel: NovelForCheck) => string;
   /** Settles once the run has listed its own novels. */
@@ -155,6 +158,13 @@ interface CheckRun {
 }
 
 let activeRun: CheckRun | null = null;
+/** Last finished automatic check timestamp per source, used to space consecutive checks. */
+const lastAutomaticCheckFinishedAt = new Map<string, number>();
+
+/** Test hook: forget recorded per-source automatic check cooldown timestamps. */
+export function resetAutomaticCheckPacingForTests(): void {
+  lastAutomaticCheckFinishedAt.clear();
+}
 
 /**
  * The novels a manual check may add, within each source's hourly budget: checks recorded in the
@@ -209,6 +219,7 @@ async function joinRun(run: CheckRun, options: NewChapterCheckOptions): Promise<
     }
   }
   if (options.onProgress) run.onProgress.add(options.onProgress);
+  for (const wake of [...run.wakeWaiters]) wake();
   return true;
 }
 
@@ -226,6 +237,7 @@ async function runNewChapterCheck(
     deferredNovels: 0,
     strikes: new Map(),
     taskIds: new Map(),
+    wakeWaiters: new Set(),
     onProgress: new Set(options.onProgress ? [options.onProgress] : []),
     taskTitle: (novel) => options.taskTitle?.(novel) ?? novel.name,
     listed: new Promise((resolve) => { finishListing = resolve; }),
@@ -283,6 +295,45 @@ async function runNewChapterCheck(
       pluginId,
       pluginScopeKey(pluginId),
     );
+
+  const isUpdateCheckGroupPaused = (): boolean =>
+    Boolean(taskScheduler.getSnapshot().pausedTaskGroups?.includes("libraryUpdates"));
+
+  const remainingSourceCooldownMs = (sourceId: string): number => {
+    const cooldownMs = automaticCheckCooldownMs(
+      useBrowseStore.getState().chapterDownloadCooldownSeconds,
+    );
+    if (cooldownMs <= 0) return 0;
+    const lastFinishedAt = lastAutomaticCheckFinishedAt.get(sourceId);
+    if (lastFinishedAt === undefined) return 0;
+    const now = Date.now();
+    if (lastFinishedAt > now) {
+      lastAutomaticCheckFinishedAt.delete(sourceId);
+      return 0;
+    }
+    const elapsed = now - lastFinishedAt;
+    return elapsed < cooldownMs ? cooldownMs - elapsed : 0;
+  };
+
+  const shouldPaceNovelCheck = (novel: NovelForCheck): boolean => {
+    if (!run.automatic || run.userRequested.has(novel.id)) return false;
+    if (novel.pluginId === LOCAL_PLUGIN_ID) return false;
+    if (!pluginManager.getPlugin(novel.pluginId)) return false;
+    if (backedOff(novel) || sourceAccessBlocked(novel.pluginId)) return false;
+    return isUpdateCheckGroupPaused() || remainingSourceCooldownMs(novel.pluginId) > 0;
+  };
+
+  const cancelQueuedInFlightChecks = () => {
+    for (const queuedTaskId of run.taskIds.values()) {
+      if (taskScheduler.getTask(queuedTaskId)?.status === "queued") {
+        taskScheduler.cancel(queuedTaskId);
+      }
+    }
+  };
+
+  const notifyWaiters = () => {
+    for (const wake of [...run.wakeWaiters]) wake();
+  };
 
   const cancelBlockedInFlightChecks = () => {
     const blocks = taskScheduler.getSnapshot().sourceAccessBlocks;
@@ -377,6 +428,7 @@ async function runNewChapterCheck(
       title: run.taskTitle(novel),
     });
     run.taskIds.set(novel.id, handle.id);
+    let attemptedSourceRequest = true;
     try {
       const result = await handle.promise;
       checkedNovels += 1;
@@ -385,10 +437,12 @@ async function runNewChapterCheck(
     } catch (error) {
       if (isAbortError(error) && !context?.signal.aborted) {
         if (backedOff(novel)) {
+          attemptedSourceRequest = false;
           run.deferredNovels += 1;
           return;
         }
         if (sourceAccessBlocked(novel.pluginId)) {
+          attemptedSourceRequest = false;
           if (run.automatic && !run.userRequested.has(novel.id)) {
             run.deferredNovels += 1;
             return;
@@ -406,7 +460,11 @@ async function runNewChapterCheck(
           return;
         }
       }
-      if (!isAbortError(error)) recordSourceOutcome(novel, handle.id, false);
+      if (isAbortError(error)) {
+        attemptedSourceRequest = false;
+      } else {
+        recordSourceOutcome(novel, handle.id, false);
+      }
       failures.push({
         novelId: novel.id,
         novelName: novel.name,
@@ -415,6 +473,9 @@ async function runNewChapterCheck(
         reason: { kind: "error", message: describeError(error) },
       });
     } finally {
+      if (attemptedSourceRequest && run.automatic) {
+        lastAutomaticCheckFinishedAt.set(novel.pluginId, Date.now());
+      }
       run.inFlight.delete(novel.id);
       run.taskIds.delete(novel.id);
       processedNovels += 1;
@@ -426,11 +487,70 @@ async function runNewChapterCheck(
   // and starve healthy sources. Novels added by a joining check are picked up by their
   // running source worker or by the next outer iteration.
   const activeSources = new Set<string>();
+  const peekNextPendingForSource = (sourceId: string): NovelForCheck | undefined =>
+    run.pending.find((novel) => novel.pluginId === sourceId);
   const shiftNextPendingForSource = (sourceId: string): NovelForCheck | undefined => {
     const index = run.pending.findIndex((novel) => novel.pluginId === sourceId);
     if (index < 0) return undefined;
     return run.pending.splice(index, 1)[0];
   };
+  const waitForSourceCooldown = (sourceId: string): Promise<void> =>
+    new Promise<void>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let scheduledUntil = 0;
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        scheduledUntil = 0;
+        run.wakeWaiters.delete(evaluate);
+        resolve();
+      };
+
+      const evaluate = () => {
+        if (settled) return;
+        if (context?.signal.aborted) {
+          finish();
+          return;
+        }
+        const nextNovel = peekNextPendingForSource(sourceId);
+        if (!nextNovel || !shouldPaceNovelCheck(nextNovel)) {
+          finish();
+          return;
+        }
+        if (isUpdateCheckGroupPaused()) {
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          scheduledUntil = 0;
+          return;
+        }
+        const delayMs = remainingSourceCooldownMs(sourceId);
+        if (delayMs <= 0) {
+          finish();
+          return;
+        }
+        const targetUntil = Date.now() + delayMs;
+        if (timer !== null && Math.abs(targetUntil - scheduledUntil) <= 10) return;
+        if (timer !== null) clearTimeout(timer);
+        scheduledUntil = targetUntil;
+        timer = setTimeout(() => {
+          timer = null;
+          scheduledUntil = 0;
+          evaluate();
+        }, delayMs);
+      };
+
+      run.wakeWaiters.add(evaluate);
+      evaluate();
+    });
+
   function* takePendingSources(): Generator<string> {
     while (!context?.signal.aborted) {
       const next = run.pending.find((novel) => !activeSources.has(novel.pluginId));
@@ -442,6 +562,13 @@ async function runNewChapterCheck(
   const drainSource = async (sourceId: string) => {
     try {
       while (!context?.signal.aborted) {
+        const nextNovel = peekNextPendingForSource(sourceId);
+        if (!nextNovel) break;
+        if (shouldPaceNovelCheck(nextNovel)) {
+          await waitForSourceCooldown(sourceId);
+          if (context?.signal.aborted) break;
+          continue;
+        }
         const novel = shiftNextPendingForSource(sourceId);
         if (!novel) break;
         await checkNovel(novel);
@@ -451,10 +578,19 @@ async function runNewChapterCheck(
     }
   };
 
+  const onAbort = () => {
+    cancelQueuedInFlightChecks();
+    notifyWaiters();
+  };
+  context?.signal.addEventListener("abort", onAbort, { once: true });
   const unsubscribeEvents = taskScheduler.subscribeEvents?.((event) => {
     if (event.task.status === "queued") cancelBlockedInFlightChecks();
+    notifyWaiters();
   });
-  const unsubscribeSnapshot = taskScheduler.subscribe?.(cancelBlockedInFlightChecks);
+  const unsubscribeSnapshot = taskScheduler.subscribe?.(() => {
+    cancelBlockedInFlightChecks();
+    notifyWaiters();
+  });
 
   try {
     reportProgress();
@@ -466,9 +602,15 @@ async function runNewChapterCheck(
       });
     }
   } finally {
+    context?.signal.removeEventListener("abort", onAbort);
     unsubscribeEvents?.();
     unsubscribeSnapshot?.();
+    notifyWaiters();
     if (activeRun === run) activeRun = null;
+  }
+
+  if (context?.signal.aborted) {
+    throw context.signal.reason ?? new DOMException("Task was cancelled.", "AbortError");
   }
 
   const updatesPage = await listLibraryUpdatesPage(options.limit);
