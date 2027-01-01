@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UserStateOperation, UserStateReadResponse, UserStateRecord } from "./types";
 
 const mocks = vi.hoisted(() => ({
-  available: vi.fn(), resumeRestored: vi.fn(), getBinding: vi.fn(), getCursor: vi.fn(), status: vi.fn(), bind: vi.fn(), rebind: vi.fn(), reconcile: vi.fn(), applyRetention: vi.fn(),
+  available: vi.fn(), resumeRestored: vi.fn(), getBinding: vi.fn(), getCursor: vi.fn(), status: vi.fn(), bind: vi.fn(), rebind: vi.fn(), reconcile: vi.fn(),
+  stageBegin: vi.fn(), stageAppend: vi.fn(), stageCommit: vi.fn(), stageAbort: vi.fn(),
+  applyRetention: vi.fn(),
   prepare: vi.fn(), apply: vi.fn(), ack: vi.fn(), prune: vi.fn(),
   conflicts: vi.fn(), deferred: vi.fn(), resolve: vi.fn(), active: vi.fn(), register: vi.fn(), forget: vi.fn(), fetch: vi.fn(),
   currentSet: vi.fn(), projection: vi.fn(), recoverProjection: vi.fn(),
@@ -10,7 +12,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../db/user-state", () => ({
   assertUserStateAvailable: mocks.available, resumeUserStateAfterRestore: mocks.resumeRestored,
   getUserStateBinding: mocks.getBinding, getUserStateCursor: mocks.getCursor, getUserStateLedgerStatus: mocks.status, bindUserStateWorkspace: mocks.bind,
-  rebindUserStateWorkspace: mocks.rebind, reconcileUserStateSnapshot: mocks.reconcile, applyLocalUserStateRetention: mocks.applyRetention,
+  rebindUserStateWorkspace: mocks.rebind, reconcileUserStateSnapshot: mocks.reconcile,
+  beginUserStateSnapshotStage: mocks.stageBegin, appendUserStateSnapshotStage: mocks.stageAppend,
+  commitUserStateSnapshotStage: mocks.stageCommit, abortUserStateSnapshotStage: mocks.stageAbort,
+  applyLocalUserStateRetention: mocks.applyRetention,
   prepareUserStateOperations: mocks.prepare, applyUserStateReadPage: mocks.apply, acknowledgeUserStateOperations: mocks.ack,
   pruneUserStateOperations: mocks.prune,
   materializePendingUserState: mocks.recoverProjection,
@@ -51,6 +56,11 @@ beforeEach(() => {
   mocks.bind.mockResolvedValue(undefined);
   mocks.rebind.mockResolvedValue(undefined);
   mocks.reconcile.mockResolvedValue({ resumes: [] });
+  let nextStage = 0;
+  mocks.stageBegin.mockImplementation(async () => `stage-${++nextStage}`);
+  mocks.stageAppend.mockImplementation(async (_stageId, _binding, pageRecords: UserStateRecord[]) => pageRecords.length);
+  mocks.stageCommit.mockResolvedValue({ resumes: [] });
+  mocks.stageAbort.mockResolvedValue(undefined);
   mocks.applyRetention.mockResolvedValue(0);
   mocks.prepare.mockImplementation(async () => outbox);
   mocks.apply.mockImplementation(async (_binding, page: UserStateReadResponse) => {
@@ -436,9 +446,12 @@ it("negotiates userStateRetentionVersion, handles 410 Gone via paginated snapsho
 
   await synchronizeUserState();
   expect(mocks.bind).toHaveBeenCalledWith(binding, { seedAllowed: true, seedCutoffMs: 1_700_000_000_000 });
-  expect(mocks.reconcile).toHaveBeenCalledWith(binding, {
-    records: [published], snapshotRevision: 3, seedAllowed: false, seedCutoffMs: 1_700_000_000_000,
+  expect(mocks.stageBegin).toHaveBeenCalledExactlyOnceWith(binding);
+  expect(mocks.stageAppend).toHaveBeenCalledExactlyOnceWith("stage-1", binding, [published]);
+  expect(mocks.stageCommit).toHaveBeenCalledExactlyOnceWith("stage-1", binding, {
+    snapshotRevision: 3, seedAllowed: false, seedCutoffMs: 1_700_000_000_000,
   });
+  expect(mocks.stageAbort).not.toHaveBeenCalled();
   expect((await getUserStateStatus()).seedCutoffAt).toBe(1_700_000_000_000);
 
   // Epoch change sets epochMismatch; Mode B rebind clears it and passes headRevision.
@@ -546,7 +559,7 @@ it("fails after exhausting MAX_SNAPSHOT_RETRIES on persistent 410 cursor-compact
     }
     return original(url, init);
   });
-  mocks.reconcile.mockImplementation(async (_b, args: { snapshotRevision: number }) => {
+  mocks.stageCommit.mockImplementation(async (_stageId, _b, args: { snapshotRevision: number }) => {
     cursor = args.snapshotRevision;
     return { resumes: [] };
   });
@@ -592,7 +605,10 @@ it("does not reconcile or mutate retentionStatusByServer if multi-page /snapshot
   });
 
   await expect(synchronizeUserState()).rejects.toMatchObject({ status: 500 });
-  expect(mocks.reconcile).not.toHaveBeenCalled();
+  expect(mocks.stageBegin).toHaveBeenCalledExactlyOnceWith(binding);
+  expect(mocks.stageAppend).toHaveBeenCalledExactlyOnceWith("stage-1", binding, [published]);
+  expect(mocks.stageCommit).not.toHaveBeenCalled();
+  expect(mocks.stageAbort).toHaveBeenCalledExactlyOnceWith("stage-1");
   expect(cursor).toBe(0);
   expect(useUserStateStore.getState().retentionStatusByServer?.[binding.serverUrl]).toEqual({
     seedAllowed: true,
@@ -600,9 +616,10 @@ it("does not reconcile or mutate retentionStatusByServer if multi-page /snapshot
   });
 });
 
-it("reconciles multi-page /snapshot at min(snapshotRevision) and catches up via /read", async () => {
+it("reconciles multi-page /snapshot by streaming each page to the stage, committing at min(snapshotRevision), and catching up via /read", async () => {
   const original = mocks.fetch.getMockImplementation()!;
   let snapshotPage = 0;
+  const events: string[] = [];
   const readCalls: { after: number; through: number }[] = [];
   head = 5;
   outbox = [];
@@ -626,6 +643,7 @@ it("reconciles multi-page /snapshot at min(snapshotRevision) and catches up via 
     }
     if (path.endsWith("/user-state/snapshot")) {
       snapshotPage += 1;
+      events.push(`fetch:${snapshotPage}`);
       if (snapshotPage === 1) {
         return Response.json({
           version: 1, workspaceId: binding.workspaceId, epoch: binding.epoch, headRevision: 5, snapshotRevision: 5,
@@ -648,15 +666,29 @@ it("reconciles multi-page /snapshot at min(snapshotRevision) and catches up via 
     }
     return original(url, init);
   });
-  mocks.reconcile.mockImplementation(async (_b, args: { snapshotRevision: number }) => {
+  mocks.stageAppend.mockImplementation(async (_stageId, _b, pageRecords: UserStateRecord[]) => {
+    events.push(`append:${pageRecords.map(r => r.operationId).join(",")}`);
+    return pageRecords.length;
+  });
+  mocks.stageCommit.mockImplementation(async (_stageId, _b, args: { snapshotRevision: number }) => {
+    events.push(`commit:${args.snapshotRevision}`);
     cursor = args.snapshotRevision;
     return { resumes: [] };
   });
 
   await synchronizeUserState();
-  expect(mocks.reconcile).toHaveBeenCalledWith(binding, {
-    records: [published, rec7], snapshotRevision: 5, seedAllowed: false, seedCutoffMs: null,
+  // Each snapshot page must be streamed into the Rust stage before the next page is fetched.
+  expect(events).toEqual([
+    "fetch:1",
+    `append:${published.operationId}`,
+    "fetch:2",
+    `append:${rec7.operationId}`,
+    "commit:5",
+  ]);
+  expect(mocks.stageCommit).toHaveBeenCalledExactlyOnceWith("stage-1", binding, {
+    snapshotRevision: 5, seedAllowed: false, seedCutoffMs: null,
   });
+  expect(mocks.stageAbort).not.toHaveBeenCalled();
   expect(readCalls).toEqual([{ after: 5, through: 7 }]);
   expect(cursor).toBe(7);
 });

@@ -5,124 +5,33 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   save: vi.fn(),
 }));
 
-vi.mock("./pack", () => ({
-  packBackup: vi.fn(),
-}));
-
 vi.mock("./snapshot", () => ({
-  applyBackupSnapshot: vi.fn(),
-  gatherBackupSnapshot: vi.fn(),
-}));
-
-vi.mock("./unpack", () => ({
-  unpackBackup: vi.fn(),
+  exportBackupSnapshotToFile: vi.fn(),
+  importBackupSnapshotFromFile: vi.fn(),
 }));
 
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { translate } from "../../i18n";
 import { useAppearanceStore } from "../../store/appearance";
 import {
-  BACKUP_FORMAT_VERSION,
-  type BackupManifest,
-} from "./format";
-import {
   defaultBackupFilename,
   exportBackupToFile,
   importBackupFromFile,
 } from "./io";
-import { packBackup } from "./pack";
 import {
-  applyBackupSnapshot,
-  gatherBackupSnapshot,
+  exportBackupSnapshotToFile,
+  importBackupSnapshotFromFile,
 } from "./snapshot";
-import { unpackBackup } from "./unpack";
 
 const openMock = vi.mocked(open);
 const saveMock = vi.mocked(save);
-const packBackupMock = vi.mocked(packBackup);
-const applyBackupSnapshotMock = vi.mocked(applyBackupSnapshot);
-const gatherBackupSnapshotMock = vi.mocked(gatherBackupSnapshot);
-const unpackBackupMock = vi.mocked(unpackBackup);
-
-function makeManifest(): BackupManifest {
-  return {
-    version: BACKUP_FORMAT_VERSION,
-    exportedAt: 1_700_000_000,
-    novels: [],
-    chapters: [
-      {
-        id: 10,
-        novelId: 1,
-        path: "/c/1",
-        name: "Chapter 1",
-        chapterNumber: "1",
-        position: 1,
-        page: "1",
-        bookmark: false,
-        progress: 0,
-        isDownloaded: false,
-        contentType: "html",
-        sourceContentType: "html",
-        content: null,
-        contentBytes: 0,
-        mediaBytes: 0,
-        releaseTime: null,
-        readAt: null,
-        createdAt: 1_700_000_000,
-        foundAt: 1_700_000_000,
-        foundByCheck: false,
-        updatedAt: 1_700_000_000,
-      },
-      {
-        id: 11,
-        novelId: 1,
-        path: "/c/2",
-        name: "Downloaded Chapter",
-        chapterNumber: "2",
-        position: 2,
-        page: "1",
-        bookmark: false,
-        progress: 0,
-        isDownloaded: true,
-        contentType: "html",
-        sourceContentType: "html",
-        content: null,
-        contentBytes: 0,
-        mediaBytes: 0,
-        releaseTime: null,
-        readAt: null,
-        createdAt: 1_700_000_000,
-        foundAt: 1_700_000_000,
-        foundByCheck: false,
-        updatedAt: 1_700_000_000,
-      },
-    ],
-    categories: [],
-    novelCategories: [],
-    repositories: [],
-    vpnGateServerVerdicts: [],
-    downloadGoals: [],
-    installedPlugins: [
-      {
-        id: "demo",
-        name: "Demo",
-        lang: "en",
-        version: "1.0.0",
-        iconUrl: "https://example.test/icon.png",
-        sourceUrl: "https://example.test/index.js",
-        sourceCode: "module.exports.default = {};",
-        installedAt: 1_700_000_000,
-        repositoryUrl: null,
-      },
-    ],
-    settings: [{ key: "reader-settings", value: "{\"state\":{}}" }],
-  };
-}
+const exportBackupSnapshotToFileMock = vi.mocked(exportBackupSnapshotToFile);
+const importBackupSnapshotFromFileMock = vi.mocked(importBackupSnapshotFromFile);
 
 beforeEach(() => {
   vi.clearAllMocks();
-  packBackupMock.mockResolvedValue(undefined);
-  applyBackupSnapshotMock.mockResolvedValue(undefined);
+  exportBackupSnapshotToFileMock.mockResolvedValue(undefined);
+  importBackupSnapshotFromFileMock.mockResolvedValue(undefined);
 });
 
 describe("defaultBackupFilename", () => {
@@ -138,10 +47,8 @@ describe("backup import/export flow", () => {
   it.each([
     "C:\\backup.zip",
     "content://com.android.externalstorage.documents/document/backup.zip",
-  ])("exports a gathered snapshot directly through Rust to %s", async (destination) => {
-    const manifest = makeManifest();
+  ])("streams a backup snapshot directly through Rust to %s", async (destination) => {
     saveMock.mockResolvedValue(destination);
-    gatherBackupSnapshotMock.mockResolvedValue(manifest);
 
     const path = await exportBackupToFile();
 
@@ -152,8 +59,7 @@ describe("backup import/export flow", () => {
       ),
       filters: [{ name: "Norea Backup", extensions: ["zip"] }],
     });
-    expect(gatherBackupSnapshotMock).toHaveBeenCalledTimes(1);
-    expect(packBackupMock).toHaveBeenCalledWith(manifest, destination);
+    expect(exportBackupSnapshotToFileMock).toHaveBeenCalledExactlyOnceWith(destination);
   });
 
   it("localizes the backup file picker filter using the active locale", async () => {
@@ -185,17 +91,14 @@ describe("backup import/export flow", () => {
     const path = await exportBackupToFile();
 
     expect(path).toBeNull();
-    expect(gatherBackupSnapshotMock).not.toHaveBeenCalled();
-    expect(packBackupMock).not.toHaveBeenCalled();
+    expect(exportBackupSnapshotToFileMock).not.toHaveBeenCalled();
   });
 
   it.each([
     "C:\\backup.zip",
     "content://com.android.externalstorage.documents/document/backup.zip",
   ])("imports the selected backup directly through Rust from %s", async (source) => {
-    const manifest = makeManifest();
     openMock.mockResolvedValue(source);
-    unpackBackupMock.mockResolvedValue(manifest);
 
     const path = await importBackupFromFile();
 
@@ -204,19 +107,16 @@ describe("backup import/export flow", () => {
       multiple: false,
       filters: [{ name: "Norea Backup", extensions: ["zip"] }],
     });
-    expect(unpackBackupMock).toHaveBeenCalledWith(source);
-    expect(applyBackupSnapshotMock).toHaveBeenCalledWith(manifest);
+    expect(importBackupSnapshotFromFileMock).toHaveBeenCalledExactlyOnceWith(source);
   });
 
-  it("propagates unpack failures before applying a backup", async () => {
+  it("propagates native import failures", async () => {
     const uri = "content://com.android.externalstorage.documents/document/backup.zip";
     const failure = new Error("bad backup");
     openMock.mockResolvedValue(uri);
-    unpackBackupMock.mockRejectedValue(failure);
+    importBackupSnapshotFromFileMock.mockRejectedValue(failure);
 
     await expect(importBackupFromFile()).rejects.toThrow(failure);
-
-    expect(applyBackupSnapshotMock).not.toHaveBeenCalled();
   });
 
   it("skips import work when the open dialog is cancelled", async () => {
@@ -225,8 +125,7 @@ describe("backup import/export flow", () => {
     const path = await importBackupFromFile();
 
     expect(path).toBeNull();
-    expect(unpackBackupMock).not.toHaveBeenCalled();
-    expect(applyBackupSnapshotMock).not.toHaveBeenCalled();
+    expect(importBackupSnapshotFromFileMock).not.toHaveBeenCalled();
   });
 
   it("skips import work when an unexpected array result narrows out", async () => {
@@ -238,7 +137,6 @@ describe("backup import/export flow", () => {
     const path = await importBackupFromFile();
 
     expect(path).toBeNull();
-    expect(unpackBackupMock).not.toHaveBeenCalled();
-    expect(applyBackupSnapshotMock).not.toHaveBeenCalled();
+    expect(importBackupSnapshotFromFileMock).not.toHaveBeenCalled();
   });
 });

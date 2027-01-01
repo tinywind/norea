@@ -42,7 +42,13 @@ import {
   encodeBackupManifest,
   parseBackupManifest,
 } from "./format";
-import { applyBackupSnapshot, gatherBackupSnapshot } from "./snapshot";
+import {
+  applyBackupSnapshot,
+  exportAutomaticBackupSnapshot,
+  exportBackupSnapshotToFile,
+  gatherBackupSnapshot,
+  importBackupSnapshotFromFile,
+} from "./snapshot";
 import { runContentStorageOperation } from "../content-sync/storage-operation";
 import { serializeUserStateSynchronization } from "../user-state/maintenance";
 
@@ -541,5 +547,92 @@ describe("applyBackupSnapshot", () => {
     storage.clear();
     await applyBackupSnapshot(parsed);
     expect(storage.getItem("download-goal-settings")).toBe(goalSetting);
+  });
+
+  it("streams backup export and auto-backup through native Rust commands with only portable settings", async () => {
+    installLocalStorage({
+      "reader-settings": '{"state":{"fontSize":18}}',
+      "plugin-v2:demo": '{"cookie":"ignored-by-unrelated"}',
+      "norea-content-device-token": "secret-do-not-export",
+    });
+    const fixed = new Date(1_700_000_000_000);
+
+    await exportBackupSnapshotToFile("content://doc/backup.zip", fixed);
+    expect(invokeMock).toHaveBeenCalledWith("backup_export_to_file", {
+      outputPath: "content://doc/backup.zip",
+      settings: [
+        { key: "plugin-v2:demo", value: '{"cookie":"ignored-by-unrelated"}' },
+        { key: "reader-settings", value: '{"state":{"fontSize":18}}' },
+      ],
+      exportedAt: 1_700_000_000,
+    });
+
+    invokeMock.mockClear();
+    await exportAutomaticBackupSnapshot("norea-auto-backup-20261104090807.zip", 5, fixed);
+    expect(invokeMock).toHaveBeenCalledWith("backup_export_auto", {
+      settings: [
+        { key: "plugin-v2:demo", value: '{"cookie":"ignored-by-unrelated"}' },
+        { key: "reader-settings", value: '{"state":{"fontSize":18}}' },
+      ],
+      fileName: "norea-auto-backup-20261104090807.zip",
+      keep: 5,
+      exportedAt: 1_700_000_000,
+    });
+  });
+
+  it("imports a backup archive natively through Rust and applies only returned portable settings", async () => {
+    const storage = installLocalStorage({
+      "app-appearance-settings": "old",
+      unrelated: "keep",
+    });
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "backup_import_from_file") {
+        return {
+          value: [
+            { key: "app-appearance-settings", value: "restored" },
+            { key: "norea-content-device-token", value: "ignored" },
+          ],
+          effects: {},
+        };
+      }
+      return { value: null, effects: {} };
+    });
+
+    await importBackupSnapshotFromFile("content://doc/backup.zip");
+
+    expect(invokeMock).toHaveBeenCalledWith("backup_import_from_file", {
+      inputPath: "content://doc/backup.zip",
+      scanId: expect.stringMatching(/^backup-import-\d+-\d+$/),
+    });
+    expect(restoreWorkMetadataDirectoriesFromRust).toHaveBeenCalledExactlyOnceWith(true);
+    expect(storage.getItem("app-appearance-settings")).toBe("restored");
+    expect(storage.getItem("norea-content-device-token")).toBeNull();
+    expect(storage.getItem("unrelated")).toBe("keep");
+  });
+
+  it("forwards abort signal cancellation during native backup import without mutating settings", async () => {
+    const storage = installLocalStorage({ "app-appearance-settings": "old" });
+    const controller = new AbortController();
+    let rejectImport!: (error: Error) => void;
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "backup_import_from_file") {
+        return new Promise((_resolve, reject) => {
+          rejectImport = reject;
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    const pending = importBackupSnapshotFromFile("C:\\backup.zip", controller.signal);
+    await vi.waitFor(() => expect(rejectImport).toEqual(expect.any(Function)));
+    controller.abort();
+    rejectImport(new Error("Storage recovery cancelled."));
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(invokeMock).toHaveBeenCalledWith("backup_cancel_stored_works_scan", {
+      scanId: expect.stringMatching(/^backup-import-\d+-\d+$/),
+    });
+    expect(storage.getItem("app-appearance-settings")).toBe("old");
+    expect(restoreWorkMetadataDirectoriesFromRust).not.toHaveBeenCalled();
   });
 });

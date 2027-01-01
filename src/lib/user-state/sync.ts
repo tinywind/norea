@@ -1,8 +1,10 @@
 import {
-  acknowledgeUserStateOperations, applyLocalUserStateRetention, applyUserStateReadPage, assertUserStateAvailable,
-  bindUserStateWorkspace, getUserStateBinding, getUserStateCursor, getUserStateLedgerStatus, listUserStateConflicts,
+  abortUserStateSnapshotStage, acknowledgeUserStateOperations, appendUserStateSnapshotStage,
+  applyLocalUserStateRetention, applyUserStateReadPage, assertUserStateAvailable,
+  beginUserStateSnapshotStage, bindUserStateWorkspace, commitUserStateSnapshotStage,
+  getUserStateBinding, getUserStateCursor, getUserStateLedgerStatus, listUserStateConflicts,
   materializePendingUserState, prepareUserStateOperations, pruneUserStateOperations,
-  rebindUserStateWorkspace as rebindUserStateWorkspaceInDb, reconcileUserStateSnapshot,
+  rebindUserStateWorkspace as rebindUserStateWorkspaceInDb,
   resolveUserStateLedgerConflict, resumeUserStateAfterRestore as resumeRestoredLedger, setUserStateActiveServer,
 } from "../../db/user-state";
 import { waitForUserStateDeferredApply } from "../../db/user-state-core";
@@ -26,7 +28,7 @@ import {
   userStateJsonBytes, UserStateProtocolError, USER_STATE_CLIENT_BATCH_BYTES, USER_STATE_LEGACY_MAX_BATCH,
   USER_STATE_MAX_BYTES, USER_STATE_VERSION, type ResolveUserStateConflictInput, type UserStateBinding,
   type UserStateMergeResponse, type UserStateOperation, type UserStateReadResponse, type UserStateRebindMode,
-  type UserStateRecord, type UserStateRetentionResponse, type UserStateStatus, type UserStateWorkspace,
+  type UserStateRetentionResponse, type UserStateStatus, type UserStateWorkspace,
 } from "./types";
 
 interface Synchronization {
@@ -328,43 +330,53 @@ async function runSynchronization(serverUrl: string, controller: AbortController
     let snapshotAttempts = 0;
 
     async function reconcileFromSnapshot(): Promise<number> {
-      const collected: UserStateRecord[] = [];
+      const stageId = await beginUserStateSnapshotStage(binding);
+      let committed = false;
       let afterEntityKey: string | null = null;
       let snapshotRevision: number | null = null;
       let latestSeedAllowed = retention?.seedAllowed ?? true;
       let latestSeedCutoffMs = retention?.seedCutoffAt ?? null;
-      for (;;) {
-        check();
-        let page;
-        try {
-          page = parseUserStateSnapshotResponse(
-            await request(serverUrl, "/user-state/snapshot", token, signal, {
-              workspaceId: binding.workspaceId,
-              epoch: binding.epoch,
-              ...(afterEntityKey !== null ? { afterEntityKey } : {}),
-            }),
-          );
-        } catch (error) {
-          await probe409Mismatch(error);
+      try {
+        for (;;) {
+          check();
+          let page;
+          try {
+            page = parseUserStateSnapshotResponse(
+              await request(serverUrl, "/user-state/snapshot", token, signal, {
+                workspaceId: binding.workspaceId,
+                epoch: binding.epoch,
+                ...(afterEntityKey !== null ? { afterEntityKey } : {}),
+              }),
+            );
+          } catch (error) {
+            await probe409Mismatch(error);
+          }
+          check();
+          assertActiveWorkspace(page!);
+          snapshotRevision = snapshotRevision === null
+            ? page!.snapshotRevision
+            : Math.min(snapshotRevision, page!.snapshotRevision);
+          observedHead = Math.max(observedHead, page!.headRevision, page!.snapshotRevision);
+          latestSeedAllowed = page!.seedAllowed;
+          latestSeedCutoffMs = page!.seedCutoffAt;
+          if (page!.records.length > 0) {
+            await appendUserStateSnapshotStage(stageId, binding, page!.records);
+          }
+          if (!page!.hasMore) break;
+          afterEntityKey = page!.nextEntityKey;
         }
         check();
-        assertActiveWorkspace(page!);
-        snapshotRevision = snapshotRevision === null
-          ? page!.snapshotRevision
-          : Math.min(snapshotRevision, page!.snapshotRevision);
-        observedHead = Math.max(observedHead, page!.headRevision, page!.snapshotRevision);
-        latestSeedAllowed = page!.seedAllowed;
-        latestSeedCutoffMs = page!.seedCutoffAt;
-        collected.push(...page!.records);
-        if (!page!.hasMore) break;
-        afterEntityKey = page!.nextEntityKey;
+        await commitUserStateSnapshotStage(stageId, binding, {
+          snapshotRevision: snapshotRevision ?? 0,
+          seedAllowed: latestSeedAllowed,
+          seedCutoffMs: latestSeedCutoffMs,
+        });
+        committed = true;
+      } finally {
+        if (!committed) {
+          await abortUserStateSnapshotStage(stageId).catch(() => undefined);
+        }
       }
-      await reconcileUserStateSnapshot(binding, {
-        records: collected,
-        snapshotRevision: snapshotRevision ?? 0,
-        seedAllowed: latestSeedAllowed,
-        seedCutoffMs: latestSeedCutoffMs,
-      });
       check();
       useUserStateStore.getState().setRetentionStatus?.(serverUrl, {
         seedAllowed: latestSeedAllowed,

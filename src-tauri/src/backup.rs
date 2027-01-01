@@ -11,15 +11,16 @@
 //! storage. Only the current manifest-only archive format is supported.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Cursor, Read, Seek, Write};
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sqlx::{AssertSqlSafe, Row, Sqlite, SqlitePool};
-use tauri::{AppHandle, State, async_runtime};
+use tauri::{AppHandle, Manager, State, async_runtime};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -29,10 +30,14 @@ const BYTES_PER_MIB: u64 = 1024 * 1024;
 const MANIFEST_ENTRY: &str = "manifest.json";
 const MAX_BACKUP_ARCHIVE_BYTES: u64 = 2 * 1024 * BYTES_PER_MIB;
 const MAX_BACKUP_ZIP_ENTRIES: usize = 1;
-const MAX_BACKUP_MANIFEST_BYTES: u64 = 256 * BYTES_PER_MIB;
+const MAX_BACKUP_MANIFEST_BYTES: u64 = 512 * BYTES_PER_MIB;
 const MAX_BACKUP_TOTAL_UNCOMPRESSED_BYTES: u64 = 2 * 1024 * BYTES_PER_MIB;
 const MAX_BACKUP_COMPRESSION_RATIO: u64 = 200;
 const MIN_BACKUP_RATIO_CHECK_BYTES: u64 = BYTES_PER_MIB;
+const BACKUP_EXPORT_NOVEL_PAGE_SIZE: i64 = 200;
+const BACKUP_EXPORT_ROW_PAGE_SIZE: i64 = 2000;
+const BACKUP_TEMP_DIR_NAME: &str = "backup-io";
+static NEXT_BACKUP_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 /// Folder in the storage root that automatic backups are written to.
 const AUTO_BACKUP_DIR: &str = "backups";
 const AUTO_BACKUP_PREFIX: &str = "norea-auto-backup-";
@@ -140,16 +145,156 @@ pub struct UnpackedBackup {
     pub manifest_json: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSettingDto {
+    pub key: String,
+    pub value: String,
+}
+
+fn is_backup_setting_key(key: &str) -> bool {
+    matches!(
+        key,
+        "app-appearance-settings"
+            | "app-notification-settings"
+            | "browse-plugin-settings"
+            | "download-goal-settings"
+            | "download-recovery-settings"
+            | "norea-library-settings"
+            | "reader-settings"
+    ) || key.starts_with("plugin-v2:")
+        || key.starts_with("source-filters:")
+}
+
+fn filter_and_sort_backup_settings(settings: &[BackupSettingDto]) -> Vec<BackupSettingDto> {
+    let mut filtered: Vec<BackupSettingDto> = settings
+        .iter()
+        .filter(|entry| is_backup_setting_key(&entry.key))
+        .cloned()
+        .collect();
+    filtered.sort_by(|left, right| left.key.cmp(&right.key));
+    filtered
+}
+
+fn normalize_chapter_content_type(value: &str) -> &'static str {
+    match value {
+        "html" => "html",
+        "text" => "text",
+        "pdf" => "pdf",
+        "markdown" => "markdown",
+        "epub" => "epub",
+        _ => "html",
+    }
+}
+
+fn is_known_chapter_content_type(value: &str) -> bool {
+    matches!(value, "html" | "text" | "pdf" | "markdown" | "epub")
+}
+
+fn is_stored_chapter_content_type(value: &str) -> bool {
+    matches!(value, "html" | "pdf" | "epub")
+}
+
+fn stored_chapter_content_type(value: &str) -> &'static str {
+    match normalize_chapter_content_type(value) {
+        "text" | "markdown" => "html",
+        other => other,
+    }
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+struct TempFileGuard {
+    path: PathBuf,
+}
+
+impl TempFileGuard {
+    fn create_in(dir: &Path, prefix: &str) -> Result<(Self, File), String> {
+        fs::create_dir_all(dir)
+            .map_err(|err| format!("backup temp: create {}: {err}", dir.display()))?;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        for _ in 0..16 {
+            let seq = NEXT_BACKUP_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("{prefix}-{stamp}-{seq}.tmp"));
+            let mut options = OpenOptions::new();
+            options.read(true).write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&path) {
+                Ok(file) => return Ok((Self { path }, file)),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(format!("backup temp: create {}: {err}", path.display()));
+                }
+            }
+        }
+        Err("backup temp: failed to allocate temporary file".to_string())
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+pub fn cleanup_backup_temp_files_startup(app: &AppHandle) -> Result<(), String> {
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|err| format!("backup temp: resolve cache dir: {err}"))?
+        .join(BACKUP_TEMP_DIR_NAME);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("backup temp: read {}: {err}", dir.display())),
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            let _ = fs::remove_file(path);
+        }
+    }
+    Ok(())
+}
+
+fn backup_temp_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .app_cache_dir()
+        .map_err(|err| format!("backup temp: resolve cache dir: {err}"))?
+        .join(BACKUP_TEMP_DIR_NAME))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BackupRestoreManifest {
     version: u32,
+    #[serde(default)]
+    exported_at: Option<i64>,
     novels: Vec<BackupRestoreNovel>,
     chapters: Vec<BackupRestoreChapter>,
     categories: Vec<BackupRestoreCategory>,
     novel_categories: Vec<BackupRestoreNovelCategory>,
     repositories: Vec<BackupRestoreRepository>,
     installed_plugins: Vec<BackupRestoreInstalledPlugin>,
+    #[serde(default)]
+    settings: Option<Vec<BackupSettingDto>>,
     vpn_gate_server_verdicts: Vec<BackupRestoreVpnGateServerVerdict>,
     download_goals: Vec<BackupRestoreNovelDownloadGoal>,
 }
@@ -1322,7 +1467,7 @@ async fn gather_backup_snapshot_in_tx(
         let stable_id = if is_system {
             None
         } else {
-            crate::db::user_state::core::stable_category_id_in_tx(&mut **tx, id, false).await?
+            crate::db::user_state::core::stable_category_id_in_tx(tx, id, false).await?
         };
         categories.push(BackupGatheredCategoryDto {
             id,
@@ -1879,6 +2024,1482 @@ fn unpack_backup_path(input_path: String) -> Result<UnpackedBackup, String> {
         .map_err(|err| format!("backup_unpack: failed to inspect '{}': {err}", resolved.display()))?;
     ensure_backup_archive_size(metadata.len())?;
     read_backup_archive(BufReader::new(file))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupExportNovelDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chapter_composition: Option<crate::db::chapter_composition::ChapterCompositionV1Dto>,
+    #[serde(rename = "override", skip_serializing_if = "Option::is_none")]
+    work_override: Option<crate::db::novel_override::WorkOverridePayloadDto>,
+    id: i64,
+    plugin_id: String,
+    source_novel_id: Option<String>,
+    path: String,
+    name: String,
+    cover: Option<String>,
+    summary: Option<String>,
+    author: Option<String>,
+    artist: Option<String>,
+    status: Option<String>,
+    genres: Option<String>,
+    rating: Option<f64>,
+    in_library: bool,
+    is_local: bool,
+    created_at: i64,
+    updated_at: i64,
+    library_added_at: Option<i64>,
+    last_read_at: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupExportChapterDto {
+    id: i64,
+    novel_id: i64,
+    path: String,
+    name: String,
+    chapter_number: Option<String>,
+    position: i64,
+    page: String,
+    bookmark: bool,
+    progress: i64,
+    is_downloaded: bool,
+    source_content_type: &'static str,
+    content_type: &'static str,
+    content: Option<()>,
+    content_bytes: i64,
+    media_bytes: i64,
+    release_time: Option<String>,
+    read_at: Option<i64>,
+    created_at: Option<i64>,
+    found_at: i64,
+    found_by_check: bool,
+    updated_at: i64,
+}
+
+fn write_json_item<W: Write, T: Serialize>(
+    writer: &mut W,
+    wrote_any: &mut bool,
+    item: &T,
+    error_prefix: &str,
+) -> Result<(), String> {
+    if *wrote_any {
+        writer
+            .write_all(b",")
+            .map_err(|err| format!("{error_prefix}: write separator: {err}"))?;
+    }
+    serde_json::to_writer(&mut *writer, item)
+        .map_err(|err| format!("{error_prefix}: serialize manifest item: {err}"))?;
+    *wrote_any = true;
+    Ok(())
+}
+
+/// Streams a complete version-7 backup manifest from SQLite directly into `writer`
+/// in bounded keyset pages so large libraries never materialize a monolithic JSON
+/// string in Rust, Android JVM, or WebView memory.
+async fn stream_backup_manifest_in_tx<W: Write>(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    writer: &mut W,
+    exported_at: i64,
+    settings: &[BackupSettingDto],
+    error_prefix: &str,
+) -> Result<(), String> {
+    write!(
+        writer,
+        r#"{{"version":7,"exportedAt":{exported_at},"novels":["#
+    )
+    .map_err(|err| format!("{error_prefix}: write manifest header: {err}"))?;
+
+    let mut last_novel_id = i64::MIN;
+    let mut wrote_novel = false;
+    loop {
+        let novel_rows = sqlx::query(
+            "SELECT
+                id,
+                plugin_id,
+                source_novel_id,
+                path,
+                name,
+                cover,
+                summary,
+                author,
+                artist,
+                status,
+                genres,
+                rating,
+                in_library,
+                is_local,
+                created_at,
+                updated_at,
+                library_added_at,
+                last_read_at,
+                (SELECT payload FROM novel_chapter_composition WHERE novel_id = novel.id) AS chapter_composition_payload,
+                (SELECT payload FROM novel_override WHERE novel_id = novel.id) AS override_payload
+             FROM novel
+             WHERE id > ?1
+             ORDER BY id
+             LIMIT ?2",
+        )
+        .bind(last_novel_id)
+        .bind(BACKUP_EXPORT_NOVEL_PAGE_SIZE)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|err| format!("{error_prefix}: select novels: {err}"))?;
+
+        if novel_rows.is_empty() {
+            break;
+        }
+        for row in novel_rows {
+            let id: i64 = row.get("id");
+            last_novel_id = id;
+            let plugin_id: String = row.get("plugin_id");
+            let is_local_flag: i64 = row.get("is_local");
+            let comp_raw: Option<String> = row.get("chapter_composition_payload");
+            let chapter_composition = match comp_raw {
+                Some(raw) => {
+                    let parsed_val: serde_json::Value = serde_json::from_str(&raw).map_err(|err| {
+                        format!("{error_prefix}: parse chapter composition for novel {id}: {err}")
+                    })?;
+                    Some(
+                        crate::db::chapter_composition::parse_chapter_composition(&parsed_val)
+                            .map_err(|err| {
+                                format!(
+                                    "{error_prefix}: validate chapter composition for novel {id}: {err}"
+                                )
+                            })?,
+                    )
+                }
+                None => None,
+            };
+            let override_raw: Option<String> = row.get("override_payload");
+            let work_override = match override_raw {
+                Some(raw) => {
+                    let stored: crate::db::novel_override::WorkOverridePayloadDto =
+                        serde_json::from_str(&raw).map_err(|err| {
+                            format!("{error_prefix}: parse override for novel {id}: {err}")
+                        })?;
+                    let normalized =
+                        crate::db::novel_override::normalize_override_fields(&stored.fields)
+                            .map_err(|err| {
+                                format!("{error_prefix}: validate override for novel {id}: {err}")
+                            })?;
+                    if normalized.is_empty() {
+                        None
+                    } else {
+                        Some(crate::db::novel_override::WorkOverridePayloadDto {
+                            fields: normalized,
+                        })
+                    }
+                }
+                None => None,
+            };
+            let rating = crate::db::decode_sqlite_opt_f64(&row, "rating")
+                .filter(|value| value.is_finite());
+            let dto = BackupExportNovelDto {
+                chapter_composition,
+                work_override,
+                id,
+                is_local: plugin_id == "local" && is_local_flag != 0,
+                plugin_id,
+                source_novel_id: row.get("source_novel_id"),
+                path: row.get("path"),
+                name: row.get("name"),
+                cover: row.get("cover"),
+                summary: row.get("summary"),
+                author: row.get("author"),
+                artist: row.get("artist"),
+                status: row.get("status"),
+                genres: row.get("genres"),
+                rating,
+                in_library: row.get::<i64, _>("in_library") != 0,
+                created_at: row.get("created_at"),
+                updated_at: row.get("updated_at"),
+                library_added_at: row.get("library_added_at"),
+                last_read_at: row.get("last_read_at"),
+            };
+            write_json_item(writer, &mut wrote_novel, &dto, error_prefix)?;
+        }
+    }
+
+    writer
+        .write_all(br#"],"chapters":["#)
+        .map_err(|err| format!("{error_prefix}: write chapters header: {err}"))?;
+    let mut last_chapter_id = i64::MIN;
+    let mut wrote_chapter = false;
+    loop {
+        let chapter_rows = sqlx::query(
+            "SELECT
+                id,
+                novel_id,
+                path,
+                name,
+                chapter_number,
+                position,
+                page,
+                bookmark,
+                progress,
+                is_downloaded,
+                content_type,
+                stored_content_type,
+                content_bytes,
+                media_bytes,
+                release_time,
+                read_at,
+                created_at,
+                found_at,
+                found_by_check,
+                updated_at
+             FROM chapter
+             WHERE id > ?1
+             ORDER BY id
+             LIMIT ?2",
+        )
+        .bind(last_chapter_id)
+        .bind(BACKUP_EXPORT_ROW_PAGE_SIZE)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|err| format!("{error_prefix}: select chapters: {err}"))?;
+
+        if chapter_rows.is_empty() {
+            break;
+        }
+        for row in chapter_rows {
+            let id: i64 = row.get("id");
+            last_chapter_id = id;
+            let progress = row
+                .try_get::<i64, _>("progress")
+                .unwrap_or_else(|_| crate::db::decode_sqlite_f64(&row, "progress") as i64);
+            let raw_source: String = row.get("content_type");
+            let raw_stored: Option<String> = row.get("stored_content_type");
+            let source_content_type = normalize_chapter_content_type(&raw_source);
+            let content_type =
+                stored_chapter_content_type(raw_stored.as_deref().unwrap_or(source_content_type));
+            let dto = BackupExportChapterDto {
+                id,
+                novel_id: row.get("novel_id"),
+                path: row.get("path"),
+                name: row.get("name"),
+                chapter_number: row.get("chapter_number"),
+                position: row.get("position"),
+                page: row.get("page"),
+                bookmark: row.get::<i64, _>("bookmark") != 0,
+                progress,
+                is_downloaded: row.get::<i64, _>("is_downloaded") != 0,
+                source_content_type,
+                content_type,
+                content: None,
+                content_bytes: row.get("content_bytes"),
+                media_bytes: row.get("media_bytes"),
+                release_time: row.get("release_time"),
+                read_at: row.get("read_at"),
+                created_at: row.get("created_at"),
+                found_at: row.get("found_at"),
+                found_by_check: row.get::<i64, _>("found_by_check") != 0,
+                updated_at: row.get("updated_at"),
+            };
+            write_json_item(writer, &mut wrote_chapter, &dto, error_prefix)?;
+        }
+    }
+
+    writer
+        .write_all(br#"],"categories":["#)
+        .map_err(|err| format!("{error_prefix}: write categories header: {err}"))?;
+    let category_rows = sqlx::query(
+        "SELECT id, name, sort, is_system
+         FROM category
+         ORDER BY id",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|err| format!("{error_prefix}: select categories: {err}"))?;
+    let mut wrote_category = false;
+    for row in category_rows {
+        let id: i64 = row.get("id");
+        let is_system = row.get::<i64, _>("is_system") != 0;
+        let stable_id = if is_system {
+            None
+        } else {
+            crate::db::user_state::core::stable_category_id_in_tx(tx, id, false).await?
+        };
+        let dto = BackupGatheredCategoryDto {
+            id,
+            name: row.get("name"),
+            sort: row.get("sort"),
+            is_system,
+            stable_id,
+        };
+        write_json_item(writer, &mut wrote_category, &dto, error_prefix)?;
+    }
+
+    writer
+        .write_all(br#"],"novelCategories":["#)
+        .map_err(|err| format!("{error_prefix}: write novelCategories header: {err}"))?;
+    let mut last_nc_id = i64::MIN;
+    let mut wrote_nc = false;
+    loop {
+        let nc_rows = sqlx::query(
+            "SELECT id, novel_id, category_id
+             FROM novel_category
+             WHERE id > ?1
+             ORDER BY id
+             LIMIT ?2",
+        )
+        .bind(last_nc_id)
+        .bind(BACKUP_EXPORT_ROW_PAGE_SIZE)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|err| format!("{error_prefix}: select novel_category: {err}"))?;
+        if nc_rows.is_empty() {
+            break;
+        }
+        for row in nc_rows {
+            let id: i64 = row.get("id");
+            last_nc_id = id;
+            let dto = BackupGatheredNovelCategoryDto {
+                id,
+                novel_id: row.get("novel_id"),
+                category_id: row.get("category_id"),
+            };
+            write_json_item(writer, &mut wrote_nc, &dto, error_prefix)?;
+        }
+    }
+
+    writer
+        .write_all(br#"],"repositories":["#)
+        .map_err(|err| format!("{error_prefix}: write repositories header: {err}"))?;
+    let repo_rows = sqlx::query(
+        "SELECT id, url, name, added_at, priority, enabled
+         FROM repository
+         ORDER BY priority, id",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|err| format!("{error_prefix}: select repositories: {err}"))?;
+    let mut wrote_repo = false;
+    for row in repo_rows {
+        let dto = BackupGatheredRepositoryDto {
+            id: row.get("id"),
+            url: row.get("url"),
+            name: row.get("name"),
+            added_at: row.get("added_at"),
+            priority: row.get("priority"),
+            enabled: row.get::<i64, _>("enabled") != 0,
+        };
+        write_json_item(writer, &mut wrote_repo, &dto, error_prefix)?;
+    }
+
+    writer
+        .write_all(br#"],"installedPlugins":["#)
+        .map_err(|err| format!("{error_prefix}: write installedPlugins header: {err}"))?;
+    let plugin_rows = sqlx::query(
+        "SELECT
+            id,
+            name,
+            lang,
+            version,
+            icon_url,
+            source_url,
+            source_code,
+            installed_at,
+            repository_url
+         FROM installed_plugin
+         ORDER BY installed_at DESC, id ASC",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|err| format!("{error_prefix}: select installed_plugin: {err}"))?;
+    let mut wrote_plugin = false;
+    for row in plugin_rows {
+        let dto = BackupGatheredInstalledPluginDto {
+            id: row.get("id"),
+            name: row.get("name"),
+            lang: row.get("lang"),
+            version: row.get("version"),
+            icon_url: row.get("icon_url"),
+            source_url: row.get("source_url"),
+            source_code: row.get("source_code"),
+            installed_at: row.get("installed_at"),
+            repository_url: row.get("repository_url"),
+        };
+        write_json_item(writer, &mut wrote_plugin, &dto, error_prefix)?;
+    }
+
+    writer
+        .write_all(br#"],"settings":"#)
+        .map_err(|err| format!("{error_prefix}: write settings header: {err}"))?;
+    let filtered_settings = filter_and_sort_backup_settings(settings);
+    serde_json::to_writer(&mut *writer, &filtered_settings)
+        .map_err(|err| format!("{error_prefix}: serialize settings: {err}"))?;
+
+    writer
+        .write_all(br#","vpnGateServerVerdicts":["#)
+        .map_err(|err| format!("{error_prefix}: write vpnGateServerVerdicts header: {err}"))?;
+    let verdict_rows = sqlx::query(
+        "SELECT ip, verdict, updated_at
+         FROM vpn_gate_server_verdict
+         ORDER BY ip",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|err| format!("{error_prefix}: select vpn_gate_server_verdict: {err}"))?;
+    let mut wrote_verdict = false;
+    for row in verdict_rows {
+        let dto = BackupGatheredVpnGateServerVerdictDto {
+            ip: row.get("ip"),
+            verdict: row.get("verdict"),
+            updated_at: row.get("updated_at"),
+        };
+        write_json_item(writer, &mut wrote_verdict, &dto, error_prefix)?;
+    }
+
+    writer
+        .write_all(br#"],"downloadGoals":["#)
+        .map_err(|err| format!("{error_prefix}: write downloadGoals header: {err}"))?;
+    let goal_rows = sqlx::query(
+        "SELECT novel_id, kind, count, updated_at
+         FROM novel_download_goal
+         ORDER BY novel_id",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|err| format!("{error_prefix}: select novel_download_goal: {err}"))?;
+    let mut wrote_goal = false;
+    for row in goal_rows {
+        let dto = BackupGatheredNovelDownloadGoalDto {
+            novel_id: row.get("novel_id"),
+            kind: row.get("kind"),
+            count: row.get("count"),
+            updated_at: row.get("updated_at"),
+        };
+        write_json_item(writer, &mut wrote_goal, &dto, error_prefix)?;
+    }
+
+    writer
+        .write_all(b"]}")
+        .map_err(|err| format!("{error_prefix}: write manifest trailer: {err}"))?;
+    Ok(())
+}
+
+async fn write_streamed_backup_zip_to_file(
+    pool: &SqlitePool,
+    file: File,
+    exported_at: i64,
+    settings: &[BackupSettingDto],
+    error_prefix: &str,
+) -> Result<(), String> {
+    let mut zip = ZipWriter::new(BufWriter::with_capacity(64 * 1024, file));
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .unix_permissions(0o644);
+    zip.start_file(MANIFEST_ENTRY, options)
+        .map_err(|err| format!("{error_prefix}: start manifest: {err}"))?;
+
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|err| format!("{error_prefix}: begin transaction: {err}"))?;
+    let stream_res =
+        stream_backup_manifest_in_tx(&mut tx, &mut zip, exported_at, settings, error_prefix).await;
+    match stream_res {
+        Ok(()) => {
+            tx.commit()
+                .await
+                .map_err(|err| format!("{error_prefix}: commit transaction: {err}"))?;
+        }
+        Err(error) => {
+            let _ = tx.rollback().await;
+            return Err(error);
+        }
+    }
+
+    let mut inner = zip
+        .finish()
+        .map_err(|err| format!("{error_prefix}: finalize: {err}"))?;
+    inner
+        .flush()
+        .map_err(|err| format!("{error_prefix}: flush: {err}"))?;
+    inner
+        .get_ref()
+        .sync_all()
+        .map_err(|err| format!("{error_prefix}: sync: {err}"))?;
+    Ok(())
+}
+
+async fn export_backup_to_path(
+    pool: &SqlitePool,
+    temp_dir: &Path,
+    output_path: &str,
+    settings: &[BackupSettingDto],
+    exported_at: i64,
+) -> Result<(), String> {
+    let trimmed = output_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("backup_export_to_file: output path is empty".to_string());
+    }
+    let (temp_guard, temp_file) = TempFileGuard::create_in(temp_dir, "export")?;
+    write_streamed_backup_zip_to_file(
+        pool,
+        temp_file,
+        exported_at,
+        settings,
+        "backup_export_to_file",
+    )
+    .await?;
+
+    let temp_path = temp_guard.path().to_path_buf();
+    backup_blocking("backup_export_to_file", move || {
+        let mut src = File::open(&temp_path).map_err(|err| {
+            format!(
+                "backup_export_to_file: reopen temp archive '{}': {err}",
+                temp_path.display()
+            )
+        })?;
+        if trimmed.starts_with("content://") {
+            let mut writer = crate::android_content_io::open_path_or_uri_write_truncate(&trimmed)
+                .map_err(|err| format!("backup_export_to_file: failed to open '{trimmed}': {err}"))?;
+            std::io::copy(&mut src, &mut writer)
+                .and_then(|_| writer.flush())
+                .map_err(|err| {
+                    format!("backup_export_to_file: failed to write '{trimmed}': {err}")
+                })?;
+            return Ok(());
+        }
+        let resolved = crate::android_content_io::resolve_filesystem_path(&trimmed)?;
+        let mut dst = File::create(&resolved).map_err(|err| {
+            format!(
+                "backup_export_to_file: failed to create '{}': {err}",
+                resolved.display()
+            )
+        })?;
+        std::io::copy(&mut src, &mut dst)
+            .and_then(|_| dst.sync_all())
+            .map_err(|err| {
+                format!(
+                    "backup_export_to_file: failed to write '{}': {err}",
+                    resolved.display()
+                )
+            })?;
+        Ok(())
+    })
+    .await
+}
+
+/// Streams a version-7 backup directly from SQLite into the target zip archive
+/// without passing the manifest JSON across the WebView/JNI bridge.
+#[tauri::command]
+pub async fn backup_export_to_file(
+    app: AppHandle,
+    db: State<'_, AppDatabase>,
+    output_path: String,
+    settings: Vec<BackupSettingDto>,
+    exported_at: Option<i64>,
+) -> Result<(), String> {
+    let temp_dir = backup_temp_dir(&app)?;
+    let timestamp = exported_at.unwrap_or_else(now_unix_secs);
+    export_backup_to_path(db.writer(), &temp_dir, &output_path, &settings, timestamp).await
+}
+
+async fn publish_auto_backup_streamed(
+    pool: &SqlitePool,
+    dir: &Path,
+    settings: &[BackupSettingDto],
+    file_name: &str,
+    keep: u32,
+    exported_at: i64,
+) -> Result<Vec<String>, String> {
+    if !is_auto_backup_name(file_name) {
+        return Err(format!("backup_publish_auto: invalid file name {file_name}"));
+    }
+    if !(1..=MAX_AUTO_BACKUP_KEEP).contains(&keep) {
+        return Err(format!("backup_publish_auto: invalid keep count {keep}"));
+    }
+    fs::create_dir_all(dir).map_err(|err| {
+        let prefix = match err.kind() {
+            std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::NotADirectory
+            | std::io::ErrorKind::AlreadyExists
+            | std::io::ErrorKind::PermissionDenied => AUTO_BACKUP_FOLDER_UNAVAILABLE,
+            _ => "backup_publish_auto",
+        };
+        format!("{prefix}: create {}: {err}", dir.display())
+    })?;
+    let partial = dir.join(format!(".{file_name}.partial"));
+    let file = File::create(&partial)
+        .map_err(|err| format!("backup_publish_auto: create {}: {err}", partial.display()))?;
+    if let Err(err) = write_streamed_backup_zip_to_file(
+        pool,
+        file,
+        exported_at,
+        settings,
+        "backup_publish_auto",
+    )
+    .await
+    {
+        let _ = fs::remove_file(&partial);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&partial, dir.join(file_name))
+        .map_err(|err| format!("backup_publish_auto: publish {file_name}: {err}"))
+    {
+        let _ = fs::remove_file(&partial);
+        return Err(err);
+    }
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map_err(|err| format!("backup_publish_auto: list {}: {err}", dir.display()))?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| is_auto_backup_name(name))
+        .collect();
+    names.sort_unstable_by(|a, b| b.cmp(a));
+    let pruned: Vec<String> = names.into_iter().skip(keep as usize).collect();
+    for name in &pruned {
+        fs::remove_file(dir.join(name))
+            .map_err(|err| format!("backup_publish_auto: remove old backup {name}: {err}"))?;
+    }
+    Ok(pruned)
+}
+
+/// Streams an automatic version-7 backup directly from SQLite into `backups/`
+/// of the storage folder and prunes old automatic backups beyond `keep`.
+#[tauri::command]
+pub async fn backup_export_auto(
+    app: AppHandle,
+    db: State<'_, AppDatabase>,
+    settings: Vec<BackupSettingDto>,
+    file_name: String,
+    keep: u32,
+    exported_at: Option<i64>,
+) -> Result<(), String> {
+    let root = crate::chapter_media::media_root(&app)
+        .map_err(|err| format!("{AUTO_BACKUP_FOLDER_UNAVAILABLE}: {err}"))?;
+    let timestamp = exported_at.unwrap_or_else(now_unix_secs);
+    publish_auto_backup_streamed(
+        db.writer(),
+        &root.join(AUTO_BACKUP_DIR),
+        &settings,
+        &file_name,
+        keep,
+        timestamp,
+    )
+    .await
+    .map(|_| ())
+}
+
+struct BoundedCountingReader<R> {
+    inner: R,
+    max_bytes: u64,
+    bytes_read: u64,
+}
+
+impl<R> BoundedCountingReader<R> {
+    fn new(inner: R, max_bytes: u64) -> Self {
+        Self {
+            inner,
+            max_bytes,
+            bytes_read: 0,
+        }
+    }
+}
+
+impl<R: Read> Read for BoundedCountingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.inner.read(buf)?;
+        let next = self.bytes_read.checked_add(count as u64).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "backup_unpack: read manifest: byte count overflow",
+            )
+        })?;
+        if next > self.max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "backup_unpack: manifest exceeds the {} byte limit",
+                    self.max_bytes
+                ),
+            ));
+        }
+        self.bytes_read = next;
+        Ok(count)
+    }
+}
+
+fn read_backup_manifest_streaming_with_limits<R: Read + Seek>(
+    reader: R,
+    limits: BackupArchiveLimits,
+) -> Result<BackupRestoreManifest, String> {
+    let mut archive =
+        ZipArchive::new(reader).map_err(|err| format!("backup_unpack: not a valid zip: {err}"))?;
+    if archive.len() > limits.max_entries {
+        return Err(format!(
+            "backup_unpack: archive has {} entries, which exceeds the {} entry limit",
+            archive.len(),
+            limits.max_entries
+        ));
+    }
+
+    let mut manifest: Option<BackupRestoreManifest> = None;
+    let mut budget = BackupArchiveReadBudget::new(limits);
+
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|err| format!("backup_unpack: read entry {index}: {err}"))?;
+        let name = entry
+            .name()
+            .map_err(|err| format!("backup_unpack: read entry {index} name: {err}"))?
+            .into_owned();
+        if entry.is_dir() {
+            continue;
+        }
+        let declared_size = entry.size();
+        budget.validate_declared_entry(&name, declared_size, entry.compressed_size())?;
+
+        if name == MANIFEST_ENTRY {
+            ensure_entry_declared_size(
+                &name,
+                "manifest",
+                declared_size,
+                limits.max_manifest_bytes,
+            )?;
+            let mut counting = BoundedCountingReader::new(entry, limits.max_manifest_bytes);
+            let parsed: BackupRestoreManifest =
+                serde_json::from_reader(BufReader::with_capacity(64 * 1024, &mut counting))
+                    .map_err(|err| {
+                        let msg = err.to_string();
+                        if msg.contains("byte limit") || msg.contains("byte count overflow") {
+                            msg
+                        } else {
+                            format!("Backup manifest is not valid JSON or has invalid fields: {err}")
+                        }
+                    })?;
+            // Drain any trailing whitespace/bytes to enforce actual entry byte limits.
+            let mut tail = [0u8; 1024];
+            loop {
+                let n = counting
+                    .read(&mut tail)
+                    .map_err(|err| format!("backup_unpack: read manifest: {err}"))?;
+                if n == 0 {
+                    break;
+                }
+            }
+            budget.validate_actual_entry_size(&name, declared_size, counting.bytes_read)?;
+            manifest = Some(parsed);
+            continue;
+        }
+
+        return Err(format!("backup_unpack: unsupported archive entry '{name}'"));
+    }
+
+    manifest.ok_or_else(|| "backup_unpack: archive is missing manifest.json".to_string())
+}
+
+fn read_backup_manifest_from_path(
+    input_path: &str,
+    temp_dir: &Path,
+) -> Result<BackupRestoreManifest, String> {
+    let trimmed = input_path.trim();
+    if trimmed.starts_with("content://") {
+        let (temp_guard, mut temp_file) = TempFileGuard::create_in(temp_dir, "import")?;
+        let src = crate::android_content_io::open_path_or_uri_read(trimmed)
+            .map_err(|err| format!("backup_unpack: failed to read '{trimmed}': {err}"))?;
+        let copied = std::io::copy(
+            &mut src.take(MAX_BACKUP_ARCHIVE_BYTES.saturating_add(1)),
+            &mut temp_file,
+        )
+        .map_err(|err| format!("backup_unpack: failed to read '{trimmed}': {err}"))?;
+        ensure_backup_archive_size(copied)?;
+        temp_file
+            .flush()
+            .map_err(|err| format!("backup_unpack: failed to buffer '{trimmed}': {err}"))?;
+        drop(temp_file);
+        let reopened = File::open(temp_guard.path())
+            .map_err(|err| format!("backup_unpack: failed to reopen buffered archive: {err}"))?;
+        return read_backup_manifest_streaming_with_limits(
+            BufReader::with_capacity(64 * 1024, reopened),
+            BackupArchiveLimits::DEFAULT,
+        );
+    }
+    let resolved = crate::android_content_io::resolve_filesystem_path(trimmed)?;
+    let file = File::open(&resolved)
+        .map_err(|err| format!("backup_unpack: failed to open '{}': {err}", resolved.display()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|err| format!("backup_unpack: failed to inspect '{}': {err}", resolved.display()))?;
+    ensure_backup_archive_size(metadata.len())?;
+    read_backup_manifest_streaming_with_limits(
+        BufReader::with_capacity(64 * 1024, file),
+        BackupArchiveLimits::DEFAULT,
+    )
+}
+
+fn validate_and_normalize_imported_manifest(
+    manifest: &mut BackupRestoreManifest,
+) -> Result<Vec<BackupSettingDto>, String> {
+    if manifest.version != 7 {
+        return Err(format!(
+            "Unsupported backup version {}; expected 7.",
+            manifest.version
+        ));
+    }
+    if manifest.exported_at.is_none() {
+        return Err("Backup manifest is missing exportedAt.".to_string());
+    }
+    let settings = manifest
+        .settings
+        .clone()
+        .ok_or_else(|| "Backup manifest is missing settings.".to_string())?;
+    validate_restore_repositories(&manifest.repositories)?;
+    validate_restore_category_identities(&manifest.categories)?;
+    for novel in &mut manifest.novels {
+        if let Some(ref source_novel_id) = novel.source_novel_id {
+            if !crate::chapter_media::is_storage_id(source_novel_id) {
+                return Err(format!(
+                    "Backup manifest novel {} has invalid sourceNovelId.",
+                    novel.id
+                ));
+            }
+        }
+        if novel.rating.is_some_and(|r| !r.is_finite()) {
+            return Err(format!(
+                "Backup manifest novel {} has non-finite rating.",
+                novel.id
+            ));
+        }
+        if let Some(ref composition) = novel.chapter_composition {
+            let value = serde_json::to_value(composition).map_err(|err| {
+                format!(
+                    "Backup manifest novel {} contains an invalid chapter composition: {err}",
+                    novel.id
+                )
+            })?;
+            crate::db::chapter_composition::parse_chapter_composition(&value).map_err(|err| {
+                format!(
+                    "Backup manifest novel {} contains an invalid chapter composition: {err}",
+                    novel.id
+                )
+            })?;
+        }
+        if let Some(ref stored) = novel.work_override {
+            let normalized = crate::db::novel_override::normalize_override_fields(&stored.fields)
+                .map_err(|err| {
+                format!(
+                    "Backup manifest novel {} contains an invalid override: {err}",
+                    novel.id
+                )
+            })?;
+            novel.work_override = if normalized.is_empty() {
+                None
+            } else {
+                Some(crate::db::novel_override::WorkOverridePayloadDto {
+                    fields: normalized,
+                })
+            };
+        }
+    }
+    for chapter in &manifest.chapters {
+        if !is_known_chapter_content_type(&chapter.source_content_type) {
+            return Err(format!(
+                "Backup manifest chapter {} has unsupported sourceContentType '{}'.",
+                chapter.id, chapter.source_content_type
+            ));
+        }
+        if !is_stored_chapter_content_type(&chapter.content_type) {
+            return Err(format!(
+                "Backup manifest chapter {} has unsupported contentType '{}'.",
+                chapter.id, chapter.content_type
+            ));
+        }
+        if chapter.content.is_some() {
+            return Err("Backup manifest inline chapter bodies are not supported.".to_string());
+        }
+    }
+    for goal in &manifest.download_goals {
+        let valid_count = match goal.kind {
+            BackupRestoreNovelDownloadGoalKind::KeepAhead => goal.count.is_some_and(|c| c > 0),
+            _ => goal.count.is_none(),
+        };
+        if !valid_count || goal.updated_at < 0 {
+            return Err(format!(
+                "Backup manifest download goal for novel {} is invalid.",
+                goal.novel_id
+            ));
+        }
+    }
+    validate_restore_overrides(manifest)?;
+    for verdict in &manifest.vpn_gate_server_verdicts {
+        if crate::plugin_vpn::saved_profiles::stored::validate_host(&verdict.ip).is_err() {
+            return Err(format!(
+                "Backup manifest VPN server verdict host '{}' is invalid.",
+                verdict.ip
+            ));
+        }
+    }
+    Ok(filter_and_sort_backup_settings(&settings))
+}
+
+fn backup_chapter_number_key(chapter: &BackupRestoreChapter) -> Option<u64> {
+    let number = match chapter.chapter_number.as_deref() {
+        Some(raw) => raw.trim().parse::<f64>().ok()?,
+        None => chapter.position as f64,
+    };
+    if !number.is_finite() {
+        return None;
+    }
+    // Canonicalize -0.0 to +0.0 so f64 bit keys match JS numeric equality.
+    Some(if number == 0.0 { 0.0f64 } else { number }.to_bits())
+}
+
+fn parse_numeric_f64_key(raw: &str) -> Option<u64> {
+    let number = raw.trim().parse::<f64>().ok()?;
+    if !number.is_finite() {
+        return None;
+    }
+    Some(if number == 0.0 { 0.0f64 } else { number }.to_bits())
+}
+
+fn local_chapter_directory_name(chapter: &BackupRestoreChapter) -> Option<String> {
+    if let Some(ref raw) = chapter.chapter_number {
+        crate::db::chapter_composition::canonical_chapter_number_str(raw)
+    } else if chapter.position > 0 {
+        crate::db::chapter_composition::canonical_chapter_number_i64(chapter.position)
+    } else {
+        None
+    }
+}
+
+/// Mirrors `prepareBackupRestore` in `src/lib/backup/restore-plan.ts` natively in Rust
+/// so stored works, cached chapter directories, and the restored manifest never cross
+/// the Android WebView/JNI bridge.
+fn prepare_backup_restore_plan(
+    mut manifest: BackupRestoreManifest,
+    entries: Vec<BackupScannedStoredWorkDto>,
+    cached: Vec<CachedChapterDirectoryDto>,
+    now: i64,
+) -> Result<(BackupRestoreManifest, BackupRestoreCache), String> {
+    let mut directories: HashMap<(String, String, String), String> =
+        HashMap::with_capacity(cached.len());
+    let mut cached_by_directory: HashMap<(String, String, String), CachedChapterDirectoryDto> =
+        HashMap::with_capacity(cached.len());
+    for row in cached {
+        directories.insert(
+            (
+                row.plugin_id.clone(),
+                row.novel_path.clone(),
+                row.chapter_path.clone(),
+            ),
+            row.directory.clone(),
+        );
+        cached_by_directory.insert(
+            (
+                row.plugin_id.clone(),
+                row.novel_path.clone(),
+                row.directory.clone(),
+            ),
+            row,
+        );
+    }
+
+    for chapter in &mut manifest.chapters {
+        chapter.is_downloaded = false;
+        chapter.content_bytes = 0;
+        chapter.media_bytes = 0;
+    }
+
+    let mut next_novel_id = manifest
+        .novels
+        .iter()
+        .map(|n| n.id)
+        .max()
+        .unwrap_or(0)
+        .max(0)
+        + 1;
+    let mut next_chapter_id = manifest
+        .chapters
+        .iter()
+        .map(|c| c.id)
+        .max()
+        .unwrap_or(0)
+        .max(0)
+        + 1;
+
+    let mut novel_index_by_identity: HashMap<(String, String), usize> =
+        HashMap::with_capacity(manifest.novels.len());
+    for (idx, novel) in manifest.novels.iter().enumerate() {
+        novel_index_by_identity.insert((novel.plugin_id.clone(), novel.path.clone()), idx);
+    }
+
+    let mut chapters_by_novel: HashMap<i64, Vec<BackupRestoreChapter>> = HashMap::new();
+    for chapter in std::mem::take(&mut manifest.chapters) {
+        chapters_by_novel
+            .entry(chapter.novel_id)
+            .or_default()
+            .push(chapter);
+    }
+
+    let mut cache = BackupRestoreCache::default();
+
+    for BackupScannedStoredWorkDto {
+        directory,
+        metadata,
+        cover_data_url,
+        chapters: scanned_chapters,
+        fingerprint,
+    } in entries
+    {
+        let plugin_id = metadata.identity.plugin_id.clone();
+        let novel_path = metadata.identity.novel_path.clone();
+        let novel_idx = if let Some(&idx) =
+            novel_index_by_identity.get(&(plugin_id.clone(), novel_path.clone()))
+        {
+            idx
+        } else {
+            let idx = manifest.novels.len();
+            let id = next_novel_id;
+            next_novel_id += 1;
+            manifest.novels.push(BackupRestoreNovel {
+                id,
+                source_novel_id: Some(metadata.identity.novel_id.clone()),
+                plugin_id: plugin_id.clone(),
+                path: novel_path.clone(),
+                name: metadata.novel.name.clone(),
+                cover: None,
+                summary: None,
+                author: None,
+                artist: None,
+                status: None,
+                genres: None,
+                rating: None,
+                in_library: false,
+                is_local: metadata.novel.is_local,
+                created_at: now,
+                updated_at: now,
+                library_added_at: None,
+                last_read_at: None,
+                chapter_composition: None,
+                work_override: None,
+            });
+            novel_index_by_identity.insert((plugin_id.clone(), novel_path.clone()), idx);
+            idx
+        };
+
+        let novel = &mut manifest.novels[novel_idx];
+        novel.name = metadata.novel.name.clone();
+        novel.author = metadata.novel.author.clone();
+        novel.artist = metadata.novel.artist.clone();
+        novel.summary = metadata.novel.summary.clone();
+        novel.status = metadata.novel.status.clone();
+        novel.genres = metadata.novel.genres.clone();
+        novel.rating = metadata.novel.rating;
+        novel.is_local = metadata.novel.is_local;
+        novel.source_novel_id = Some(metadata.identity.novel_id.clone());
+        novel.cover = cover_data_url;
+        if let Some(comp) = metadata.chapter_composition {
+            novel.chapter_composition = Some(comp);
+        }
+        let novel_id = novel.id;
+        let novel_composition = novel.chapter_composition.clone();
+
+        let chapters = chapters_by_novel.entry(novel_id).or_default();
+
+        let build_indices = |chapters: &[BackupRestoreChapter]| {
+            let mut by_path: HashMap<String, usize> = HashMap::with_capacity(chapters.len());
+            let mut by_number: HashMap<u64, Vec<usize>> = HashMap::new();
+            let mut by_directory: HashMap<String, usize> = HashMap::new();
+            for (idx, chapter) in chapters.iter().enumerate() {
+                by_path.insert(chapter.path.clone(), idx);
+                if let Some(num_key) = backup_chapter_number_key(chapter) {
+                    by_number.entry(num_key).or_default().push(idx);
+                }
+                if let Some(stored_dir) =
+                    directories.get(&(plugin_id.clone(), novel_path.clone(), chapter.path.clone()))
+                {
+                    by_directory.insert(stored_dir.clone(), idx);
+                }
+            }
+            (by_path, by_number, by_directory)
+        };
+
+        let (mut by_path, mut by_number, mut by_directory) = build_indices(chapters);
+
+        let push_new_chapter = |chapters: &mut Vec<BackupRestoreChapter>,
+                                next_chapter_id: &mut i64,
+                                path: String,
+                                name: String,
+                                number: String,
+                                position: i64,
+                                content_type: String|
+         -> usize {
+            let id = *next_chapter_id;
+            *next_chapter_id += 1;
+            let idx = chapters.len();
+            chapters.push(BackupRestoreChapter {
+                id,
+                novel_id,
+                path,
+                name,
+                chapter_number: Some(number),
+                position,
+                page: "1".to_string(),
+                bookmark: false,
+                progress: 0,
+                is_downloaded: false,
+                source_content_type: content_type.clone(),
+                content_type,
+                content: None,
+                content_bytes: 0,
+                media_bytes: 0,
+                release_time: None,
+                read_at: None,
+                created_at: None,
+                found_at: 0,
+                found_by_check: false,
+                updated_at: now,
+            });
+            idx
+        };
+
+        if let Some(ref composition) = novel_composition {
+            let included =
+                crate::db::chapter_composition::included_chapter_composition_entries(composition);
+            let mut keep_ids: HashSet<i64> = HashSet::with_capacity(included.len());
+            for entry in included {
+                let source = &entry.sources[entry.primary_source];
+                let num_key = parse_numeric_f64_key(&entry.storage_chapter_number);
+                let existing_idx = by_path.get(&entry.path).copied().or_else(|| {
+                    num_key.and_then(|k| {
+                        by_number
+                            .get(&k)
+                            .and_then(|list| (list.len() == 1).then_some(list[0]))
+                    })
+                });
+                let ch_idx = match existing_idx {
+                    Some(idx) => idx,
+                    None => {
+                        let idx = push_new_chapter(
+                            chapters,
+                            &mut next_chapter_id,
+                            entry.path.clone(),
+                            entry
+                                .user
+                                .name
+                                .clone()
+                                .unwrap_or_else(|| source.name.clone()),
+                            entry.storage_chapter_number.clone(),
+                            entry.user.order,
+                            "html".to_string(),
+                        );
+                        by_path.insert(entry.path.clone(), idx);
+                        idx
+                    }
+                };
+                let chapter = &mut chapters[ch_idx];
+                chapter.path = entry.path.clone();
+                chapter.name = entry
+                    .user
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| source.name.clone());
+                chapter.chapter_number = Some(entry.storage_chapter_number.clone());
+                chapter.position = entry.user.order;
+                chapter.page = source.page.clone();
+                chapter.source_content_type = source.content_type.clone();
+                chapter.content_type = stored_chapter_content_type(&source.content_type).to_string();
+                chapter.release_time = source.release_time.clone();
+                keep_ids.insert(chapter.id);
+            }
+            chapters.retain(|ch| keep_ids.contains(&ch.id));
+            by_path.clear();
+            by_number.clear();
+            by_directory.clear();
+            for (idx, chapter) in chapters.iter().enumerate() {
+                by_path.insert(chapter.path.clone(), idx);
+                if let Some(num_key) = backup_chapter_number_key(chapter) {
+                    by_number.entry(num_key).or_default().push(idx);
+                }
+            }
+        } else {
+            let mut sorted_meta_chapters: Vec<(&str, &str)> = metadata
+                .chapters
+                .ordered_entries()
+                .into_iter()
+                .collect();
+            sorted_meta_chapters.sort_by(|(a, _), (b, _)| {
+                let fa = a.trim().parse::<f64>().unwrap_or(f64::NAN);
+                let fb = b.trim().parse::<f64>().unwrap_or(f64::NAN);
+                fa.partial_cmp(&fb).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            for (index, (number, name)) in sorted_meta_chapters.into_iter().enumerate() {
+                let num_key = parse_numeric_f64_key(number);
+                let matches = num_key
+                    .and_then(|k| by_number.get(&k))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                if matches.len() == 1 {
+                    let chapter = &mut chapters[matches[0]];
+                    chapter.name = name.to_string();
+                    chapter.position = (index + 1) as i64;
+                } else if matches.is_empty() {
+                    let path = format!(
+                        "{}:{number}",
+                        if metadata.novel.is_local {
+                            "local-folder"
+                        } else {
+                            "norea-folder"
+                        }
+                    );
+                    let idx = push_new_chapter(
+                        chapters,
+                        &mut next_chapter_id,
+                        path.clone(),
+                        name.to_string(),
+                        number.to_string(),
+                        (index + 1) as i64,
+                        "html".to_string(),
+                    );
+                    by_path.insert(path, idx);
+                    if let Some(k) = num_key {
+                        by_number.entry(k).or_default().push(idx);
+                    }
+                }
+            }
+        }
+
+        let included_storage_numbers: Option<HashSet<String>> =
+            novel_composition.as_ref().map(|comp| {
+                crate::db::chapter_composition::included_chapter_composition_entries(comp)
+                    .into_iter()
+                    .map(|entry| entry.storage_chapter_number.clone())
+                    .collect()
+            });
+        let stored_chapters: Vec<_> = scanned_chapters
+            .into_iter()
+            .filter(|ch| {
+                included_storage_numbers
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(&ch.chapter_number))
+            })
+            .collect();
+        let mut stored_counts: HashMap<u64, usize> = HashMap::new();
+        for stored in &stored_chapters {
+            if let Some(k) = parse_numeric_f64_key(&stored.chapter_number) {
+                *stored_counts.entry(k).or_insert(0) += 1;
+            }
+        }
+
+        let mut used_ids: HashSet<i64> = HashSet::new();
+        for stored in stored_chapters {
+            let absolute_directory = format!("{directory}/{}", stored.directory);
+            let recovered_path = if metadata.novel.is_local {
+                format!("local-folder:{}", stored.directory)
+            } else {
+                format!("norea-folder:{}", stored.chapter_number)
+            };
+            let exact = by_directory
+                .get(&absolute_directory)
+                .copied()
+                .or_else(|| by_path.get(&recovered_path).copied());
+            let num_key = parse_numeric_f64_key(&stored.chapter_number);
+            let numbered = num_key
+                .and_then(|k| by_number.get(&k))
+                .cloned()
+                .unwrap_or_default();
+            let candidates: Vec<usize> = if metadata.novel.is_local {
+                numbered
+                    .into_iter()
+                    .filter(|&idx| {
+                        local_chapter_directory_name(&chapters[idx]).as_deref()
+                            == Some(stored.directory.as_str())
+                    })
+                    .collect()
+            } else {
+                numbered
+            };
+            let candidate_idx = exact.or_else(|| (candidates.len() == 1).then_some(candidates[0]));
+            let ambiguous_stored = !metadata.novel.is_local
+                && num_key
+                    .and_then(|k| stored_counts.get(&k))
+                    .copied()
+                    .unwrap_or(0)
+                    > 1;
+            if candidate_idx.is_some_and(|idx| used_ids.contains(&chapters[idx].id))
+                || (exact.is_none() && (candidates.len() > 1 || ambiguous_stored))
+            {
+                continue;
+            }
+            let cached_original = cached_by_directory.get(&(
+                plugin_id.clone(),
+                novel_path.clone(),
+                absolute_directory.clone(),
+            ));
+            let ch_idx = match candidate_idx {
+                Some(idx) => idx,
+                None => {
+                    let path = cached_original
+                        .map(|orig| orig.chapter_path.clone())
+                        .unwrap_or(recovered_path);
+                    let name = metadata
+                        .chapters
+                        .get(&stored.chapter_number)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| stored.name.clone());
+                    let pos = (chapters.len() + 1) as i64;
+                    let idx = push_new_chapter(
+                        chapters,
+                        &mut next_chapter_id,
+                        path.clone(),
+                        name,
+                        stored.chapter_number.clone(),
+                        pos,
+                        stored.content_type.clone(),
+                    );
+                    by_path.insert(path, idx);
+                    if let Some(k) = num_key {
+                        by_number.entry(k).or_default().push(idx);
+                    }
+                    idx
+                }
+            };
+            let chapter = &mut chapters[ch_idx];
+            chapter.is_downloaded = stored.media_complete;
+            chapter.content_type = stored.content_type.clone();
+            if let Some(orig) = cached_original {
+                if orig.stored_content_type.as_deref() == Some(stored.content_type.as_str()) {
+                    chapter.content_bytes = orig.content_bytes.max(0);
+                    chapter.media_bytes = orig.media_bytes.max(0);
+                }
+            }
+            used_ids.insert(chapter.id);
+            cache.chapters.push(BackupRestoreChapterDirectory {
+                chapter_id: chapter.id,
+                novel_id,
+                directory: absolute_directory,
+            });
+        }
+        cache.files.push(BackupRestoreMetadataFile {
+            plugin_id,
+            path: novel_path,
+            novel_id,
+            directory,
+            fingerprint,
+        });
+    }
+
+    // Reassemble chapters preserving novel order for clean deterministic inserts.
+    let mut all_chapters = Vec::new();
+    for novel in &manifest.novels {
+        if let Some(list) = chapters_by_novel.remove(&novel.id) {
+            all_chapters.extend(list);
+        }
+    }
+    for (_, list) in chapters_by_novel {
+        all_chapters.extend(list);
+    }
+    manifest.chapters = all_chapters;
+
+    Ok((manifest, cache))
+}
+
+async fn import_backup_from_path_internal(
+    pool: &SqlitePool,
+    storage_root: Option<&Path>,
+    temp_dir: &Path,
+    input_path: String,
+    cancelled: Arc<AtomicBool>,
+) -> Result<Vec<BackupSettingDto>, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Storage recovery cancelled.".to_string());
+    }
+    let temp_dir_owned = temp_dir.to_path_buf();
+    let mut manifest = backup_blocking("backup_import_from_file", move || {
+        read_backup_manifest_from_path(&input_path, &temp_dir_owned)
+    })
+    .await?;
+    let settings = validate_and_normalize_imported_manifest(&mut manifest)?;
+
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Storage recovery cancelled.".to_string());
+    }
+
+    let scanned = match storage_root {
+        Some(root) => {
+            let root_owned = root.to_path_buf();
+            let flag = Arc::clone(&cancelled);
+            async_runtime::spawn_blocking(move || scan_stored_works_at(&root_owned, &flag))
+                .await
+                .map_err(|err| format!("backup_import_from_file: scan task failed: {err}"))??
+        }
+        None => Vec::new(),
+    };
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Storage recovery cancelled.".to_string());
+    }
+    let cached = list_cached_chapter_directories_from_pool(pool).await?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Storage recovery cancelled.".to_string());
+    }
+
+    let (planned_manifest, planned_cache) =
+        prepare_backup_restore_plan(manifest, scanned, cached, now_unix_secs())?;
+
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|err| format!("backup_import_from_file: begin transaction: {err}"))?;
+
+    if let Err(error) = crate::db::tx::recover_metadata_files_in_tx(pool, &mut tx).await {
+        let _ = tx.rollback().await;
+        return Err(error);
+    }
+
+    if let Err(error) = execute_restore_snapshot(&mut tx, planned_manifest, &planned_cache).await {
+        let _ = tx.rollback().await;
+        return Err(error);
+    }
+
+    tx.commit()
+        .await
+        .map_err(|err| format!("backup_import_from_file: commit transaction: {err}"))?;
+    Ok(settings)
+}
+
+/// Reads and restores a version-7 backup archive directly in Rust, reconciling
+/// existing storage files and returning only the portable app settings across IPC.
+#[tauri::command]
+pub async fn backup_import_from_file(
+    app: AppHandle,
+    db: State<'_, AppDatabase>,
+    scan_state: State<'_, BackupRestoreScanState>,
+    input_path: String,
+    scan_id: Option<String>,
+) -> Result<crate::db::DbMutationEnvelope<Vec<BackupSettingDto>>, String> {
+    let temp_dir = backup_temp_dir(&app)?;
+    let storage_root = crate::chapter_media::optional_media_root(&app)?;
+    let (flag, _guard) = match scan_id {
+        Some(id) => {
+            let registered = scan_state.register(&id);
+            let guard = BackupScanRegistrationGuard {
+                state: &scan_state,
+                scan_id: id,
+                flag: Arc::clone(&registered),
+            };
+            (registered, Some(guard))
+        }
+        None => (Arc::new(AtomicBool::new(false)), None),
+    };
+    let settings = import_backup_from_path_internal(
+        db.writer(),
+        storage_root.as_deref(),
+        &temp_dir,
+        input_path,
+        flag,
+    )
+    .await?;
+    Ok(crate::db::DbMutationEnvelope {
+        value: settings,
+        effects: crate::db::DbMutationEffects::default(),
+    })
 }
 
 #[cfg(test)]
@@ -2978,6 +4599,266 @@ mod tests {
         let cancelled = AtomicBool::new(true);
         let err = scan_stored_works_at(root.path(), &cancelled).unwrap_err();
         assert!(err.contains("cancelled"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn streaming_export_and_import_round_trip_multi_page_library_with_storage_reconciliation() {
+        let pool = restore_pool().await;
+        let temp = tempdir().expect("tempdir");
+        let export_temp = temp.path().join("temp");
+        let storage_root = temp.path().join("storage");
+        let zip_path = temp.path().join("streamed-backup.zip");
+
+        sqlx::raw_sql(
+            "INSERT INTO novel(id, plugin_id, source_novel_id, path, name, summary, author, rating, in_library, is_local, created_at, updated_at, library_added_at)
+             VALUES
+               (1, 'demo', 'book-1', '/n/1', 'Novel One', 'Summary', 'Author', 4.5, 1, 0, 100, 101, 102),
+               (2, 'local', 'local', 'local', 'Local Book', NULL, NULL, NULL, 0, 1, 200, 201, NULL);
+             INSERT INTO novel_override(novel_id, payload)
+             VALUES (1, '{\"fields\":{\"completed\":{\"value\":true,\"updatedAt\":7}}}');
+             INSERT INTO category(id, name, sort, is_system)
+             VALUES (1, 'Default', 0, 1), (7, 'Favorites', 2, 0);
+             INSERT INTO novel_category(id, novel_id, category_id) VALUES (3, 1, 7);
+             INSERT INTO repository(id, url, name, added_at, priority, enabled)
+             VALUES (4, 'https://repo.example/plugins.json', 'Main Repo', 300, 1, 1);
+             INSERT INTO installed_plugin(id, name, lang, version, icon_url, source_url, source_code, installed_at, repository_url)
+             VALUES ('demo', 'Demo', 'en', '1.0.0', 'https://repo.example/icon.png', 'https://repo.example/demo.js', 'module.exports={}', 400, 'https://repo.example/plugins.json');
+             INSERT INTO vpn_gate_server_verdict(ip, verdict, updated_at)
+             VALUES ('198.51.100.10', 'works', 500);
+             INSERT INTO novel_download_goal(novel_id, kind, count, updated_at)
+             VALUES (1, 'keep_ahead', 5, 600);",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed library");
+
+        // Insert 2,150 chapters to cross the 2,000-row streaming export page boundary.
+        {
+            let mut tx = pool.begin().await.expect("begin chapter seed");
+            for idx in 1..=2150_i64 {
+                sqlx::query(
+                    "INSERT INTO chapter(id, novel_id, path, name, chapter_number, position, page, bookmark, progress, is_downloaded, content_type, stored_content_type, content_bytes, media_bytes, created_at, found_at, found_by_check, updated_at)
+                     VALUES (?1, 1, ?2, ?3, ?4, ?1, '1', ?5, ?6, ?7, 'text', ?8, ?9, 0, ?10, ?11, 0, 150)",
+                )
+                .bind(idx)
+                .bind(format!("/c/{idx}"))
+                .bind(format!("Chapter {idx}"))
+                .bind(idx.to_string())
+                .bind(i64::from(idx == 1))
+                .bind(if idx == 1 { 75 } else { 0 })
+                .bind(i64::from(idx == 1))
+                .bind(if idx == 1 { Some("html") } else { None })
+                .bind(if idx == 1 { 256 } else { 0 })
+                .bind(if idx == 1 { None } else { Some(1000 + idx) })
+                .bind(if idx == 1 { 0 } else { 1000 + idx })
+                .execute(&mut *tx)
+                .await
+                .expect("insert chapter");
+            }
+            tx.commit().await.expect("commit chapters");
+        }
+
+        let input_settings = vec![
+            BackupSettingDto {
+                key: "reader-settings".to_string(),
+                value: r#"{"fontSize":18}"#.to_string(),
+            },
+            BackupSettingDto {
+                key: "norea-content-device-token".to_string(),
+                value: "secret-must-be-filtered".to_string(),
+            },
+        ];
+
+        export_backup_to_path(
+            &pool,
+            &export_temp,
+            zip_path.to_str().unwrap(),
+            &input_settings,
+            1_700_000_123,
+        )
+        .await
+        .expect("stream export backup");
+
+        // Verify exported zip contains valid version-7 JSON with filtered settings and all 2,150 chapters.
+        let unpacked = unpack_backup_path(zip_path.to_string_lossy().into_owned())
+            .expect("unpack streamed backup");
+        let parsed_val: serde_json::Value =
+            serde_json::from_str(&unpacked.manifest_json).expect("parse streamed manifest JSON");
+        assert_eq!(parsed_val["version"], 7);
+        assert_eq!(parsed_val["exportedAt"], 1_700_000_123);
+        assert_eq!(parsed_val["chapters"].as_array().unwrap().len(), 2150);
+        assert_eq!(parsed_val["chapters"][0]["sourceContentType"], "text");
+        assert_eq!(parsed_val["chapters"][0]["contentType"], "html");
+        assert!(parsed_val["chapters"][0]["content"].is_null());
+        assert_eq!(
+            parsed_val["settings"],
+            serde_json::json!([{ "key": "reader-settings", "value": r#"{"fontSize":18}"# }])
+        );
+        // Legacy override field `completed` was normalized to `status`.
+        assert_eq!(
+            parsed_val["novels"][0]["override"]["fields"]["status"]["value"],
+            "Completed"
+        );
+
+        // Prepare stored files on disk for novel 1 / chapter 1 so native import reconciles downloads.
+        let work_dir = storage_root.join("contents/demo/book-1");
+        fs::create_dir_all(work_dir.join("1")).expect("create chapter dir");
+        fs::write(
+            work_dir.join("novel.json"),
+            br#"{"schemaVersion":1,"identity":{"pluginId":"demo","novelId":"book-1","novelPath":"/n/1"},"novel":{"name":"Current Disk Title","isLocal":false},"cover":null,"chapters":{"1":"Chapter 1 Disk"}}"#,
+        )
+        .expect("write novel.json");
+        fs::write(work_dir.join("1/content.html"), b"<p>Stored body</p>").expect("write body");
+
+        // Restore into a fresh database via the native streaming import path.
+        let restored_pool = restore_pool().await;
+        let restored_settings = import_backup_from_path_internal(
+            &restored_pool,
+            Some(&storage_root),
+            &export_temp,
+            zip_path.to_string_lossy().into_owned(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .expect("stream import backup");
+
+        assert_eq!(
+            restored_settings,
+            vec![BackupSettingDto {
+                key: "reader-settings".to_string(),
+                value: r#"{"fontSize":18}"#.to_string(),
+            }]
+        );
+        let chapter_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chapter")
+            .fetch_one(&restored_pool)
+            .await
+            .expect("count chapters");
+        assert_eq!(chapter_count, 2150);
+        let ch1: (String, i64, i64, i64, Option<String>) = sqlx::query_as(
+            "SELECT name, bookmark, progress, is_downloaded, stored_content_type FROM chapter WHERE id = 1",
+        )
+        .fetch_one(&restored_pool)
+        .await
+        .expect("read ch1");
+        assert_eq!(ch1, ("Chapter 1 Disk".to_string(), 1, 75, 1, Some("html".to_string())));
+        let ch2_downloaded: i64 =
+            sqlx::query_scalar("SELECT is_downloaded FROM chapter WHERE id = 2")
+                .fetch_one(&restored_pool)
+                .await
+                .expect("read ch2");
+        assert_eq!(ch2_downloaded, 0);
+        let novel_name: String = sqlx::query_scalar("SELECT name FROM novel WHERE id = 1")
+            .fetch_one(&restored_pool)
+            .await
+            .expect("read novel");
+        assert_eq!(novel_name, "Current Disk Title");
+        let paused: (i64, i64) =
+            sqlx::query_as("SELECT paused, restored FROM user_state_restore_state WHERE id = 1")
+                .fetch_one(&restored_pool)
+                .await
+                .expect("read restore fence");
+        assert_eq!(paused, (1, 1));
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT directory FROM work_metadata_directory_cache WHERE chapter_id = 1"
+            )
+            .fetch_one(&restored_pool)
+            .await
+            .expect("read directory cache"),
+            "contents/demo/book-1/1"
+        );
+    }
+
+    #[tokio::test]
+    async fn streaming_auto_backup_publishes_atomically_and_prunes_old_files() {
+        let pool = restore_pool().await;
+        sqlx::query("INSERT INTO novel(id, plugin_id, path, name) VALUES (1, 'demo', '/n/1', 'Novel')")
+            .execute(&pool)
+            .await
+            .expect("seed novel");
+        let dir = tempdir().expect("tempdir");
+        let backups = dir.path().join("backups");
+        fs::create_dir_all(&backups).expect("create backups");
+        for name in [
+            "norea-auto-backup-20261101000000.zip",
+            "norea-auto-backup-20261102000000.zip",
+            "norea-backup-20261001000000.zip",
+        ] {
+            fs::write(backups.join(name), b"keep").expect("seed old");
+        }
+
+        let pruned = publish_auto_backup_streamed(
+            &pool,
+            &backups,
+            &[BackupSettingDto {
+                key: "reader-settings".to_string(),
+                value: "{}".to_string(),
+            }],
+            "norea-auto-backup-20261103000000.zip",
+            2,
+            1_700_000_000,
+        )
+        .await
+        .expect("stream auto backup");
+        assert_eq!(pruned, ["norea-auto-backup-20261101000000.zip"]);
+        let unpacked = unpack_backup_path(
+            backups
+                .join("norea-auto-backup-20261103000000.zip")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .expect("unpack auto backup");
+        let val: serde_json::Value =
+            serde_json::from_str(&unpacked.manifest_json).expect("parse auto manifest");
+        assert_eq!(val["version"], 7);
+        assert_eq!(val["novels"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn streaming_import_rejects_malformed_or_cancelled_archive_without_mutating_db() {
+        let pool = restore_pool().await;
+        sqlx::query("INSERT INTO novel(id, plugin_id, path, name) VALUES (99, 'demo', '/keep', 'Keep')")
+            .execute(&pool)
+            .await
+            .expect("seed existing novel");
+        let dir = tempdir().expect("tempdir");
+        let bad_zip = dir.path().join("bad.zip");
+        // Missing exportedAt
+        write_backup_zip(
+            r#"{"version":7,"novels":[],"chapters":[],"categories":[],"novelCategories":[],"repositories":[],"installedPlugins":[],"settings":[],"vpnGateServerVerdicts":[],"downloadGoals":[]}"#,
+            bad_zip.to_str().unwrap(),
+        )
+        .expect("write bad zip");
+
+        let err = import_backup_from_path_internal(
+            &pool,
+            None,
+            &dir.path().join("tmp"),
+            bad_zip.to_string_lossy().into_owned(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("exportedAt"), "{err}");
+
+        // Pre-cancelled import leaves DB untouched.
+        let cancel_err = import_backup_from_path_internal(
+            &pool,
+            None,
+            &dir.path().join("tmp"),
+            bad_zip.to_string_lossy().into_owned(),
+            Arc::new(AtomicBool::new(true)),
+        )
+        .await
+        .unwrap_err();
+        assert!(cancel_err.contains("cancelled"), "{cancel_err}");
+
+        // Existing novel must remain intact.
+        let kept: String = sqlx::query_scalar("SELECT name FROM novel WHERE id = 99")
+            .fetch_one(&pool)
+            .await
+            .expect("read kept novel");
+        assert_eq!(kept, "Keep");
     }
 
 }

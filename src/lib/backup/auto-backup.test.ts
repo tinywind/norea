@@ -2,14 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   android: false,
-  invoke: vi.fn(),
+  exportAuto: vi.fn(),
   run: vi.fn(),
 }));
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("../tauri-runtime", () => ({ isAndroidRuntime: () => mocks.android }));
-vi.mock("./snapshot", () => ({ gatherBackupSnapshot: vi.fn(async () => ({ version: 5 })) }));
-vi.mock("./format", () => ({ encodeBackupManifest: () => '{"version":5}' }));
+vi.mock("./snapshot", () => ({ exportAutomaticBackupSnapshot: mocks.exportAuto }));
 vi.mock("../tasks/main-tasks", () => ({
   enqueueMainTask: vi.fn((spec: { run: () => Promise<unknown> }) => ({ promise: mocks.run(spec) })),
 }));
@@ -54,20 +52,19 @@ describe("writeAutomaticBackup", () => {
 
   it.each([false, true])("publishes into the storage folder through Rust with a timestamped name (Android: %s)", async (android) => {
     mocks.android = android;
-    const fileName = await writeAutomaticBackup(5, new Date(2026, 10, 4, 9, 8, 7));
+    const now = new Date(2026, 10, 4, 9, 8, 7);
+    const fileName = await writeAutomaticBackup(5, now);
 
     expect(fileName).toBe("norea-auto-backup-20261104090807.zip");
-    expect(mocks.invoke).toHaveBeenCalledWith("backup_publish_auto", {
-      manifestJson: '{"version":5}', fileName, keep: 5,
-    });
+    expect(mocks.exportAuto).toHaveBeenCalledExactlyOnceWith(fileName, 5, now);
   });
 
   it.each([false, true])("reports a storage folder Rust cannot reach as unavailable (Android: %s)", async (android) => {
     mocks.android = android;
-    mocks.invoke.mockRejectedValueOnce("backup_publish_auto: storage folder unavailable: create D:\\Norea\\backups: not found");
+    mocks.exportAuto.mockRejectedValueOnce("backup_publish_auto: storage folder unavailable: create D:\\Norea\\backups: not found");
     await expect(writeAutomaticBackup(5)).rejects.toBeInstanceOf(BackupFolderUnavailableError);
 
-    mocks.invoke.mockRejectedValueOnce("backup_publish_auto: sync: disk error");
+    mocks.exportAuto.mockRejectedValueOnce("backup_publish_auto: sync: disk error");
     const failure = await writeAutomaticBackup(5).catch((error: unknown) => error);
     expect(failure).not.toBeInstanceOf(BackupFolderUnavailableError);
   });

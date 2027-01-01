@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -93,13 +95,57 @@ struct OperationRow {
     receipt: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-struct StoredRecordRow {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct StoredRecordRow {
+    pub(super) entity_key: String,
+    pub(super) revision: i64,
+    pub(super) applied_revision: i64,
+    pub(super) payload: String,
+    pub(super) deletion_revision: i64,
+}
+
+const USER_STATE_SNAPSHOT_STREAM_BATCH_BYTES: usize = 1024 * 1024;
+const USER_STATE_SNAPSHOT_STREAM_BATCH_ROWS: usize = 250;
+const USER_STATE_ABSENT_FETCH_CHUNK: usize = 200;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StagedEntityKeyOnly {
     entity_key: String,
-    revision: i64,
-    applied_revision: i64,
-    payload: String,
-    deletion_revision: i64,
+}
+
+pub(super) fn stored_record_row_from_validated_dto(
+    record: &UserStateRecordDto,
+) -> Result<StoredRecordRow, String> {
+    let payload = canonical_user_state_dto(record)?;
+    let entity_key = user_state_entity_key(&record.entity)?;
+    let deletion_revision = if matches!(record.entity, UserStateEntityDto::Category { .. })
+        && matches!(record.value, UserStateValueDto::Category(ref cat) if cat.deleted)
+    {
+        record.revision
+    } else {
+        0
+    };
+    let applied_revision = if is_local_user_state_entity(&record.entity, Some(&record.value)) {
+        record.revision
+    } else {
+        0
+    };
+    Ok(StoredRecordRow {
+        entity_key,
+        revision: record.revision,
+        applied_revision,
+        payload,
+        deletion_revision,
+    })
+}
+
+pub(super) fn stored_record_row_from_dto(
+    record: &UserStateRecordDto,
+) -> Result<StoredRecordRow, String> {
+    validate_user_state_record(record)?;
+    stored_record_row_from_validated_dto(record)
 }
 
 const LOCAL_OR_COMPOSITION_KEY_RANGES: [(&str, &str); 6] = [
@@ -926,6 +972,83 @@ pub async fn prepare_user_state_operations_in_tx(
     Ok(result)
 }
 
+async fn store_user_state_stored_row_batch_in_tx(
+    conn: &mut SqliteConnection,
+    namespace: &str,
+    batch: &[StoredRecordRow],
+) -> Result<(), String> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let mut incoming: HashMap<(&str, i64), &str> = HashMap::with_capacity(batch.len());
+    for r in batch {
+        if let Some(prev) = incoming.insert((r.entity_key.as_str(), r.revision), r.payload.as_str())
+        {
+            if prev != r.payload.as_str() {
+                return Err("The shared state revision changed its contents.".to_string());
+            }
+        }
+    }
+    let batch_json: Vec<JsonValue> = batch
+        .iter()
+        .map(|r| {
+            json!({
+                "entityKey": r.entity_key,
+                "revision": r.revision,
+                "appliedRevision": r.applied_revision,
+                "payload": r.payload,
+                "deletionRevision": r.deletion_revision,
+            })
+        })
+        .collect();
+    let encoded = serde_json::to_string(&batch_json)
+        .map_err(|err| format!("db user state: encode stored record batch: {err}"))?;
+    let existing = sqlx::query(
+        "SELECT r.entity_key AS entityKey, r.revision, r.payload \
+         FROM json_each(?2) incoming CROSS JOIN user_state_record r \
+           ON r.entity_key = json_extract(incoming.value, '$.entityKey') \
+         WHERE r.namespace = ?1",
+    )
+    .bind(namespace)
+    .bind(&encoded)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|err| format!("db user state: lookup existing records: {err}"))?;
+
+    for r in existing {
+        let ek: String = r.get("entityKey");
+        let rev: i64 = r.get("revision");
+        let existing_payload: String = r.get("payload");
+        if let Some(in_payload) = incoming.get(&(ek.as_str(), rev)) {
+            if *in_payload != existing_payload {
+                return Err("The shared state revision changed its contents.".to_string());
+            }
+        }
+    }
+
+    sqlx::query(
+        "INSERT INTO user_state_record(namespace, entity_key, revision, applied_revision, payload, deletion_revision) \
+         SELECT ?1, json_extract(value, '$.entityKey'), json_extract(value, '$.revision'), \
+                json_extract(value, '$.appliedRevision'), json_extract(value, '$.payload'), \
+                json_extract(value, '$.deletionRevision') \
+         FROM json_each(?2) WHERE true \
+         ON CONFLICT(namespace, entity_key) DO UPDATE SET \
+           revision = excluded.revision, \
+           applied_revision = MAX(user_state_record.applied_revision, excluded.applied_revision), \
+           payload = excluded.payload, \
+           deletion_revision = MAX(user_state_record.deletion_revision, excluded.deletion_revision), \
+           deferred_reason = NULL, \
+           deferred_detail = NULL \
+         WHERE excluded.revision > user_state_record.revision",
+    )
+    .bind(namespace)
+    .bind(&encoded)
+    .execute(&mut *conn)
+    .await
+    .map_err(|err| format!("db user state: upsert records: {err}"))?;
+    Ok(())
+}
+
 pub async fn store_user_state_records_in_tx(
     conn: &mut SqliteConnection,
     namespace: &str,
@@ -936,91 +1059,11 @@ pub async fn store_user_state_records_in_tx(
     }
     let mut rows: Vec<StoredRecordRow> = Vec::with_capacity(records.len());
     for record in records {
-        let payload = canonical_user_state_dto(record)?;
-        let entity_key = user_state_entity_key(&record.entity)?;
-        let deletion_revision = if matches!(record.entity, UserStateEntityDto::Category { .. })
-            && matches!(record.value, UserStateValueDto::Category(ref cat) if cat.deleted)
-        {
-            record.revision
-        } else {
-            0
-        };
-        let applied_revision = if is_local_user_state_entity(&record.entity, Some(&record.value)) {
-            record.revision
-        } else {
-            0
-        };
-        rows.push(StoredRecordRow {
-            entity_key,
-            revision: record.revision,
-            applied_revision,
-            payload,
-            deletion_revision,
-        });
+        rows.push(stored_record_row_from_validated_dto(record)?);
     }
 
     for batch in json_batches(&rows, |r| r.payload.len() + r.entity_key.len() + 96) {
-        let batch_json: Vec<JsonValue> = batch
-            .iter()
-            .map(|r| {
-                json!({
-                    "entityKey": r.entity_key,
-                    "revision": r.revision,
-                    "appliedRevision": r.applied_revision,
-                    "payload": r.payload,
-                    "deletionRevision": r.deletion_revision,
-                })
-            })
-            .collect();
-        let encoded = serde_json::to_string(&batch_json)
-            .map_err(|err| format!("db user state: encode stored record batch: {err}"))?;
-        let existing = sqlx::query(
-            "SELECT r.entity_key AS entityKey, r.revision, r.payload \
-             FROM json_each(?2) incoming CROSS JOIN user_state_record r \
-               ON r.entity_key = json_extract(incoming.value, '$.entityKey') \
-             WHERE r.namespace = ?1",
-        )
-        .bind(namespace)
-        .bind(&encoded)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(|err| format!("db user state: lookup existing records: {err}"))?;
-
-        let incoming: HashMap<(String, i64), &str> = batch
-            .iter()
-            .map(|r| ((r.entity_key.clone(), r.revision), r.payload.as_str()))
-            .collect();
-        for r in existing {
-            let ek: String = r.get("entityKey");
-            let rev: i64 = r.get("revision");
-            let existing_payload: String = r.get("payload");
-            if let Some(in_payload) = incoming.get(&(ek, rev)) {
-                if *in_payload != existing_payload {
-                    return Err("The shared state revision changed its contents.".to_string());
-                }
-            }
-        }
-
-        sqlx::query(
-            "INSERT INTO user_state_record(namespace, entity_key, revision, applied_revision, payload, deletion_revision) \
-             SELECT ?1, json_extract(value, '$.entityKey'), json_extract(value, '$.revision'), \
-                    json_extract(value, '$.appliedRevision'), json_extract(value, '$.payload'), \
-                    json_extract(value, '$.deletionRevision') \
-             FROM json_each(?2) WHERE true \
-             ON CONFLICT(namespace, entity_key) DO UPDATE SET \
-               revision = excluded.revision, \
-               applied_revision = MAX(user_state_record.applied_revision, excluded.applied_revision), \
-               payload = excluded.payload, \
-               deletion_revision = MAX(user_state_record.deletion_revision, excluded.deletion_revision), \
-               deferred_reason = NULL, \
-               deferred_detail = NULL \
-             WHERE excluded.revision > user_state_record.revision",
-        )
-        .bind(namespace)
-        .bind(&encoded)
-        .execute(&mut *conn)
-        .await
-        .map_err(|err| format!("db user state: upsert records: {err}"))?;
+        store_user_state_stored_row_batch_in_tx(conn, namespace, batch).await?;
     }
     Ok(())
 }
@@ -2854,34 +2897,15 @@ async fn clear_non_pending_or_seed_intent_in_tx(
     Ok(())
 }
 
-pub async fn reconcile_user_state_snapshot_in_tx(
+async fn reconcile_snapshot_absent_records_in_tx(
     root: Option<&Path>,
     conn: &mut SqliteConnection,
-    ctx: &mut TxContext,
     binding: &UserStateBindingDto,
-    raw_records: &[UserStateRecordDto],
-    snapshot_revision: i64,
-    seed_allowed: Option<bool>,
+    namespace: &str,
+    snapshot_keys: &HashSet<String>,
     seed_cutoff_ms: Option<i64>,
     skipped_chapter_ids: &HashSet<i64>,
-) -> Result<UserStateApplyEffectsDto, String> {
-    assert_user_state_available_in_tx(conn).await?;
-    if snapshot_revision < 0 {
-        return Err("Snapshot revision must be non-negative.".to_string());
-    }
-    if seed_cutoff_ms.is_some_and(|v| v < 0) {
-        return Err("Seed cutoff time must be non-negative.".to_string());
-    }
-    let ws = require_binding_in_tx(conn, binding).await?;
-
-    let mut snapshot_records = Vec::with_capacity(raw_records.len());
-    let mut snapshot_keys = HashSet::with_capacity(raw_records.len());
-    for raw in raw_records {
-        validate_user_state_record(raw)?;
-        snapshot_keys.insert(user_state_entity_key(&raw.entity)?);
-        snapshot_records.push(raw.clone());
-    }
-
+) -> Result<(UserStateApplyEffectsDto, Vec<(String, String)>), String> {
     let held_sources = load_held_migration_sources_in_tx(conn, &binding.server_url).await?;
     let dirty_before: Vec<(String, String)> = sqlx::query(
         "SELECT plugin_id, path FROM work_metadata_dirty ORDER BY plugin_id, path",
@@ -2893,13 +2917,20 @@ pub async fn reconcile_user_state_snapshot_in_tx(
     .map(|r| (r.get("plugin_id"), r.get("path")))
     .collect();
 
-    let existing_rows = sqlx::query(
-        "SELECT entity_key, payload FROM user_state_record WHERE namespace = ?1",
+    // Load only entity keys first so retained records with large composition payloads
+    // are never read into Rust memory when they remain present in the snapshot.
+    let existing_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT entity_key FROM user_state_record WHERE namespace = ?1",
     )
-    .bind(&ws.namespace)
+    .bind(namespace)
     .fetch_all(&mut *conn)
     .await
-    .map_err(|err| format!("db user state: load existing records for reconcile: {err}"))?;
+    .map_err(|err| format!("db user state: load existing record keys for reconcile: {err}"))?;
+
+    let absent_keys: Vec<String> = existing_keys
+        .into_iter()
+        .filter(|key| !snapshot_keys.contains(key))
+        .collect();
 
     promote_private_work_identities_in_tx(conn).await?;
     refresh_unattempted_user_state_identities_in_tx(conn, None).await?;
@@ -2916,131 +2947,154 @@ pub async fn reconcile_user_state_snapshot_in_tx(
     let mut touched_last_read_novels: HashSet<i64> = HashSet::new();
     let mut composition_entries = CompositionEntryCache::default();
 
-    for row in existing_rows {
-        let entity_key: String = row.get("entity_key");
-        if snapshot_keys.contains(&entity_key) {
-            continue;
-        }
-        let payload: String = row.get("payload");
-        sqlx::query("DELETE FROM user_state_record WHERE namespace = ?1 AND entity_key = ?2")
-            .bind(&ws.namespace)
-            .bind(&entity_key)
-            .execute(&mut *conn)
-            .await
-            .map_err(|err| format!("db user state: delete absent record: {err}"))?;
+    for key_chunk in absent_keys.chunks(USER_STATE_ABSENT_FETCH_CHUNK) {
+        let encoded_keys = serde_json::to_string(key_chunk)
+            .map_err(|err| format!("db user state: encode absent record keys: {err}"))?;
+        let absent_rows = sqlx::query(
+            "SELECT entity_key, payload FROM user_state_record \
+             WHERE namespace = ?1 AND entity_key IN (SELECT value FROM json_each(?2))",
+        )
+        .bind(namespace)
+        .bind(&encoded_keys)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|err| format!("db user state: load absent records for reconcile: {err}"))?;
 
-        let raw: JsonValue = serde_json::from_str(&payload)
-            .map_err(|err| format!("db user state: parse absent record: {err}"))?;
-        let rec = parse_user_state_record(&raw)?;
+        for row in absent_rows {
+            let entity_key: String = row.get("entity_key");
+            let payload: String = row.get("payload");
+            sqlx::query("DELETE FROM user_state_record WHERE namespace = ?1 AND entity_key = ?2")
+                .bind(namespace)
+                .bind(&entity_key)
+                .execute(&mut *conn)
+                .await
+                .map_err(|err| format!("db user state: delete absent record: {err}"))?;
 
-        if is_local_user_state_entity(&rec.entity, Some(&rec.value)) {
-            continue;
-        }
-        if let Some(work_ref) = rec.entity.work() {
-            if is_migration_source_held(&held_sources, work_ref) {
-                clear_non_pending_or_seed_intent_in_tx(conn, &ws.namespace, &entity_key, true)
-                    .await?;
+            let raw: JsonValue = serde_json::from_str(&payload)
+                .map_err(|err| format!("db user state: parse absent record: {err}"))?;
+            let rec = parse_user_state_record(&raw)?;
+
+            if is_local_user_state_entity(&rec.entity, Some(&rec.value)) {
                 continue;
             }
-        }
-        if has_pending_user_state_for_record_in_tx(conn, &ws.namespace, &rec).await? {
-            rebase_pending_progress_to_zero_in_tx(conn, &ws.namespace, &rec).await?;
-            continue;
-        }
+            if let Some(work_ref) = rec.entity.work() {
+                if is_migration_source_held(&held_sources, work_ref) {
+                    clear_non_pending_or_seed_intent_in_tx(conn, namespace, &entity_key, true)
+                        .await?;
+                    continue;
+                }
+            }
+            if has_pending_user_state_for_record_in_tx(conn, namespace, &rec).await? {
+                rebase_pending_progress_to_zero_in_tx(conn, namespace, &rec).await?;
+                continue;
+            }
 
-        let is_private_reading = if let UserStateEntityDto::Reading { work, chapter } = &rec.entity
-        {
-            if private_keys.contains(&entity_key) {
-                true
-            } else if work.source_novel_id.is_some() {
-                let path_work = user_state_work_key_parts(&work.plugin_id, None, &work.novel_path);
-                let path_key =
-                    serde_json::to_string(&("reading", path_work, chapter.chapter_path.as_str()))
+            let is_private_reading =
+                if let UserStateEntityDto::Reading { work, chapter } = &rec.entity {
+                    if private_keys.contains(&entity_key) {
+                        true
+                    } else if work.source_novel_id.is_some() {
+                        let path_work =
+                            user_state_work_key_parts(&work.plugin_id, None, &work.novel_path);
+                        let path_key = serde_json::to_string(&(
+                            "reading",
+                            path_work,
+                            chapter.chapter_path.as_str(),
+                        ))
                         .unwrap();
-                private_keys.contains(&path_key)
-            } else if !private_keys.is_empty() {
-                let source_novel_id: Option<String> = sqlx::query_scalar(
-                    "SELECT source_novel_id FROM novel WHERE plugin_id = ?1 AND path = ?2 LIMIT 1",
-                )
-                .bind(&work.plugin_id)
-                .bind(&work.novel_path)
-                .fetch_optional(&mut *conn)
-                .await
-                .map_err(|err| {
-                    format!(
-                        "db user state: lookup novel source id for private reconcile: {err}"
-                    )
-                })?
-                .flatten();
-                if let Some(source_novel_id) = super::core::non_empty_source_id(source_novel_id) {
-                    let id_work = user_state_work_key_parts(
-                        &work.plugin_id,
-                        Some(&source_novel_id),
-                        &work.novel_path,
-                    );
-                    let id_key = serde_json::to_string(&(
-                        "reading",
-                        id_work,
-                        chapter.chapter_path.as_str(),
-                    ))
-                    .unwrap();
-                    private_keys.contains(&id_key)
+                        private_keys.contains(&path_key)
+                    } else if !private_keys.is_empty() {
+                        let source_novel_id: Option<String> = sqlx::query_scalar(
+                            "SELECT source_novel_id FROM novel WHERE plugin_id = ?1 AND path = ?2 LIMIT 1",
+                        )
+                        .bind(&work.plugin_id)
+                        .bind(&work.novel_path)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(|err| {
+                            format!(
+                                "db user state: lookup novel source id for private reconcile: {err}"
+                            )
+                        })?
+                        .flatten();
+                        if let Some(source_novel_id) =
+                            super::core::non_empty_source_id(source_novel_id)
+                        {
+                            let id_work = user_state_work_key_parts(
+                                &work.plugin_id,
+                                Some(&source_novel_id),
+                                &work.novel_path,
+                            );
+                            let id_key = serde_json::to_string(&(
+                                "reading",
+                                id_work,
+                                chapter.chapter_path.as_str(),
+                            ))
+                            .unwrap();
+                            private_keys.contains(&id_key)
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
                 } else {
                     false
-                }
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        let preserve_local = is_record_before_seed_cutoff(&rec.entity, &rec.value, seed_cutoff_ms)
-            || is_private_reading;
-
-        if !preserve_local {
-            if let Some(tombstone_val) = canonical_tombstone_for_entity(&rec.entity, &rec.value) {
-                let tombstone_rec = UserStateRecordDto {
-                    entity: rec.entity.clone(),
-                    value: tombstone_val,
-                    revision: rec.revision.max(1),
-                    operation_id: "snapshot-gc-tombstone".to_string(),
-                    updated_at: rec.updated_at,
-                    device_id: rec.device_id.clone(),
-                    device_name: rec.device_name.clone(),
                 };
-                match materialize_user_state_record_with_options_in_tx(
-                    root,
-                    conn,
-                    &ws.namespace,
-                    &tombstone_rec,
-                    skipped_chapter_ids,
-                    true,
-                    Some(&mut composition_entries),
-                )
-                .await
+            let preserve_local =
+                is_record_before_seed_cutoff(&rec.entity, &rec.value, seed_cutoff_ms)
+                    || is_private_reading;
+
+            if !preserve_local {
+                if let Some(tombstone_val) = canonical_tombstone_for_entity(&rec.entity, &rec.value)
                 {
-                    Ok((next, touched_novel_id)) => {
-                        if let Some(novel_id) = touched_novel_id {
-                            touched_last_read_novels.insert(novel_id);
+                    let tombstone_rec = UserStateRecordDto {
+                        entity: rec.entity.clone(),
+                        value: tombstone_val,
+                        revision: rec.revision.max(1),
+                        operation_id: "snapshot-gc-tombstone".to_string(),
+                        updated_at: rec.updated_at,
+                        device_id: rec.device_id.clone(),
+                        device_name: rec.device_name.clone(),
+                    };
+                    match materialize_user_state_record_with_options_in_tx(
+                        root,
+                        conn,
+                        namespace,
+                        &tombstone_rec,
+                        skipped_chapter_ids,
+                        true,
+                        Some(&mut composition_entries),
+                    )
+                    .await
+                    {
+                        Ok((next, touched_novel_id)) => {
+                            if let Some(novel_id) = touched_novel_id {
+                                touched_last_read_novels.insert(novel_id);
+                            }
+                            effects.resumes.extend(next.resumes);
+                            effects.has_finished_reading |= next.has_finished_reading;
                         }
-                        effects.resumes.extend(next.resumes);
-                effects.has_finished_reading |= next.has_finished_reading;
-                    }
-                    Err(MaterializeError::Deferred(_)) => {}
-                    Err(MaterializeError::Fatal(err)) => {
-                        log::warn!("[user-state] failed to materialize GC tombstone for {entity_key}: {err}");
+                        Err(MaterializeError::Deferred(_)) => {}
+                        Err(MaterializeError::Fatal(err)) => {
+                            log::warn!(
+                                "[user-state] failed to materialize GC tombstone for {entity_key}: {err}"
+                            );
+                        }
                     }
                 }
             }
-        }
 
-        sqlx::query("DELETE FROM user_state_conflict WHERE namespace = ?1 AND entity_key = ?2")
-            .bind(&ws.namespace)
-            .bind(&entity_key)
-            .execute(&mut *conn)
-            .await
-            .map_err(|err| format!("db user state: clear conflict for absent record: {err}"))?;
-        clear_non_pending_or_seed_intent_in_tx(conn, &ws.namespace, &entity_key, true).await?;
+            sqlx::query("DELETE FROM user_state_conflict WHERE namespace = ?1 AND entity_key = ?2")
+                .bind(namespace)
+                .bind(&entity_key)
+                .execute(&mut *conn)
+                .await
+                .map_err(|err| {
+                    format!("db user state: clear conflict for absent record: {err}")
+                })?;
+            clear_non_pending_or_seed_intent_in_tx(conn, namespace, &entity_key, true).await?;
+        }
     }
 
     if !touched_last_read_novels.is_empty() {
@@ -3057,14 +3111,24 @@ pub async fn reconcile_user_state_snapshot_in_tx(
         .map_err(|err| format!("db user state: update novel last_read_at on reconcile: {err}"))?;
     }
 
-    store_user_state_records_in_tx(conn, &ws.namespace, &snapshot_records).await?;
+    Ok((effects, dirty_before))
+}
 
+async fn reconcile_snapshot_finalize_in_tx(
+    conn: &mut SqliteConnection,
+    ctx: &mut TxContext,
+    namespace: &str,
+    dirty_before: Vec<(String, String)>,
+    snapshot_revision: i64,
+    seed_allowed: Option<bool>,
+    seed_cutoff_ms: Option<i64>,
+) -> Result<(), String> {
     if seed_allowed == Some(false) {
         sqlx::query(
             "DELETE FROM user_state_operation \
              WHERE namespace = ?1 AND json_extract(payload, '$.seed') = 1",
         )
-        .bind(&ws.namespace)
+        .bind(namespace)
         .execute(&mut *conn)
         .await
         .map_err(|err| format!("db user state: clear seed operations on reconcile: {err}"))?;
@@ -3077,7 +3141,7 @@ pub async fn reconcile_user_state_snapshot_in_tx(
                  OR EXISTS (SELECT 1 FROM user_state_intent i WHERE i.entity_key = user_state_progress.entity_key AND i.seed = 1) \
                )",
         )
-        .bind(&ws.namespace)
+        .bind(namespace)
         .bind(USER_STATE_PRELINK_BASE_REVISION)
         .execute(&mut *conn)
         .await
@@ -3102,7 +3166,7 @@ pub async fn reconcile_user_state_snapshot_in_tx(
                AND r.entity_key = json_array('category', user_state_alias.canonical_id) \
            )",
     )
-    .bind(&ws.namespace)
+    .bind(namespace)
     .execute(&mut *conn)
     .await
     .map_err(|err| format!("db user state: clean dangling category aliases: {err}"))?;
@@ -3112,7 +3176,7 @@ pub async fn reconcile_user_state_snapshot_in_tx(
          SET cursor = ?2, read_through = NULL, last_success_at = ?3, seed_cutoff_at = ?4 \
          WHERE namespace = ?1",
     )
-    .bind(&ws.namespace)
+    .bind(namespace)
     .bind(snapshot_revision)
     .bind(now_ms())
     .bind(seed_cutoff_ms)
@@ -3144,6 +3208,174 @@ pub async fn reconcile_user_state_snapshot_in_tx(
 
     ctx.request_user_state_deferred_apply();
     ctx.record_user_state_ledger_change();
+    Ok(())
+}
+
+pub async fn reconcile_user_state_snapshot_in_tx(
+    root: Option<&Path>,
+    conn: &mut SqliteConnection,
+    ctx: &mut TxContext,
+    binding: &UserStateBindingDto,
+    raw_records: &[UserStateRecordDto],
+    snapshot_revision: i64,
+    seed_allowed: Option<bool>,
+    seed_cutoff_ms: Option<i64>,
+    skipped_chapter_ids: &HashSet<i64>,
+) -> Result<UserStateApplyEffectsDto, String> {
+    assert_user_state_available_in_tx(conn).await?;
+    if snapshot_revision < 0 {
+        return Err("Snapshot revision must be non-negative.".to_string());
+    }
+    if seed_cutoff_ms.is_some_and(|v| v < 0) {
+        return Err("Seed cutoff time must be non-negative.".to_string());
+    }
+    let ws = require_binding_in_tx(conn, binding).await?;
+
+    let mut snapshot_records = Vec::with_capacity(raw_records.len());
+    let mut snapshot_keys = HashSet::with_capacity(raw_records.len());
+    for raw in raw_records {
+        validate_user_state_record(raw)?;
+        snapshot_keys.insert(user_state_entity_key(&raw.entity)?);
+        snapshot_records.push(raw.clone());
+    }
+
+    let (effects, dirty_before) = reconcile_snapshot_absent_records_in_tx(
+        root,
+        conn,
+        binding,
+        &ws.namespace,
+        &snapshot_keys,
+        seed_cutoff_ms,
+        skipped_chapter_ids,
+    )
+    .await?;
+
+    store_user_state_records_in_tx(conn, &ws.namespace, &snapshot_records).await?;
+
+    reconcile_snapshot_finalize_in_tx(
+        conn,
+        ctx,
+        &ws.namespace,
+        dirty_before,
+        snapshot_revision,
+        seed_allowed,
+        seed_cutoff_ms,
+    )
+    .await?;
+
+    Ok(effects)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn reconcile_staged_user_state_snapshot_in_tx(
+    root: Option<&Path>,
+    conn: &mut SqliteConnection,
+    ctx: &mut TxContext,
+    binding: &UserStateBindingDto,
+    stage_file_path: &Path,
+    snapshot_revision: i64,
+    seed_allowed: Option<bool>,
+    seed_cutoff_ms: Option<i64>,
+    skipped_chapter_ids: &HashSet<i64>,
+) -> Result<UserStateApplyEffectsDto, String> {
+    assert_user_state_available_in_tx(conn).await?;
+    if snapshot_revision < 0 {
+        return Err("Snapshot revision must be non-negative.".to_string());
+    }
+    if seed_cutoff_ms.is_some_and(|v| v < 0) {
+        return Err("Seed cutoff time must be non-negative.".to_string());
+    }
+    let ws = require_binding_in_tx(conn, binding).await?;
+
+    // Pass 1: collect only entity keys from the disk-backed stage file so full record payloads
+    // stay out of memory while absent records are reconciled.
+    let mut snapshot_keys = HashSet::new();
+    {
+        let file = File::open(stage_file_path)
+            .map_err(|err| format!("db user state: open staged snapshot file: {err}"))?;
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read = reader
+                .read_line(&mut line)
+                .map_err(|err| format!("db user state: read staged snapshot keys: {err}"))?;
+            if read == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let entry: StagedEntityKeyOnly = serde_json::from_str(trimmed)
+                .map_err(|err| format!("db user state: parse staged snapshot key: {err}"))?;
+            snapshot_keys.insert(entry.entity_key);
+        }
+    }
+
+    let (effects, dirty_before) = reconcile_snapshot_absent_records_in_tx(
+        root,
+        conn,
+        binding,
+        &ws.namespace,
+        &snapshot_keys,
+        seed_cutoff_ms,
+        skipped_chapter_ids,
+    )
+    .await?;
+    drop(snapshot_keys);
+
+    // Pass 2: stream validated records from disk into SQLite in bounded batches.
+    {
+        let file = File::open(stage_file_path)
+            .map_err(|err| format!("db user state: reopen staged snapshot file: {err}"))?;
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut line = String::new();
+        let mut batch: Vec<StoredRecordRow> = Vec::new();
+        let mut batch_bytes = 2_usize;
+        loop {
+            line.clear();
+            let read = reader
+                .read_line(&mut line)
+                .map_err(|err| format!("db user state: read staged snapshot record: {err}"))?;
+            if read == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let row: StoredRecordRow = serde_json::from_str(trimmed)
+                .map_err(|err| format!("db user state: parse staged snapshot record: {err}"))?;
+            let row_bytes = row.payload.len() + row.entity_key.len() + 96;
+            if !batch.is_empty()
+                && (batch.len() >= USER_STATE_SNAPSHOT_STREAM_BATCH_ROWS
+                    || batch_bytes.saturating_add(row_bytes)
+                        > USER_STATE_SNAPSHOT_STREAM_BATCH_BYTES)
+            {
+                store_user_state_stored_row_batch_in_tx(conn, &ws.namespace, &batch).await?;
+                batch.clear();
+                batch_bytes = 2;
+            }
+            batch_bytes = batch_bytes.saturating_add(row_bytes);
+            batch.push(row);
+        }
+        if !batch.is_empty() {
+            store_user_state_stored_row_batch_in_tx(conn, &ws.namespace, &batch).await?;
+        }
+    }
+
+    reconcile_snapshot_finalize_in_tx(
+        conn,
+        ctx,
+        &ws.namespace,
+        dirty_before,
+        snapshot_revision,
+        seed_allowed,
+        seed_cutoff_ms,
+    )
+    .await?;
+
     Ok(effects)
 }
 

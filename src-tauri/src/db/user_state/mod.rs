@@ -2,6 +2,7 @@ pub mod core;
 pub mod ledger;
 pub mod materialize;
 pub mod migration;
+pub mod snapshot_stage;
 pub mod stored_chapter;
 pub mod types;
 pub mod work_categories;
@@ -21,7 +22,8 @@ use super::{DbMutationEnvelope, ReadMode};
 pub use core::{
     assert_user_state_available_in_tx, chapter_reference_dto, chapter_work_dto,
     has_user_state_schema_in_tx, load_user_chapter_rows_by_ids_in_tx, record_resume_cleared_in_tx,
-    record_user_state_changes_in_tx, user_state_restore_paused_in_tx, workspace_rows_in_tx,
+    record_user_state_changes_in_tx, require_binding_in_tx, user_state_restore_paused_in_tx,
+    workspace_rows_in_tx,
 };
 pub use ledger::{
     acknowledge_user_state_operations_in_tx, apply_local_user_state_retention_in_tx,
@@ -30,8 +32,12 @@ pub use ledger::{
     list_user_state_conflicts_in_tx, list_user_state_deferred_in_tx,
     prepare_user_state_operations_in_tx, project_pending_user_state_bounded_in_tx,
     prune_acknowledged_user_state_operations_in_tx, rebind_user_state_workspace_in_tx,
-    reconcile_user_state_snapshot_in_tx, resolve_user_state_ledger_conflict_in_tx,
-    PrepareUserStateOperationsLimitsDto, DEFAULT_USER_STATE_OPERATION_RETENTION_SECS,
+    reconcile_staged_user_state_snapshot_in_tx, reconcile_user_state_snapshot_in_tx,
+    resolve_user_state_ledger_conflict_in_tx, PrepareUserStateOperationsLimitsDto,
+    DEFAULT_USER_STATE_OPERATION_RETENTION_SECS,
+};
+pub use snapshot_stage::{
+    cleanup_snapshot_stages_startup, snapshot_stage_root, UserStateSnapshotStageState,
 };
 pub use materialize::{
     defer_user_state_for_novel_in_tx, refresh_unattempted_user_state_identities_in_tx,
@@ -195,6 +201,87 @@ pub async fn db_user_state_reconcile_snapshot(
         })
     })
     .await
+}
+
+#[tauri::command]
+pub async fn db_user_state_snapshot_stage_begin(
+    app: AppHandle,
+    db: State<'_, AppDatabase>,
+    stages: State<'_, UserStateSnapshotStageState>,
+    binding: UserStateBindingDto,
+) -> Result<String, String> {
+    let mut conn = db
+        .pool_for(ReadMode::Queued)
+        .acquire()
+        .await
+        .map_err(|err| format!("db user state: acquire connection for snapshot stage: {err}"))?;
+    assert_user_state_available_in_tx(&mut conn).await?;
+    require_binding_in_tx(&mut conn, &binding).await?;
+    drop(conn);
+    let stage_dir = snapshot_stage_root(&app)?;
+    stages.begin(&stage_dir, binding)
+}
+
+#[tauri::command]
+pub async fn db_user_state_snapshot_stage_append(
+    stages: State<'_, UserStateSnapshotStageState>,
+    stage_id: String,
+    binding: UserStateBindingDto,
+    records: Vec<UserStateRecordDto>,
+) -> Result<u64, String> {
+    stages.append(&stage_id, &binding, &records)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn db_user_state_snapshot_stage_commit(
+    app: AppHandle,
+    db: State<'_, AppDatabase>,
+    stages: State<'_, UserStateSnapshotStageState>,
+    stage_id: String,
+    binding: UserStateBindingDto,
+    snapshot_revision: i64,
+    seed_allowed: Option<bool>,
+    seed_cutoff_ms: Option<i64>,
+    skipped_chapter_ids: Option<Vec<i64>>,
+) -> Result<DbMutationEnvelope<UserStateApplyEffectsDto>, String> {
+    let stage_guard = stages.take(&stage_id, &binding)?;
+    let resolved_root = crate::chapter_media::media_root(&app).ok();
+    let skipped: HashSet<i64> = skipped_chapter_ids.unwrap_or_default().into_iter().collect();
+    let opts = TxOptions {
+        remote_content_sync: true,
+        notify_content_sync: false,
+        busy_begin_retries: USER_STATE_BUSY_RETRIES,
+        publish_metadata: false,
+        metadata_root: MetadataRoot::None,
+    };
+    with_write_tx(db.pool_for(ReadMode::Queued), opts, move |conn, ctx| {
+        Box::pin(async move {
+            let _keep_stage_alive = &stage_guard;
+            reconcile_staged_user_state_snapshot_in_tx(
+                resolved_root.as_deref(),
+                conn,
+                ctx,
+                &binding,
+                stage_guard.path(),
+                snapshot_revision,
+                seed_allowed,
+                seed_cutoff_ms,
+                &skipped,
+            )
+            .await
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn db_user_state_snapshot_stage_abort(
+    stages: State<'_, UserStateSnapshotStageState>,
+    stage_id: String,
+) -> Result<(), String> {
+    stages.abort(&stage_id);
+    Ok(())
 }
 
 #[tauri::command]

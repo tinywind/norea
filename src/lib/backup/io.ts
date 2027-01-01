@@ -1,9 +1,10 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { translate } from "../../i18n";
 import { useAppearanceStore } from "../../store/appearance";
-import { packBackup } from "./pack";
-import { applyBackupSnapshot, gatherBackupSnapshot } from "./snapshot";
-import { unpackBackup } from "./unpack";
+import {
+  exportBackupSnapshotToFile,
+  importBackupSnapshotFromFile,
+} from "./snapshot";
 
 function zipFilter(): { name: string; extensions: string[] } {
   return {
@@ -40,11 +41,11 @@ export function automaticBackupFilename(now: Date = new Date()): string {
 }
 
 /**
- * Run the full export flow: file picker, DB snapshot, then zip pack.
+ * Run the full export flow: file picker, then native streaming snapshot zip export.
  *
  * Resolves with the chosen path, or `null` if the user dismissed the
- * dialog. Errors thrown by `gatherBackupSnapshot` / `packBackup`
- * propagate to the caller for UI presentation.
+ * dialog. Errors thrown by `exportBackupSnapshotToFile` propagate to the
+ * caller for UI presentation.
  */
 export async function exportBackupToFile(): Promise<string | null> {
   const path = await save({
@@ -52,13 +53,12 @@ export async function exportBackupToFile(): Promise<string | null> {
     filters: [zipFilter()],
   });
   if (!path) return null;
-  const manifest = await gatherBackupSnapshot();
-  await packBackup(manifest, path);
+  await exportBackupSnapshotToFile(path);
   return path;
 }
 
 /**
- * Run the full import flow: file picker, zip unpack, then DB and storage apply.
+ * Run the full import flow: file picker, then native streaming zip unpack and DB/storage apply.
  *
  * Destructive; replaces the backup-managed database rows. The
  * caller is expected to confirm intent before invoking this.
@@ -74,7 +74,6 @@ export async function importBackupFromFile(): Promise<string | null> {
   if (selected === null || Array.isArray(selected)) {
     return null;
   }
-  const manifest = await unpackBackup(selected);
-  await applyBackupSnapshot(manifest);
+  await importBackupSnapshotFromFile(selected);
   return selected;
 }

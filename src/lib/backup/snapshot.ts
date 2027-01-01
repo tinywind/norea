@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { parseChapterComposition } from "../chapter-composition";
 import { cancelWorkMetadataRecovery } from "../../db/client";
 import { invokeDbMutation, invokeDbQuery } from "../../db/ipc";
@@ -6,6 +7,7 @@ import { emitUserStateLedgerChanged } from "../../db/user-state-core";
 import { DOWNLOAD_GOAL_SETTINGS_KEY, useDownloadGoalSettingsStore } from "../../store/download-goals";
 import { DOWNLOAD_RECOVERY_SETTINGS_KEY, useDownloadRecoveryStore } from "../../store/download-recovery";
 import { useReaderStore } from "../../store/reader";
+import { throwIfAborted } from "../abort";
 import { runContentStorageOperation } from "../content-sync/storage-operation";
 import { withUserStateRestore } from "../user-state/maintenance";
 import {
@@ -86,7 +88,7 @@ function isBackupSettingKey(key: string): boolean {
   );
 }
 
-function readBackupSettings(): BackupSetting[] {
+export function readBackupSettings(): BackupSetting[] {
   const storage = browserLocalStorage();
   if (!storage) return [];
 
@@ -230,6 +232,98 @@ export function applyBackupSnapshot(
   );
 }
 
+let nextImportScanId = 0;
+
+/**
+ * Streams a version-7 backup archive directly from Rust SQLite to `outputPath`
+ * so large libraries never pass the manifest JSON over the WebView/JNI bridge.
+ */
+export async function exportBackupSnapshotToFile(
+  outputPath: string,
+  now: Date = new Date(),
+): Promise<void> {
+  await invoke("backup_export_to_file", {
+    outputPath,
+    settings: readBackupSettings(),
+    exportedAt: Math.floor(now.getTime() / 1000),
+  });
+}
+
+/**
+ * Streams a version-7 automatic backup directly from Rust SQLite into
+ * `<storage-root>/backups/<fileName>` and prunes older automatic backups.
+ */
+export async function exportAutomaticBackupSnapshot(
+  fileName: string,
+  keep: number,
+  now: Date = new Date(),
+): Promise<void> {
+  await invoke("backup_export_auto", {
+    settings: readBackupSettings(),
+    fileName,
+    keep,
+    exportedAt: Math.floor(now.getTime() / 1000),
+  });
+}
+
+async function finalizeRestoredBackup(
+  settings: readonly BackupSetting[],
+): Promise<void> {
+  emitUserStateLedgerChanged();
+  await restoreWorkMetadataDirectoriesFromRust(true);
+  clearResolvedChapterStorageDirs();
+  invalidateAllNovelCoverSources();
+  writeBackupSettings(settings);
+  await useReaderStore.persist.rehydrate();
+  await useDownloadGoalSettingsStore.persist.rehydrate();
+  await useDownloadRecoveryStore.persist.rehydrate();
+  notifyWorkMetadataChanges();
+}
+
+/**
+ * Reads, validates, reconciles against local storage, and restores a version-7
+ * backup archive directly in Rust so large manifest JSON never crosses the
+ * Android WebView/JNI bridge. Only portable app settings return to JS.
+ */
+export function importBackupSnapshotFromFile(
+  inputPath: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  return withUserStateRestore(() =>
+    runContentStorageOperation(() =>
+      restoreBackupArchiveFromFile(inputPath, signal),
+    ),
+  );
+}
+
+async function restoreBackupArchiveFromFile(
+  inputPath: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  throwIfAborted(signal, "Storage recovery cancelled.");
+  clearResolvedChapterStorageDirs();
+  cancelWorkMetadataRecovery();
+  const scanId = `backup-import-${++nextImportScanId}-${Date.now()}`;
+  const onAbort = () => {
+    void invokeDbQuery<void>("backup_cancel_stored_works_scan", { scanId }).catch(() => undefined);
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  let settings: BackupSetting[];
+  try {
+    settings = await invokeDbMutation<BackupSetting[]>("backup_import_from_file", {
+      inputPath,
+      scanId,
+    });
+    throwIfAborted(signal, "Storage recovery cancelled.");
+  } catch (error) {
+    throwIfAborted(signal, "Storage recovery cancelled.");
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
+  await finalizeRestoredBackup(settings);
+}
+
 async function restoreBackupSnapshot(
   manifest: BackupManifest,
   signal?: AbortSignal,
@@ -243,13 +337,5 @@ async function restoreBackupSnapshot(
     manifestJson: encodeBackupManifest(plan.manifest),
     cacheJson: JSON.stringify(plan.cache),
   });
-  emitUserStateLedgerChanged();
-  await restoreWorkMetadataDirectoriesFromRust(true);
-  clearResolvedChapterStorageDirs();
-  invalidateAllNovelCoverSources();
-  writeBackupSettings(manifest.settings);
-  await useReaderStore.persist.rehydrate();
-  await useDownloadGoalSettingsStore.persist.rehydrate();
-  await useDownloadRecoveryStore.persist.rehydrate();
-  notifyWorkMetadataChanges();
+  await finalizeRestoredBackup(manifest.settings);
 }

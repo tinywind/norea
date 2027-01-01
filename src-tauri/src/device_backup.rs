@@ -22,6 +22,9 @@ use super::plugin_vpn::saved_profiles::backup::{
 pub(crate) mod restore_checkpoint;
 
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
+/// Uncompressed SQLite database entry ceiling; the compressed archive remains capped at
+/// `MAX_ARCHIVE_BYTES` (512 MiB) to match the content-server device-backup API contract.
+const MAX_DB_ENTRY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_SETTINGS_BYTES: u64 = 16 * 1024 * 1024;
 const DB_ENTRY: &str = "norea.db";
 const MANIFEST_ENTRY: &str = "manifest.json";
@@ -459,7 +462,7 @@ fn pack_archive(
     writer.write_all(&json).map_err(failure)?;
     writer.start_file(DB_ENTRY, options).map_err(failure)?;
     let mut db = File::open(database).map_err(failure)?;
-    if db.metadata().map_err(failure)?.len() > MAX_ARCHIVE_BYTES {
+    if db.metadata().map_err(failure)?.len() > MAX_DB_ENTRY_BYTES {
         return Err(failure("database exceeds the size limit"));
     }
     std::io::copy(&mut db, &mut writer).map_err(failure)?;
@@ -505,7 +508,7 @@ fn unpack_archive(
         let name = entry.name().map_err(failure)?.into_owned();
         let limit = match name.as_str() {
             MANIFEST_ENTRY => MAX_SETTINGS_BYTES,
-            DB_ENTRY => MAX_ARCHIVE_BYTES,
+            DB_ENTRY => MAX_DB_ENTRY_BYTES,
             PROFILE_ENTRY => 1024 * 1024,
             _ => vault_backup_entry_limit(&name).map_err(failure)?,
         };
@@ -519,7 +522,7 @@ fn unpack_archive(
         total = total
             .checked_add(entry.size())
             .ok_or_else(|| failure("archive size overflow"))?;
-        if total > MAX_ARCHIVE_BYTES + MAX_SETTINGS_BYTES + 101 * 1024 * 1024 + 128 * 1024 {
+        if total > MAX_DB_ENTRY_BYTES + MAX_SETTINGS_BYTES + 101 * 1024 * 1024 + 128 * 1024 {
             return Err(failure("expanded archive exceeds the size limit"));
         }
         if name == DB_ENTRY {
@@ -1685,5 +1688,12 @@ mod tests {
         let url = backup_url("https://server.example/root", "Tablet / one").unwrap();
         assert_eq!(url.path(), "/root/api/v1/device-backups/Tablet%20%2F%20one");
         assert!(backup_url("https://user:secret@server.example", "Tablet").is_err());
+    }
+
+    #[test]
+    fn uncompressed_database_limit_exceeds_compressed_archive_limit() {
+        assert_eq!(MAX_ARCHIVE_BYTES, 512 * 1024 * 1024);
+        assert!(MAX_DB_ENTRY_BYTES > MAX_ARCHIVE_BYTES);
+        assert_eq!(MAX_DB_ENTRY_BYTES, 2 * 1024 * 1024 * 1024);
     }
 }

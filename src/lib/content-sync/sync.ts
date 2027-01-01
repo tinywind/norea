@@ -1,7 +1,8 @@
 import {
-  contentIdentity, importContentMetadata, listContentSyncChapters, listContentSyncWorkChapters, listUntrackedContentSyncChapters,
+  CONTENT_SYNC_CHAPTER_PAGE_SIZE, contentIdentity, importContentMetadata, listContentSyncChapters,
+  listContentSyncChaptersPage, listContentSyncWorkChapters, listUntrackedContentSyncChaptersPage,
   markContentInstalled, readContentCatalogCache, writeContentCatalogCache,
-  type ContentCatalogCache, type ContentSyncChapter,
+  type ContentCatalogCache, type ContentSyncChapter, type ContentSyncChapterCursor,
   contentJournalHead, readContentJournal, canUploadContentChapter, clearServerChapterDownloadProof, rememberServerChapterDownload,
 } from "../../db/queries/content-sync";
 import { hasStoredChapterContent } from "../../db/queries/chapter";
@@ -282,18 +283,10 @@ async function uploadLocalContent({
     const changedIds = changes?.filter((entry) => entry.key.startsWith("content:")).map((entry) => entry.key.slice(8));
     const requested = changedIds ? [...new Set([...changedIds, ...cache.pendingUploads])] : undefined;
     // A local discovery-version upgrade only needs chapters absent from this
-    // server's durable download cache. Resolve that set in SQLite: on a large
-    // library this avoids serializing tens of thousands of already-known rows
-    // over the native bridge before discarding them in JavaScript. Journal
-    // changes and durable retries are still loaded explicitly so an upgrade
-    // cannot hide a fresh mutation of an already-known chapter.
+    // server's durable download cache. Resolve that set in SQLite in bounded
+    // keyset pages so large libraries never materialize all rows across IPC.
     const discoveryOnly = needsLocalDiscovery && canUseJournal;
-    const changedRows = discoveryOnly
-      ? await listUntrackedContentSyncChapters(server)
-      : await listContentSyncChapters(requested, requested === undefined);
-    const targetedRows = discoveryOnly && requested?.length
-      ? await listContentSyncChapters(requested)
-      : [];
+    const streamingScan = requested === undefined || discoveryOnly;
     const isLocalIdentity = (id: string) => {
       try {
         const parsed = JSON.parse(id) as unknown;
@@ -303,7 +296,31 @@ async function uploadLocalContent({
       }
     };
     const isLocalRow = (row: ContentSyncChapter) => row.pluginId === LOCAL_PLUGIN_ID || row.isLocal;
-    const discoveredRows = [...new Map([...changedRows, ...targetedRows].filter(row => !isLocalRow(row)).map(row => [identity(row), row])).values()];
+
+    const workIdCache = new Map<string, string>();
+    const workIdFor = async (pluginId: string, novelPath: string): Promise<string> => {
+      const workKey = JSON.stringify([pluginId, novelPath]);
+      const cached = workIdCache.get(workKey);
+      if (cached !== undefined) return cached;
+      const computed = await contentWorkId({ pluginId, novelPath });
+      workIdCache.set(workKey, computed);
+      return computed;
+    };
+    const deletedLocalWorks = new Set<string>();
+    const checkedLocalWorks = new Set<string>();
+    const isDeletedLocalWork = async (row: ContentSyncChapter): Promise<boolean> => {
+      if (!deletedWorks.size) return false;
+      const workKey = JSON.stringify([row.pluginId, row.novelPath]);
+      if (deletedLocalWorks.has(workKey)) return true;
+      if (checkedLocalWorks.has(workKey)) return false;
+      checkedLocalWorks.add(workKey);
+      if (deletedWorks.has(await workIdFor(row.pluginId, row.novelPath))) {
+        deletedLocalWorks.add(workKey);
+        return true;
+      }
+      return false;
+    };
+
     const deletedIds = Object.keys(cache.tombstones);
     // Deletion deltas omit chapter numbers, so recheck the work to resolve folder aliases.
     const recheckWorks = [...new Set(deletedIds.flatMap(id => {
@@ -317,163 +334,323 @@ async function uploadLocalContent({
       }
     }))];
     const recheckRows = (recheckWorks.length ? await listContentSyncWorkChapters(recheckWorks) : []).filter(row => !isLocalRow(row));
-    const rows = [...discoveredRows, ...recheckRows];
-    const rowsByIdentity = new Map(rows.map(row => [identity(row), row]));
-    const deletedLocalWorks = new Set<string>();
-    if (deletedWorks.size) {
-      for (const row of new Map(rows.map(row => [JSON.stringify([row.pluginId, row.novelPath]), row])).values()) {
-        if (deletedWorks.has(await contentWorkId({ pluginId: row.pluginId, novelPath: row.novelPath }))) deletedLocalWorks.add(JSON.stringify([row.pluginId, row.novelPath]));
-      }
-    }
+    const recheckByIdentity = new Map(recheckRows.map(row => [identity(row), row]));
     const sourceDownloads = new Set(changes?.filter(entry => entry.key.startsWith(SOURCE_DOWNLOAD_JOURNAL_PREFIX))
       .map(entry => entry.key.slice(SOURCE_DOWNLOAD_JOURNAL_PREFIX.length)));
-    // Settle deletion signals before consuming them; a failed lookup keeps them for the next pass.
-    await excludeServerDeletedChapters(server, token, deletedIds.flatMap(id => {
-      const row = rowsByIdentity.get(id);
-      return row && !sourceDownloads.has(id) && !isDeletedWork(row) && !deletedLocalWorks.has(JSON.stringify([row.pluginId, row.novelPath])) ? [row] : [];
-    }), deletions, signal);
-    const pending = new Set(
-      [
-        ...cache.pendingUploads,
-        ...(discoveryOnly ? discoveredRows.map(identity) : (requested ?? rowsByIdentity.keys())),
-        ...recheckRows.map(identity),
-      ].filter(id => !isLocalIdentity(id)),
-    );
-    if (
-      !pending.size &&
-      cache.includesIncompleteChapters &&
-      cache.localCursor === head &&
-      cache.uploadConflictPolicy === conflictPolicy &&
-      !deletedIds.length
-    ) {
-      if (needsLocalDiscovery) {
-        cache.localDiscoveryVersion = LOCAL_CONTENT_DISCOVERY_VERSION;
-        await saveCatalog(server, cache);
+
+    const missingDeletedIds = deletedIds.filter(id => !recheckByIdentity.has(id) && !isLocalIdentity(id));
+    const missingDeletedRows = missingDeletedIds.length
+      ? (await listContentSyncChapters(missingDeletedIds)).filter(row => !isLocalRow(row))
+      : [];
+    const deletedRowByIdentity = new Map<string, ContentSyncChapter>(recheckByIdentity);
+    for (const row of missingDeletedRows) deletedRowByIdentity.set(identity(row), row);
+
+    const deletedRowsToCheck: ContentSyncChapter[] = [];
+    for (const id of deletedIds) {
+      const row = deletedRowByIdentity.get(id);
+      if (row && !sourceDownloads.has(id) && !isDeletedWork(row) && !(await isDeletedLocalWork(row))) {
+        deletedRowsToCheck.push(row);
       }
-      return;
     }
-    cache.pendingUploads = [...pending];
-    cache.localCursor = head;
-    cache.uploadConflictPolicy = conflictPolicy;
-    cache.includesIncompleteChapters = true;
-    cache.localDiscoveryVersion = LOCAL_CONTENT_DISCOVERY_VERSION;
-    cache.tombstones = {};
-    await saveCatalog(server, cache);
+    // Settle deletion signals before consuming them; a failed lookup keeps them for the next pass.
+    await excludeServerDeletedChapters(server, token, deletedRowsToCheck, deletions, signal);
+
     let catalogDirty = false;
     let processed = 0;
     let uploaded = 0;
-    const total = pending.size;
+    let total = 0;
     const failures: string[] = [];
     const reportProgress = () => {
       const next = { completed: processed, total, uploaded, failed: failures.length };
       useContentSyncStore.setState({ progress: next });
       setContentSyncRuntimeProgress(next);
     };
-    reportProgress();
-    try {
-      for (const id of pending) {
-        signal?.throwIfAborted();
-        assertDevice(server, token);
-        const row = rowsByIdentity.get(id);
-        const workId = row ? await contentWorkId({ pluginId: row.pluginId, novelPath: row.novelPath }) : null;
-        if (workId) await waitForServerWorkDeletion(server, workId);
-        if (row?.isDownloadQueued && !isDeletedWork(row)) {
-          markDeferredContentUploadDueToDownload();
-          processed++;
-          reportProgress();
-          continue;
+
+    const pending = new Set<string>();
+    const processChapter = async (id: string, row: ContentSyncChapter | undefined): Promise<void> => {
+      signal?.throwIfAborted();
+      assertDevice(server, token);
+      const workId = row ? await workIdFor(row.pluginId, row.novelPath) : null;
+      if (workId) await waitForServerWorkDeletion(server, workId);
+      if (row?.isDownloadQueued && !isDeletedWork(row)) {
+        markDeferredContentUploadDueToDownload();
+        if (!pending.has(id)) {
+          pending.add(id);
+          catalogDirty = true;
         }
-        if (!row || !hasStoredChapterContent(row) || isDeletedWork(row) || deletedLocalWorks.has(JSON.stringify([row.pluginId, row.novelPath]))
-          || (row.sourceNovelId != null && deletions.has(serverChapterDeletionKey({ pluginId: row.pluginId, novelId: row.sourceNovelId, chapterPath: row.chapterPath }, row.chapterNumber)))) {
-          if (cache.downloads[id] && (!row || !hasStoredChapterContent(row)) && !cache.excluded.includes(id)) cache.excluded.push(id);
+        processed++;
+        if (processed > total) total = processed;
+        reportProgress();
+        return;
+      }
+      if (!row || !hasStoredChapterContent(row) || isDeletedWork(row) || (await isDeletedLocalWork(row))
+        || (row.sourceNovelId != null && deletions.has(serverChapterDeletionKey({ pluginId: row.pluginId, novelId: row.sourceNovelId, chapterPath: row.chapterPath }, row.chapterNumber)))) {
+        if (cache.downloads[id] && (!row || !hasStoredChapterContent(row)) && !cache.excluded.includes(id)) {
+          cache.excluded.push(id);
+          catalogDirty = true;
+        }
+        if (id in cache.downloads) {
           delete cache.downloads[id];
-          if (row && isDeletedWork(row)) delete cache.uploaded[id];
+          catalogDirty = true;
+        }
+        if (row && isDeletedWork(row) && id in cache.uploaded) {
+          delete cache.uploaded[id];
+          catalogDirty = true;
+        }
+        if (pending.delete(id)) catalogDirty = true;
+        processed++;
+        if (processed > total) total = processed;
+        reportProgress();
+        return;
+      }
+      const activity = watchChapterDownloadActivity(row.chapterId);
+      const chapterSignal = signal ? AbortSignal.any([signal, activity.signal]) : activity.signal;
+      let settled = false;
+      try {
+        chapterSignal.throwIfAborted();
+        if (!await canUploadContentChapter(row.chapterId)) return;
+        chapterSignal.throwIfAborted();
+        const lookup = await findUploadedChapter(server, token, row, chapterSignal);
+        const existing = lookup?.entry;
+        chapterSignal.throwIfAborted();
+        assertDevice(server, token);
+        await waitForServerWorkDeletion(server, workId!);
+        if (isDeletedWork(row)) {
+          settled = true;
+          return;
+        }
+        if (lookup?.available && existing && (conflictPolicy === "keep-server" || (conflictPolicy === "prefer-complete" && existing.complete))) {
+          if (cache.downloads[id] !== true) {
+            cache.downloads[id] = true;
+            catalogDirty = true;
+          }
+          if (pending.delete(id)) catalogDirty = true;
+          settled = true;
+          return;
+        }
+        if (!lookup && !sourceDownloads.has(id)) {
+          // A deletion made while this pass runs shows only in the change feed; leave the
+          // chapter pending so the pass that consumes the deletion can exclude it.
+          await pullCatalog(server, token, cache, chapterSignal);
+          if (cache.tombstones[id]) return;
+        }
+        await withContentChapterStage({ storageDir: storageDir(row), identity: { pluginId: row.pluginId, novelPath: row.novelPath }, signal: chapterSignal }, async stagePath => {
+          chapterSignal.throwIfAborted();
+          const fingerprint = await contentFingerprint(row, stagePath);
+          assertDevice(server, token);
+          await waitForServerWorkDeletion(server, workId!);
+          if (!await canUploadContentChapter(row.chapterId) || isDeletedWork(row)) return;
+          chapterSignal.throwIfAborted();
+          await uploadContentChapter({
+            serverUrl: server, token, chapterId: row.chapterId, storageDir: storageDir(row), stagePath, signal: chapterSignal, conflictPolicy,
+            manifest: { packageVersion: 1, identity: { pluginId: row.pluginId, novelId: row.sourceNovelId!, novelPath: row.novelPath,
+                chapterPath: existing ? existing.manifest.identity.chapterPath : row.chapterPath },
+              novel: { name: row.novelName, author: row.author, summary: row.summary, isLocal: row.isLocal },
+              chapter: { name: row.chapterName, position: row.position, chapterNumber: row.chapterNumber, page: row.page, contentType: row.contentType } },
+          });
+          chapterSignal.throwIfAborted();
+          assertDevice(server, token);
+          await waitForServerWorkDeletion(server, workId!);
+          if (isDeletedWork(row)) return;
+          cache.uploaded[id] = fingerprint;
+          uploaded++;
+          cache.downloads[id] = true;
           pending.delete(id);
           catalogDirty = true;
-          processed++;
-          reportProgress();
-          continue;
+          settled = true;
+        });
+      } catch (error) {
+        if (signal?.aborted) {
+          if (!pending.has(id)) {
+            pending.add(id);
+            catalogDirty = true;
+          }
+          throw error;
         }
-        const activity = watchChapterDownloadActivity(row.chapterId);
-        const chapterSignal = signal ? AbortSignal.any([signal, activity.signal]) : activity.signal;
-        try {
-          chapterSignal.throwIfAborted();
-          if (!await canUploadContentChapter(row.chapterId)) continue;
-          chapterSignal.throwIfAborted();
-          const lookup = await findUploadedChapter(server, token, row, chapterSignal);
-          const existing = lookup?.entry;
-          chapterSignal.throwIfAborted();
-          assertDevice(server, token);
-          await waitForServerWorkDeletion(server, workId!);
-          if (isDeletedWork(row)) continue;
-          if (lookup?.available && existing && (conflictPolicy === "keep-server" || (conflictPolicy === "prefer-complete" && existing.complete))) {
-            cache.downloads[id] = true;
-            pending.delete(id);
+        if (error instanceof ContentServerError && (error.status === 401 || error.status === 403)) {
+          if (!pending.has(id)) {
+            pending.add(id);
             catalogDirty = true;
-            continue;
           }
-          if (!lookup && !sourceDownloads.has(id)) {
-            // A deletion made while this pass runs shows only in the change feed; leave the
-            // chapter pending so the pass that consumes the deletion can exclude it.
-            await pullCatalog(server, token, cache, chapterSignal);
-            if (cache.tombstones[id]) continue;
-          }
-          await withContentChapterStage({ storageDir: storageDir(row), identity: { pluginId: row.pluginId, novelPath: row.novelPath }, signal: chapterSignal }, async stagePath => {
-            chapterSignal.throwIfAborted();
-            const fingerprint = await contentFingerprint(row, stagePath);
-            assertDevice(server, token);
-            await waitForServerWorkDeletion(server, workId!);
-            if (!await canUploadContentChapter(row.chapterId) || isDeletedWork(row)) return;
-            chapterSignal.throwIfAborted();
-            await uploadContentChapter({
-              serverUrl: server, token, chapterId: row.chapterId, storageDir: storageDir(row), stagePath, signal: chapterSignal, conflictPolicy,
-              manifest: { packageVersion: 1, identity: { pluginId: row.pluginId, novelId: row.sourceNovelId!, novelPath: row.novelPath,
-                  chapterPath: existing ? existing.manifest.identity.chapterPath : row.chapterPath },
-                novel: { name: row.novelName, author: row.author, summary: row.summary, isLocal: row.isLocal },
-                chapter: { name: row.chapterName, position: row.position, chapterNumber: row.chapterNumber, page: row.page, contentType: row.contentType } },
-            });
-            chapterSignal.throwIfAborted();
-            assertDevice(server, token);
-            await waitForServerWorkDeletion(server, workId!);
-            if (isDeletedWork(row)) return;
-            cache.uploaded[id] = fingerprint;
-            uploaded++;
-            cache.downloads[id] = true;
-            pending.delete(id);
-            catalogDirty = true;
-          });
-        } catch (error) {
-          if (signal?.aborted) throw error;
-          if (error instanceof ContentServerError && (error.status === 401 || error.status === 403)) throw error;
-          await waitForServerWorkDeletion(server, workId!);
-          if (activity.signal.aborted || isDeletedWork(row)) continue;
-          assertDevice(server, token);
-          if (isUnreadyPartialChapterSnapshotError(error)) {
-            pending.delete(id);
-            catalogDirty = true;
-            continue;
-          }
-          failures.push(`${row.novelName} / ${row.chapterName}: ${error instanceof Error ? error.message : String(error)}`);
-          useContentSyncStore.setState({ error: failures.at(-1) });
-        } finally {
-          activity.dispose();
-          if (isDeletedWork(row)) {
-            pending.delete(id);
+          throw error;
+        }
+        await waitForServerWorkDeletion(server, workId!);
+        if (activity.signal.aborted || isDeletedWork(row)) {
+          if (isDeletedWork(row)) settled = true;
+          return;
+        }
+        assertDevice(server, token);
+        if (isUnreadyPartialChapterSnapshotError(error)) {
+          if (pending.delete(id)) catalogDirty = true;
+          settled = true;
+          return;
+        }
+        failures.push(`${row.novelName} / ${row.chapterName}: ${error instanceof Error ? error.message : String(error)}`);
+        useContentSyncStore.setState({ error: failures.at(-1) });
+      } finally {
+        activity.dispose();
+        if (isDeletedWork(row)) {
+          if (pending.delete(id)) catalogDirty = true;
+          if (id in cache.downloads) {
             delete cache.downloads[id];
+            catalogDirty = true;
+          }
+          if (id in cache.uploaded) {
             delete cache.uploaded[id];
             catalogDirty = true;
           }
-          processed++;
-          reportProgress();
-          if (catalogDirty && processed % 25 === 0) {
-            cache.pendingUploads = [...pending];
-            await saveCatalog(server, cache);
-            catalogDirty = false;
-          }
+        } else if (!settled && !pending.has(id)) {
+          pending.add(id);
+          catalogDirty = true;
+        }
+        processed++;
+        if (processed > total) total = processed;
+        reportProgress();
+        if (catalogDirty && processed % 25 === 0) {
+          cache.pendingUploads = [...pending];
+          await saveCatalog(server, cache);
+          catalogDirty = false;
         }
       }
+    };
+
+    if (!streamingScan) {
+      const targetedIds = [...new Set([...(requested ?? []), ...recheckRows.map(identity)])].filter(id => !isLocalIdentity(id));
+      for (const id of targetedIds) pending.add(id);
+      if (
+        !pending.size &&
+        cache.includesIncompleteChapters &&
+        cache.localCursor === head &&
+        cache.uploadConflictPolicy === conflictPolicy &&
+        !deletedIds.length
+      ) {
+        return;
+      }
+      cache.pendingUploads = [...pending];
+      cache.localCursor = head;
+      cache.uploadConflictPolicy = conflictPolicy;
+      cache.includesIncompleteChapters = true;
+      cache.localDiscoveryVersion = LOCAL_CONTENT_DISCOVERY_VERSION;
+      for (const id of deletedIds) delete cache.tombstones[id];
+      await saveCatalog(server, cache);
+      total = pending.size;
+      reportProgress();
+      try {
+        for (let offset = 0; offset < targetedIds.length; offset += CONTENT_SYNC_CHAPTER_PAGE_SIZE) {
+          signal?.throwIfAborted();
+          const batchIds = targetedIds.slice(offset, offset + CONTENT_SYNC_CHAPTER_PAGE_SIZE);
+          const lookupIds = batchIds.filter(id => !recheckByIdentity.has(id));
+          const fetchedRows = lookupIds.length ? (await listContentSyncChapters(lookupIds, false)).filter(row => !isLocalRow(row)) : [];
+          const rowsByIdentity = new Map<string, ContentSyncChapter>();
+          for (const id of batchIds) {
+            const rechecked = recheckByIdentity.get(id);
+            if (rechecked) rowsByIdentity.set(id, rechecked);
+          }
+          for (const row of fetchedRows) rowsByIdentity.set(identity(row), row);
+          for (const id of batchIds) {
+            await processChapter(id, rowsByIdentity.get(id));
+          }
+        }
+      } finally {
+        if (catalogDirty) {
+          cache.pendingUploads = [...pending];
+          await saveCatalog(server, cache);
+        }
+      }
+      if (failures.length) throw new Error(failures.join("\n"));
+      return;
+    }
+
+    // Streaming scan mode (full initial sync, manual rescan, conflict-policy change,
+    // incomplete-chapter upgrade, or local discovery-version upgrade): process bounded
+    // keyset pages one at a time and only advance localCursor/discovery metadata once
+    // every page completes.
+    const targetedIds = [
+      ...new Set([
+        ...cache.pendingUploads,
+        ...(discoveryOnly ? (requested ?? []) : []),
+        ...recheckRows.map(identity),
+      ]),
+    ].filter(id => !isLocalIdentity(id));
+    for (const id of targetedIds) pending.add(id);
+    const handledTargetedIds = new Set<string>();
+    const initialDeletedCleared = deletedIds.length > 0;
+    if (initialDeletedCleared) {
+      for (const id of deletedIds) delete cache.tombstones[id];
+      cache.pendingUploads = [...pending];
+      await saveCatalog(server, cache);
+    }
+
+    total = targetedIds.length;
+    let firstScanPage = discoveryOnly
+      ? await listUntrackedContentSyncChaptersPage(server, { after: null, limit: CONTENT_SYNC_CHAPTER_PAGE_SIZE })
+      : await listContentSyncChaptersPage({ downloadedOnly: true, excludeLocal: true, after: null, limit: CONTENT_SYNC_CHAPTER_PAGE_SIZE });
+    if (firstScanPage.totalCount !== null) {
+      total = Math.max(total, firstScanPage.totalCount);
+    }
+    if (total > 0) {
+      reportProgress();
+    }
+
+    let scanCompleted = false;
+    try {
+      for (let offset = 0; offset < targetedIds.length; offset += CONTENT_SYNC_CHAPTER_PAGE_SIZE) {
+        signal?.throwIfAborted();
+        const batchIds = targetedIds.slice(offset, offset + CONTENT_SYNC_CHAPTER_PAGE_SIZE);
+        const lookupIds = batchIds.filter(id => !recheckByIdentity.has(id));
+        const fetchedRows = lookupIds.length ? (await listContentSyncChapters(lookupIds)).filter(row => !isLocalRow(row)) : [];
+        const rowsByIdentity = new Map<string, ContentSyncChapter>();
+        for (const id of batchIds) {
+          const rechecked = recheckByIdentity.get(id);
+          if (rechecked) rowsByIdentity.set(id, rechecked);
+        }
+        for (const row of fetchedRows) rowsByIdentity.set(identity(row), row);
+        for (const id of batchIds) {
+          handledTargetedIds.add(id);
+          await processChapter(id, rowsByIdentity.get(id));
+        }
+      }
+
+      let page = firstScanPage;
+      firstScanPage = { rows: [], nextCursor: null, hasMore: false, totalCount: null };
+      let pageIndex = 0;
+      for (;;) {
+        signal?.throwIfAborted();
+        if (pageIndex > 0) {
+          // Yield to the event loop between pages so UI interactions stay responsive.
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+          signal?.throwIfAborted();
+        }
+        for (const row of page.rows) {
+          if (isLocalRow(row)) continue;
+          const id = identity(row);
+          if (handledTargetedIds.has(id)) continue;
+          await processChapter(id, row);
+        }
+        if (!page.hasMore || !page.nextCursor) break;
+        const nextCursor: ContentSyncChapterCursor = page.nextCursor;
+        pageIndex += 1;
+        page = discoveryOnly
+          ? await listUntrackedContentSyncChaptersPage(server, { after: nextCursor, limit: CONTENT_SYNC_CHAPTER_PAGE_SIZE })
+          : await listContentSyncChaptersPage({ downloadedOnly: true, excludeLocal: true, after: nextCursor, limit: CONTENT_SYNC_CHAPTER_PAGE_SIZE });
+      }
+      scanCompleted = true;
     } finally {
-      if (catalogDirty) {
+      if (scanCompleted) {
+        const metadataChanged =
+          cache.localCursor !== head ||
+          cache.uploadConflictPolicy !== conflictPolicy ||
+          !cache.includesIncompleteChapters ||
+          cache.localDiscoveryVersion !== LOCAL_CONTENT_DISCOVERY_VERSION;
+        if (catalogDirty || metadataChanged || initialDeletedCleared) {
+          cache.pendingUploads = [...pending];
+          cache.localCursor = head;
+          cache.uploadConflictPolicy = conflictPolicy;
+          cache.includesIncompleteChapters = true;
+          cache.localDiscoveryVersion = LOCAL_CONTENT_DISCOVERY_VERSION;
+          await saveCatalog(server, cache);
+        }
+      } else if (catalogDirty) {
         cache.pendingUploads = [...pending];
         await saveCatalog(server, cache);
       }

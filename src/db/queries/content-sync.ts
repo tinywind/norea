@@ -300,6 +300,21 @@ export interface ContentSyncChapter {
   mediaBytes: number;
 }
 
+export interface ContentSyncChapterCursor {
+  novelId: number;
+  position: number;
+  chapterId: number;
+}
+
+export interface ContentSyncChaptersPage {
+  rows: ContentSyncChapter[];
+  nextCursor: ContentSyncChapterCursor | null;
+  hasMore: boolean;
+  totalCount: number | null;
+}
+
+export const CONTENT_SYNC_CHAPTER_PAGE_SIZE = 250;
+
 export async function listContentSyncChapters(
   identities?: string[],
   downloadedOnly = false,
@@ -307,10 +322,55 @@ export async function listContentSyncChapters(
   return selectContentSyncChapters(identities, downloadedOnly, false);
 }
 
+export async function listContentSyncChaptersPage(options: {
+  downloadedOnly?: boolean;
+  excludeLocal?: boolean;
+  workIdentities?: string[];
+  after?: ContentSyncChapterCursor | null;
+  limit?: number;
+} = {}): Promise<ContentSyncChaptersPage> {
+  if (options.workIdentities?.length === 0) {
+    return {
+      rows: [],
+      nextCursor: null,
+      hasMore: false,
+      totalCount: options.after ? null : 0,
+    };
+  }
+  return invokeDbQuery<ContentSyncChaptersPage>(
+    "db_content_sync_list_chapters_page",
+    {
+      downloadedOnly: options.downloadedOnly ?? false,
+      excludeLocal: options.excludeLocal ?? false,
+      workIdentities: options.workIdentities ?? null,
+      after: options.after ?? null,
+      limit: options.limit ?? CONTENT_SYNC_CHAPTER_PAGE_SIZE,
+      readMode: "committed",
+    },
+  );
+}
+
 export async function listContentSyncWorkChapters(
   workIdentities: string[],
 ): Promise<ContentSyncChapter[]> {
-  return selectContentSyncChapters(workIdentities, true, true);
+  if (workIdentities.length === 0) return [];
+  const rows: ContentSyncChapter[] = [];
+  for (let offset = 0; offset < workIdentities.length; offset += 100) {
+    const chunk = workIdentities.slice(offset, offset + 100);
+    let after: ContentSyncChapterCursor | null = null;
+    for (;;) {
+      const page = await listContentSyncChaptersPage({
+        workIdentities: chunk,
+        downloadedOnly: true,
+        after,
+        limit: CONTENT_SYNC_CHAPTER_PAGE_SIZE,
+      });
+      rows.push(...page.rows);
+      if (!page.hasMore || !page.nextCursor) break;
+      after = page.nextCursor;
+    }
+  }
+  return rows;
 }
 
 /**
@@ -324,6 +384,24 @@ export async function listUntrackedContentSyncChapters(
   return invokeDbQuery<ContentSyncChapter[]>(
     "db_content_sync_list_untracked_chapters",
     { serverUrl },
+  );
+}
+
+export async function listUntrackedContentSyncChaptersPage(
+  serverUrl: string,
+  options: {
+    after?: ContentSyncChapterCursor | null;
+    limit?: number;
+  } = {},
+): Promise<ContentSyncChaptersPage> {
+  return invokeDbQuery<ContentSyncChaptersPage>(
+    "db_content_sync_list_untracked_chapters_page",
+    {
+      serverUrl,
+      after: options.after ?? null,
+      limit: options.limit ?? CONTENT_SYNC_CHAPTER_PAGE_SIZE,
+      readMode: "committed",
+    },
   );
 }
 
