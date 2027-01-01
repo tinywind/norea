@@ -1,12 +1,10 @@
-import { invoke } from "@tauri-apps/api/core";
 import { translate } from "../../i18n";
 import { useAppearanceStore } from "../../store/appearance";
 import { useAutoBackupStore, type AutoBackupSchedule } from "../../store/auto-backup";
 import { describeError } from "../errors";
 import { enqueueMainTask } from "../tasks/main-tasks";
-import { encodeBackupManifest } from "./format";
 import { automaticBackupFilename } from "./io";
-import { gatherBackupSnapshot } from "./snapshot";
+import { exportAutomaticBackupSnapshot } from "./snapshot";
 
 export class BackupFolderUnavailableError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -46,13 +44,8 @@ export function isAutomaticBackupDue(state: AutoBackupDueState, now: number): bo
  */
 export async function writeAutomaticBackup(keep: number, now: Date = new Date()): Promise<string> {
   const fileName = automaticBackupFilename(now);
-  const manifest = await gatherBackupSnapshot();
   try {
-    await invoke("backup_publish_auto", {
-      manifestJson: encodeBackupManifest(manifest),
-      fileName,
-      keep,
-    });
+    await exportAutomaticBackupSnapshot(fileName, keep, now);
   } catch (error) {
     const message = describeError(error);
     if (message.startsWith(STORAGE_FOLDER_UNAVAILABLE)) {

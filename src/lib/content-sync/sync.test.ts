@@ -3,11 +3,14 @@ import { createHash } from "node:crypto";
 const native = vi.hoisted(() => ({ download: vi.fn(), install: vi.fn(), stage: vi.fn() }));
 
 vi.mock("../../db/queries/content-sync", () => ({
+  CONTENT_SYNC_CHAPTER_PAGE_SIZE: 250,
   listNovelMigrations: vi.fn(async () => []),
   isNovelMigrationSourceHeld: vi.fn(async () => false),
   listContentSyncChapters: vi.fn(),
+  listContentSyncChaptersPage: vi.fn(),
   listContentSyncWorkChapters: vi.fn(),
   listUntrackedContentSyncChapters: vi.fn(),
+  listUntrackedContentSyncChaptersPage: vi.fn(),
   importContentMetadata: vi.fn(),
   markContentInstalled: vi.fn(),
   readContentCatalogCache: vi.fn(),
@@ -50,8 +53,10 @@ import {
   contentJournalHead,
   readContentJournal,
   listContentSyncChapters,
+  listContentSyncChaptersPage,
   listContentSyncWorkChapters,
   listUntrackedContentSyncChapters,
+  listUntrackedContentSyncChaptersPage,
   importContentMetadata,
   readContentCatalogCache,
   writeContentCatalogCache,
@@ -116,6 +121,43 @@ beforeEach(() => {
   vi.mocked(listContentSyncChapters).mockResolvedValue([]);
   vi.mocked(listContentSyncWorkChapters).mockReset().mockResolvedValue([]);
   vi.mocked(listUntrackedContentSyncChapters).mockReset().mockResolvedValue([]);
+  const paginateRows = (
+    rows: Awaited<ReturnType<typeof listContentSyncChapters>>,
+    options?: { after?: { novelId: number; position: number; chapterId: number } | null; limit?: number; excludeLocal?: boolean },
+  ) => {
+    const filtered = rows
+      .filter(row => !options?.excludeLocal || (!row.isLocal && row.pluginId !== "local"))
+      .slice()
+      .sort((a, b) => (a.novelId - b.novelId) || (a.position - b.position) || (a.chapterId - b.chapterId));
+    const after = options?.after ?? null;
+    const limit = options?.limit ?? 250;
+    const remaining = after
+      ? filtered.filter(
+          row =>
+            row.novelId > after.novelId ||
+            (row.novelId === after.novelId &&
+              (row.position > after.position ||
+                (row.position === after.position && row.chapterId > after.chapterId))),
+        )
+      : filtered;
+    const hasMore = remaining.length > limit;
+    const pageRows = hasMore ? remaining.slice(0, limit) : remaining;
+    const last = pageRows.at(-1);
+    return {
+      rows: pageRows,
+      nextCursor: hasMore && last ? { novelId: last.novelId, position: last.position, chapterId: last.chapterId } : null,
+      hasMore,
+      totalCount: after === null ? filtered.length : null,
+    };
+  };
+  vi.mocked(listContentSyncChaptersPage).mockReset().mockImplementation(async (options = {}) => {
+    const all = await listContentSyncChapters(undefined, options.downloadedOnly ?? false);
+    return paginateRows(all, options);
+  });
+  vi.mocked(listUntrackedContentSyncChaptersPage).mockReset().mockImplementation(async (serverUrl, options = {}) => {
+    const all = await listUntrackedContentSyncChapters(serverUrl);
+    return paginateRows(all, options);
+  });
   vi.mocked(canUploadContentChapter).mockReset().mockResolvedValue(true);
   vi.mocked(syncWorkMetadata).mockResolvedValue({ deletedWorks: new Set(), changedOutsideCache: [] });
   vi.mocked(uploadContentChapter).mockReset();
@@ -294,9 +336,15 @@ it("discovers previously skipped incomplete chapters once when upgrading a saved
   vi.mocked(listContentSyncChapters).mockImplementation(async (requested) => requested === undefined ? [row] as never : []);
   await syncContentServer();
   expect(uploadContentChapter).toHaveBeenCalledOnce();
-  expect(listContentSyncChapters).toHaveBeenLastCalledWith(undefined, true);
+  expect(listContentSyncChaptersPage).toHaveBeenLastCalledWith({
+    downloadedOnly: true,
+    excludeLocal: true,
+    after: null,
+    limit: 250,
+  });
+  vi.mocked(listContentSyncChapters).mockClear();
   await syncContentServer();
-  expect(listContentSyncChapters).toHaveBeenLastCalledWith([], false);
+  expect(listContentSyncChapters).not.toHaveBeenCalled();
   expect(uploadContentChapter).toHaveBeenCalledOnce();
 });
 
@@ -320,7 +368,10 @@ it("discovers an unjournaled stored chapter once when upgrading the local discov
 
   await syncContentServer();
 
-  expect(listUntrackedContentSyncChapters).toHaveBeenCalledExactlyOnceWith("http://localhost:7788");
+  expect(listUntrackedContentSyncChaptersPage).toHaveBeenCalledExactlyOnceWith("http://localhost:7788", {
+    after: null,
+    limit: 250,
+  });
   expect(listContentSyncChapters).not.toHaveBeenCalled();
   expect(uploadContentChapter).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ chapterId: 404 }));
   expect(JSON.parse(memory.get(key)!)).toMatchObject({
@@ -328,11 +379,11 @@ it("discovers an unjournaled stored chapter once when upgrading the local discov
   });
 
   vi.mocked(listContentSyncChapters).mockClear();
-  vi.mocked(listUntrackedContentSyncChapters).mockClear();
+  vi.mocked(listUntrackedContentSyncChaptersPage).mockClear();
   await syncContentServer();
 
-  expect(listUntrackedContentSyncChapters).not.toHaveBeenCalled();
-  expect(listContentSyncChapters).toHaveBeenLastCalledWith([], false);
+  expect(listUntrackedContentSyncChaptersPage).not.toHaveBeenCalled();
+  expect(listContentSyncChapters).not.toHaveBeenCalled();
   expect(uploadContentChapter).toHaveBeenCalledTimes(1);
 });
 
@@ -379,13 +430,16 @@ it("persists a discovery upgrade with no untracked chapters so subsequent syncs 
 
   await syncContentServer();
 
-  expect(listUntrackedContentSyncChapters).toHaveBeenCalledExactlyOnceWith("http://localhost:7788");
+  expect(listUntrackedContentSyncChaptersPage).toHaveBeenCalledExactlyOnceWith("http://localhost:7788", {
+    after: null,
+    limit: 250,
+  });
   expect(listContentSyncChapters).not.toHaveBeenCalled();
   expect(uploadContentChapter).not.toHaveBeenCalled();
   expect(JSON.parse(memory.get(key)!)).toMatchObject({ localDiscoveryVersion: 1, pendingUploads: [] });
   vi.mocked(listContentSyncChapters).mockClear();
   await syncContentServer();
-  expect(listContentSyncChapters).toHaveBeenLastCalledWith([], false);
+  expect(listContentSyncChapters).not.toHaveBeenCalled();
 });
 
 it("keeps explicit full rescans independent from discovery caching", async () => {
@@ -543,7 +597,7 @@ it("rechecks a persisted server deletion without a rescan or a new local journal
   vi.mocked(listContentSyncWorkChapters).mockResolvedValue([{ chapterId: 1, pluginId: "p", sourceNovelId: "n", position: 1, novelPath: "n", chapterPath: "c", isDownloaded: true, mediaRepairNeeded: false }] as never);
   memory.set("norea-content-catalog:http://localhost:7788", JSON.stringify({ cursor: 0, localCursor: 0, uploadConflictPolicy: "prefer-complete", includesIncompleteChapters: true, localDiscoveryVersion: 1, tombstones: { '["p","n","c"]': true }, uploaded: { '["p","n","c"]': "old" }, downloads: {}, excluded: [], pendingUploads: [] }));
   await syncContentServer();
-  expect(listContentSyncChapters).toHaveBeenCalledWith([], false);
+  expect(listContentSyncChapters).not.toHaveBeenCalled();
   expect(listContentSyncWorkChapters).toHaveBeenCalledExactlyOnceWith(['["p","n"]']);
   expect(uploadContentChapter).toHaveBeenCalledTimes(1);
   expect(JSON.parse(memory.get("norea-content-catalog:http://localhost:7788")!)).toMatchObject({ tombstones: {}, pendingUploads: [] });
@@ -1615,4 +1669,91 @@ it("defers auto-cleanup under replace-server only while local chapter changes re
   expect(() => parseContentCatalogCache({ cursor: 1, tombstones: { a: "yes" }, uploaded: {}, pendingUploads: [] })).toThrow("invalid");
   expect(() => parseContentCatalogCache({ cursor: 1, tombstones: {}, uploaded: {}, pendingUploads: [1] })).toThrow("invalid");
   expect(() => parseContentCatalogCache({ cursor: 1, tombstones: {}, uploaded: {}, pendingUploads: [], uploadConflictPolicy: "unknown" })).toThrow("invalid");
+});
+
+it("streams multi-page full rescans without bloating pendingUploads and advances localCursor only after the final page", async () => {
+  const key = "norea-content-catalog:http://localhost:7788";
+  const allRows = [1, 2, 3, 4, 5].map(id => ({
+    chapterId: id, novelId: id <= 3 ? 1 : 2, pluginId: "p", sourceNovelId: id <= 3 ? "n1" : "n2",
+    novelPath: id <= 3 ? "/n1" : "/n2", chapterPath: `/c/${id}`, chapterNumber: String(id),
+    position: id, page: "1", novelName: `Novel ${id <= 3 ? 1 : 2}`, author: null, summary: null,
+    isLocal: false, chapterName: `Chapter ${id}`, contentType: "html" as const,
+    isDownloaded: true, mediaRepairNeeded: false, isDownloadQueued: false, contentBytes: 12, mediaBytes: 0,
+  }));
+  const pageRequests: unknown[] = [];
+  vi.mocked(listContentSyncChaptersPage).mockImplementation(async (options = {}) => {
+    pageRequests.push(options.after ?? null);
+    const after = options.after ?? null;
+    const remaining = after
+      ? allRows.filter(
+          row =>
+            row.novelId > after.novelId ||
+            (row.novelId === after.novelId &&
+              (row.position > after.position ||
+                (row.position === after.position && row.chapterId > after.chapterId))),
+        )
+      : allRows;
+    const pageRows = remaining.slice(0, 2);
+    const hasMore = remaining.length > 2;
+    const last = pageRows.at(-1);
+    return {
+      rows: pageRows,
+      nextCursor: hasMore && last ? { novelId: last.novelId, position: last.position, chapterId: last.chapterId } : null,
+      hasMore,
+      totalCount: after === null ? allRows.length : null,
+    };
+  });
+  vi.mocked(contentJournalHead).mockResolvedValue(42);
+
+  await syncContentServer(true, true);
+
+  expect(pageRequests).toEqual([
+    null,
+    { novelId: 1, position: 2, chapterId: 2 },
+    { novelId: 2, position: 4, chapterId: 4 },
+  ]);
+  expect(vi.mocked(uploadContentChapter).mock.calls.map(([input]) => input.chapterId)).toEqual([1, 2, 3, 4, 5]);
+  expect(JSON.parse(memory.get(key)!)).toMatchObject({
+    localCursor: 42,
+    pendingUploads: [],
+    localDiscoveryVersion: 1,
+  });
+});
+
+it("does not advance localCursor when a multi-page initial scan stops with 401 mid-pagination", async () => {
+  const key = "norea-content-catalog:http://localhost:7788";
+  const allRows = [1, 2, 3, 4].map(id => ({
+    chapterId: id, novelId: 1, pluginId: "p", sourceNovelId: "n1",
+    novelPath: "/n1", chapterPath: `/c/${id}`, chapterNumber: String(id),
+    position: id, page: "1", novelName: "Novel 1", author: null, summary: null,
+    isLocal: false, chapterName: `Chapter ${id}`, contentType: "html" as const,
+    isDownloaded: true, mediaRepairNeeded: false, isDownloadQueued: false, contentBytes: 12, mediaBytes: 0,
+  }));
+  vi.mocked(listContentSyncChaptersPage).mockImplementation(async (options = {}) => {
+    const after = options.after ?? null;
+    const start = after ? allRows.findIndex(r => r.chapterId === after.chapterId) + 1 : 0;
+    const pageRows = allRows.slice(start, start + 2);
+    const hasMore = start + 2 < allRows.length;
+    const last = pageRows.at(-1);
+    return {
+      rows: pageRows,
+      nextCursor: hasMore && last ? { novelId: last.novelId, position: last.position, chapterId: last.chapterId } : null,
+      hasMore,
+      totalCount: after === null ? allRows.length : null,
+    };
+  });
+  vi.mocked(contentJournalHead).mockResolvedValue(99);
+  vi.mocked(uploadContentChapter).mockImplementation(async input => {
+    if (input.chapterId === 3) {
+      throw new ContentServerError(401, "Expired");
+    }
+    return {} as never;
+  });
+
+  await expect(syncContentServer()).rejects.toMatchObject({ status: 401 });
+
+  const saved = JSON.parse(memory.get(key)!);
+  expect(saved.localCursor).toBeUndefined();
+  expect(saved.pendingUploads).toEqual(['["p","/n1","/c/3"]']);
+  expect(Object.keys(saved.uploaded)).toEqual(['["p","/n1","/c/1"]', '["p","/n1","/c/2"]']);
 });

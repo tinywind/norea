@@ -32,8 +32,10 @@ import {
   readContentJournal,
   importContentMetadata,
   listContentSyncChapters,
+  listContentSyncChaptersPage,
   listContentSyncWorkChapters,
   listUntrackedContentSyncChapters,
+  listUntrackedContentSyncChaptersPage,
   markContentInstalled,
   readContentCatalogCache,
   writeContentCatalogCache,
@@ -110,6 +112,55 @@ it("selects only stored chapters missing from one server's durable download cach
     { chapterPath: "/untracked", isDownloaded: true, contentBytes: 20, mediaRepairNeeded: false },
     { chapterPath: "/repair", isDownloaded: false, contentBytes: 30, mediaRepairNeeded: true },
   ]);
+
+  const page1 = await listUntrackedContentSyncChaptersPage("https://content.example", { limit: 1 });
+  expect(page1.totalCount).toBe(2);
+  expect(page1.hasMore).toBe(true);
+  expect(page1.rows.map(row => row.chapterId)).toEqual([2]);
+  expect(page1.nextCursor).toEqual({ novelId: 42, position: 2, chapterId: 2 });
+
+  const page2 = await listUntrackedContentSyncChaptersPage("https://content.example", {
+    after: page1.nextCursor,
+    limit: 1,
+  });
+  expect(page2.totalCount).toBeNull();
+  expect(page2.hasMore).toBe(false);
+  expect(page2.nextCursor).toBeNull();
+  expect(page2.rows.map(row => row.chapterId)).toEqual([4]);
+});
+
+it("paginates downloaded non-local chapters via keyset cursor without skipping or duplicating rows", async () => {
+  sqlite.exec(`INSERT INTO novel(id,plugin_id,source_novel_id,path,name,is_local) VALUES
+    (43,'source','work-2','/work-2','Work 2',0),
+    (44,'local','local','local','Local',1);
+    INSERT INTO chapter(id,novel_id,path,name,position,is_downloaded,content_bytes) VALUES
+    (1,42,'/c1','One',1,1,10),
+    (2,42,'/c2','Two',2,0,0),
+    (3,42,'/c3','Three',2,1,20),
+    (4,43,'/c4','Four',1,0,15),
+    (5,44,'/local','Local',1,1,30)`);
+
+  const seen: number[] = [];
+  let after = null;
+  let pages = 0;
+  let firstTotal: number | null = null;
+  for (;;) {
+    const page = await listContentSyncChaptersPage({
+      downloadedOnly: true,
+      excludeLocal: true,
+      after,
+      limit: 2,
+    });
+    if (pages === 0) firstTotal = page.totalCount;
+    else expect(page.totalCount).toBeNull();
+    pages += 1;
+    seen.push(...page.rows.map(row => row.chapterId));
+    if (!page.hasMore) break;
+    after = page.nextCursor;
+  }
+  expect(firstTotal).toBe(3);
+  expect(pages).toBe(2);
+  expect(seen).toEqual([1, 3, 4]);
 });
 
 it("keeps persisted and leased downloads out of upload readiness even before scheduler restoration", async () => {

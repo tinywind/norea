@@ -23,10 +23,12 @@ use super::ledger::{
     list_user_state_conflicts_in_tx, prepare_user_state_operations_in_tx,
     project_pending_user_state_bounded_in_tx, project_pending_user_state_in_tx,
     prune_acknowledged_user_state_operations_in_tx, rebind_user_state_workspace_in_tx,
-    reconcile_user_state_snapshot_in_tx, resolve_user_state_ledger_conflict_in_tx,
+    reconcile_staged_user_state_snapshot_in_tx, reconcile_user_state_snapshot_in_tx,
+    resolve_user_state_ledger_conflict_in_tx,
     PrepareUserStateOperationsLimitsDto, ADVANCE_ACKNOWLEDGED_PROGRESS_SQL,
     DEFAULT_USER_STATE_OPERATION_RETENTION_SECS, MARK_ACKNOWLEDGED_RECORDS_APPLIED_SQL,
 };
+use super::snapshot_stage::UserStateSnapshotStageState;
 use super::materialize::{
     apply_shared_composition_in_tx, defer_user_state_for_novel_in_tx, find_user_state_work_in_tx,
     refresh_unattempted_user_state_identities_in_tx, MaterializeError,
@@ -5290,4 +5292,253 @@ async fn synced_partial_read_on_newly_added_server_work_is_included_in_remaining
         keep_ahead.iter().map(|row| row.chapter.id).collect::<Vec<_>>(),
         vec![13, 14]
     );
+}
+
+#[tokio::test]
+async fn staged_snapshot_reconciliation_streams_pages_gcs_absent_and_preserves_cursor_on_abort_or_conflict() {
+    let test = open_test_db().await;
+    let stage_dir = TempDir::new().unwrap();
+    let stages = UserStateSnapshotStageState::default();
+    let binding = sample_binding();
+    let work = sample_work();
+
+    // Seed workspace, novel/chapters, one retained record, one absent record to GC,
+    // and one private reading record that must survive absent GC.
+    with_write_tx(test.db.writer(), TxOptions::default(), {
+        let binding = binding.clone();
+        let work = work.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                sqlx::raw_sql(
+                    "INSERT INTO novel(id, plugin_id, source_novel_id, path, name, in_library) \
+                     VALUES(1, 'source', 'book', '/book', 'Book', 1); \
+                     INSERT INTO chapter(id, novel_id, path, name, position, bookmark, progress, read_at) \
+                     VALUES \
+                       (10, 1, '/c/absent', 'Absent', 1, 1, 0, NULL), \
+                       (11, 1, '/c/private', 'Private', 2, 0, 55, 1700000000);",
+                )
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+
+                bind_user_state_workspace_in_tx(conn, ctx, &binding).await?;
+                let absent_rec = parse_rec(json!({
+                    "entity": { "kind": "bookmark", "work": work, "chapter": { "chapterPath": "/c/absent" } },
+                    "value": { "bookmarked": true },
+                    "revision": 2,
+                    "operationId": "op-absent",
+                    "updatedAt": 100,
+                    "deviceId": "dev-a",
+                    "deviceName": "Desktop",
+                }));
+                let private_rec = parse_rec(json!({
+                    "entity": { "kind": "reading", "work": work, "chapter": { "chapterPath": "/c/private" } },
+                    "value": { "progress": 55, "readAt": 1700000000 },
+                    "revision": 3,
+                    "operationId": "op-private",
+                    "updatedAt": 101,
+                    "deviceId": "dev-a",
+                    "deviceName": "Desktop",
+                }));
+                let page = parse_page(json!({
+                    "version": 1,
+                    "workspaceId": binding.workspace_id,
+                    "epoch": binding.epoch,
+                    "headRevision": 3,
+                    "through": 3,
+                    "nextCursor": 3,
+                    "hasMore": false,
+                    "records": [absent_rec, private_rec],
+                }));
+                apply_user_state_read_page_in_tx(conn, ctx, &binding, &page).await?;
+                mark_private_chapter_progress_in_tx(conn, 11).await?;
+                Ok(())
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    // 1. Aborting mid-pagination removes the stage file and leaves cursor/records untouched.
+    let aborted_stage = stages.begin(stage_dir.path(), binding.clone()).unwrap();
+    let sample_rec = parse_rec(json!({
+        "entity": { "kind": "bookmark", "work": work, "chapter": { "chapterPath": "/c/page-1" } },
+        "value": { "bookmarked": true },
+        "revision": 10,
+        "operationId": "op-p1",
+        "updatedAt": 200,
+        "deviceId": "dev-a",
+        "deviceName": "Desktop",
+    }));
+    assert_eq!(
+        stages
+            .append(&aborted_stage, &binding, std::slice::from_ref(&sample_rec))
+            .unwrap(),
+        1
+    );
+    let wrong_binding = UserStateBindingDto {
+        epoch: "other-epoch".to_string(),
+        ..binding.clone()
+    };
+    assert!(stages
+        .append(&aborted_stage, &wrong_binding, std::slice::from_ref(&sample_rec))
+        .is_err());
+    assert!(stages.take(&aborted_stage, &wrong_binding).is_err());
+    stages.abort(&aborted_stage);
+    assert_eq!(fs::read_dir(stage_dir.path()).unwrap().count(), 0);
+    let cursor_after_abort: i64 = sqlx::query_scalar(
+        "SELECT cursor FROM user_state_workspace WHERE server_url = ?1",
+    )
+    .bind(&binding.server_url)
+    .fetch_one(test.db.writer())
+    .await
+    .unwrap();
+    assert_eq!(cursor_after_abort, 3);
+
+    // 2. Multi-page staged commit (>250 records crossing streaming batch boundary) applies atomically.
+    let stage_id = stages.begin(stage_dir.path(), binding.clone()).unwrap();
+    let page_1: Vec<UserStateRecordDto> = (1..=160)
+        .map(|idx| {
+            parse_rec(json!({
+                "entity": {
+                    "kind": "bookmark",
+                    "work": work,
+                    "chapter": { "chapterPath": format!("/c/stream/{idx}") }
+                },
+                "value": { "bookmarked": true },
+                "revision": 10 + idx,
+                "operationId": format!("op-stream-{idx}"),
+                "updatedAt": 300 + idx,
+                "deviceId": "dev-a",
+                "deviceName": "Desktop",
+            }))
+        })
+        .collect();
+    let page_2: Vec<UserStateRecordDto> = (161..=310)
+        .map(|idx| {
+            parse_rec(json!({
+                "entity": {
+                    "kind": "bookmark",
+                    "work": work,
+                    "chapter": { "chapterPath": format!("/c/stream/{idx}") }
+                },
+                "value": { "bookmarked": true },
+                "revision": 10 + idx,
+                "operationId": format!("op-stream-{idx}"),
+                "updatedAt": 300 + idx,
+                "deviceId": "dev-a",
+                "deviceName": "Desktop",
+            }))
+        })
+        .collect();
+    assert_eq!(stages.append(&stage_id, &binding, &page_1).unwrap(), 160);
+    assert_eq!(stages.append(&stage_id, &binding, &page_2).unwrap(), 310);
+
+    let guard = stages.take(&stage_id, &binding).unwrap();
+    with_write_tx(test.db.writer(), TxOptions::default(), {
+        let binding = binding.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                let _keep = &guard;
+                reconcile_staged_user_state_snapshot_in_tx(
+                    None,
+                    conn,
+                    ctx,
+                    &binding,
+                    guard.path(),
+                    400,
+                    Some(false),
+                    None,
+                    &HashSet::new(),
+                )
+                .await
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    // Stage file must be cleaned up after commit.
+    assert_eq!(fs::read_dir(stage_dir.path()).unwrap().count(), 0);
+    let record_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_state_record")
+        .fetch_one(test.db.writer())
+        .await
+        .unwrap();
+    assert_eq!(record_count, 310);
+    let cursor_after_commit: i64 = sqlx::query_scalar(
+        "SELECT cursor FROM user_state_workspace WHERE server_url = ?1",
+    )
+    .bind(&binding.server_url)
+    .fetch_one(test.db.writer())
+    .await
+    .unwrap();
+    assert_eq!(cursor_after_commit, 400);
+    // Absent non-private bookmark was GC'd locally; private reading survived.
+    let (absent_bm, private_prog): (i64, i64) = sqlx::query_as(
+        "SELECT \
+           (SELECT bookmark FROM chapter WHERE id = 10), \
+           (SELECT progress FROM chapter WHERE id = 11)",
+    )
+    .fetch_one(test.db.writer())
+    .await
+    .unwrap();
+    assert_eq!(absent_bm, 0);
+    assert_eq!(private_prog, 55);
+
+    // 3. Revision content conflict during staged commit rolls back completely without advancing cursor.
+    let bad_stage = stages.begin(stage_dir.path(), binding.clone()).unwrap();
+    let conflicting = vec![
+        parse_rec(json!({
+            "entity": { "kind": "bookmark", "work": work, "chapter": { "chapterPath": "/c/conflict" } },
+            "value": { "bookmarked": true },
+            "revision": 500,
+            "operationId": "op-c1",
+            "updatedAt": 500,
+            "deviceId": "dev-a",
+            "deviceName": "Desktop",
+        })),
+        parse_rec(json!({
+            "entity": { "kind": "bookmark", "work": work, "chapter": { "chapterPath": "/c/conflict" } },
+            "value": { "bookmarked": false },
+            "revision": 500,
+            "operationId": "op-c2",
+            "updatedAt": 501,
+            "deviceId": "dev-a",
+            "deviceName": "Desktop",
+        })),
+    ];
+    stages.append(&bad_stage, &binding, &conflicting).unwrap();
+    let bad_guard = stages.take(&bad_stage, &binding).unwrap();
+    let err = with_write_tx(test.db.writer(), TxOptions::default(), {
+        let binding = binding.clone();
+        move |conn, ctx| {
+            Box::pin(async move {
+                let _keep = &bad_guard;
+                reconcile_staged_user_state_snapshot_in_tx(
+                    None,
+                    conn,
+                    ctx,
+                    &binding,
+                    bad_guard.path(),
+                    500,
+                    Some(false),
+                    None,
+                    &HashSet::new(),
+                )
+                .await
+            })
+        }
+    })
+    .await
+    .unwrap_err();
+    assert!(err.contains("changed its contents"), "{err}");
+    assert_eq!(fs::read_dir(stage_dir.path()).unwrap().count(), 0);
+    let cursor_after_conflict: i64 = sqlx::query_scalar(
+        "SELECT cursor FROM user_state_workspace WHERE server_url = ?1",
+    )
+    .bind(&binding.server_url)
+    .fetch_one(test.db.writer())
+    .await
+    .unwrap();
+    assert_eq!(cursor_after_conflict, 400);
 }

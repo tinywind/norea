@@ -66,6 +66,11 @@ export function createUserStateIpcHandler(options: UserStateIpcBridgeOptions) {
     getDb: options.getDb,
     runTransaction: options.runTransaction,
   });
+  let nextSnapshotStageId = 0;
+  const snapshotStages = new Map<
+    string,
+    { binding: UserStateBinding; records: UserStateRecord[] }
+  >();
 
   return {
     async handle(
@@ -160,6 +165,82 @@ export function createUserStateIpcHandler(options: UserStateIpcBridgeOptions) {
             effects: { userStateLedgerChanged: true },
           } satisfies DbMutationEnvelope<UserStateApplyEffects>,
         };
+      }
+
+      if (command === "db_user_state_snapshot_stage_begin") {
+        const binding = args.binding as UserStateBinding;
+        const db = await options.getDb();
+        await assertUserStateAvailableInDb(db);
+        await requireBinding(db, binding);
+        const stageId = `mock-snapshot-stage-${++nextSnapshotStageId}`;
+        snapshotStages.set(stageId, { binding, records: [] });
+        return { handled: true, result: stageId };
+      }
+
+      if (command === "db_user_state_snapshot_stage_append") {
+        const stageId = args.stageId as string;
+        const binding = args.binding as UserStateBinding;
+        const records = args.records as UserStateRecord[];
+        const stage = snapshotStages.get(stageId);
+        if (!stage) {
+          throw new Error("db user state: snapshot staging session not found");
+        }
+        if (
+          stage.binding.serverUrl !== binding.serverUrl ||
+          stage.binding.workspaceId !== binding.workspaceId ||
+          stage.binding.epoch !== binding.epoch
+        ) {
+          throw new Error(
+            "db user state: snapshot staging session binding does not match",
+          );
+        }
+        stage.records.push(...records);
+        return { handled: true, result: stage.records.length };
+      }
+
+      if (command === "db_user_state_snapshot_stage_commit") {
+        const stageId = args.stageId as string;
+        const binding = args.binding as UserStateBinding;
+        const snapshotRevision = args.snapshotRevision as number;
+        const seedAllowed = args.seedAllowed as boolean | undefined;
+        const seedCutoffMs = args.seedCutoffMs as number | null | undefined;
+        const stage = snapshotStages.get(stageId);
+        if (!stage) {
+          throw new Error("db user state: snapshot staging session not found");
+        }
+        if (
+          stage.binding.serverUrl !== binding.serverUrl ||
+          stage.binding.workspaceId !== binding.workspaceId ||
+          stage.binding.epoch !== binding.epoch
+        ) {
+          throw new Error(
+            "db user state: snapshot staging session binding does not match",
+          );
+        }
+        snapshotStages.delete(stageId);
+        const applied = await options.runTransaction(
+          db =>
+            reconcileUserStateSnapshotInDb(db, binding, {
+              records: stage.records,
+              snapshotRevision,
+              ...(seedAllowed !== undefined ? { seedAllowed } : {}),
+              ...(seedCutoffMs !== undefined ? { seedCutoffMs } : {}),
+            }),
+          true,
+        );
+        return {
+          handled: true,
+          result: {
+            value: applied,
+            effects: { userStateLedgerChanged: true },
+          } satisfies DbMutationEnvelope<UserStateApplyEffects>,
+        };
+      }
+
+      if (command === "db_user_state_snapshot_stage_abort") {
+        const stageId = args.stageId as string;
+        snapshotStages.delete(stageId);
+        return { handled: true, result: null };
       }
 
       if (command === "db_user_state_apply_local_retention") {

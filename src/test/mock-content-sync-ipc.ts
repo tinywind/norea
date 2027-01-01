@@ -1115,6 +1115,48 @@ export function createContentSyncIpcHandler(
         return { handled: true, result: rows };
       }
 
+      if (command === "db_content_sync_list_chapters_page") {
+        const db = await selectDb(args.readMode as string | undefined);
+        const downloadedOnly = Boolean(args.downloadedOnly);
+        const excludeLocal = Boolean(args.excludeLocal);
+        const workIdentities = (args.workIdentities as string[] | null | undefined) ?? undefined;
+        const after = (args.after as { novelId: number; position: number; chapterId: number } | null | undefined) ?? null;
+        const limit = Math.max(1, Math.min(1000, Number(args.limit ?? 250)));
+        const all = (
+          await selectContentSyncChaptersInTestDb(
+            db,
+            workIdentities,
+            downloadedOnly,
+            workIdentities !== undefined,
+          )
+        ).filter((row) => !excludeLocal || (!row.isLocal && row.pluginId !== "local"));
+        const totalCount = after === null ? all.length : null;
+        const filtered = after
+          ? all.filter(
+              (row) =>
+                row.novelId > after.novelId ||
+                (row.novelId === after.novelId &&
+                  (row.position > after.position ||
+                    (row.position === after.position && row.chapterId > after.chapterId))),
+            )
+          : all;
+        const hasMore = filtered.length > limit;
+        const rows = hasMore ? filtered.slice(0, limit) : filtered;
+        const last = rows.at(-1);
+        const nextCursor =
+          hasMore && last
+            ? {
+                novelId: last.novelId,
+                position: last.position,
+                chapterId: last.chapterId,
+              }
+            : null;
+        return {
+          handled: true,
+          result: { rows, nextCursor, hasMore, totalCount },
+        };
+      }
+
       if (command === "db_content_sync_list_untracked_chapters") {
         const db = options.getReadOnlyDb
           ? await options.getReadOnlyDb()
@@ -1154,6 +1196,71 @@ export function createContentSyncIpcHandler(
             mediaRepairNeeded: sqliteBoolean(row.mediaRepairNeeded),
             isDownloadQueued: sqliteBoolean(row.isDownloadQueued),
           })),
+        };
+      }
+
+      if (command === "db_content_sync_list_untracked_chapters_page") {
+        const db = await selectDb(args.readMode as string | undefined);
+        const after = (args.after as { novelId: number; position: number; chapterId: number } | null | undefined) ?? null;
+        const limit = Math.max(1, Math.min(1000, Number(args.limit ?? 250)));
+        const allRows = (
+          await db.select<ContentSyncChapter[]>(
+            `WITH known(key) AS MATERIALIZED (
+              SELECT entry.key
+              FROM content_sync_cache cache, json_each(cache.payload,'$.downloads') entry
+              WHERE cache.cache_key=$1
+            )
+            SELECT
+              c.id AS chapterId, n.id AS novelId, n.plugin_id AS pluginId, n.path AS novelPath, n.source_novel_id AS sourceNovelId,
+              c.path AS chapterPath, n.name AS novelName, n.author, n.summary,
+              n.is_local AS isLocal,
+              c.name AS chapterName, c.chapter_number AS chapterNumber, c.position, c.page,
+              COALESCE(c.stored_content_type,c.content_type) AS contentType,
+              c.is_downloaded AS isDownloaded, c.media_repair_needed AS mediaRepairNeeded,
+              c.content_bytes AS contentBytes, c.media_bytes AS mediaBytes,
+              EXISTS(SELECT 1 FROM chapter_download_queue q WHERE q.chapter_id=c.id) AS isDownloadQueued
+            FROM chapter c
+            JOIN novel n ON n.id=c.novel_id
+            LEFT JOIN known ON known.key=json_array(n.plugin_id,n.path,c.path)
+            WHERE n.source_novel_id IS NOT NULL
+              AND n.is_local=0
+              AND n.plugin_id<>'local'
+              AND (c.is_downloaded=1 OR c.content_bytes>0)
+              AND known.key IS NULL
+            ORDER BY c.novel_id,c.position,c.id`,
+            ["norea-content-catalog:" + (args.serverUrl as string)],
+          )
+        ).map((row) => ({
+          ...row,
+          isLocal: sqliteBoolean(row.isLocal),
+          isDownloaded: sqliteBoolean(row.isDownloaded),
+          mediaRepairNeeded: sqliteBoolean(row.mediaRepairNeeded),
+          isDownloadQueued: sqliteBoolean(row.isDownloadQueued),
+        }));
+        const totalCount = after === null ? allRows.length : null;
+        const filtered = after
+          ? allRows.filter(
+              (row) =>
+                row.novelId > after.novelId ||
+                (row.novelId === after.novelId &&
+                  (row.position > after.position ||
+                    (row.position === after.position && row.chapterId > after.chapterId))),
+            )
+          : allRows;
+        const hasMore = filtered.length > limit;
+        const rows = hasMore ? filtered.slice(0, limit) : filtered;
+        const last = rows.at(-1);
+        const nextCursor =
+          hasMore && last
+            ? {
+                novelId: last.novelId,
+                position: last.position,
+                chapterId: last.chapterId,
+              }
+            : null;
+        return {
+          handled: true,
+          result: { rows, nextCursor, hasMore, totalCount },
         };
       }
 

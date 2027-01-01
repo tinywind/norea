@@ -15,11 +15,15 @@ import { invoke } from "@tauri-apps/api/core";
 import type { UserStateBinding, UserStateOperation } from "../lib/user-state/types";
 import type { DbMutationEnvelope } from "./ipc";
 import {
+  abortUserStateSnapshotStage,
   acknowledgeUserStateOperations,
+  appendUserStateSnapshotStage,
   applyLocalUserStateRetention,
   applyUserStateReadPage,
   assertUserStateAvailable,
+  beginUserStateSnapshotStage,
   bindUserStateWorkspace,
+  commitUserStateSnapshotStage,
   getUserStateBinding,
   getUserStateCursor,
   getUserStateLedgerStatus,
@@ -415,5 +419,84 @@ describe("user-state Rust IPC wrappers", () => {
       stripTimestampsDays: 180,
       nowMs: 1_750_000_000_000,
     });
+  });
+
+  it("streams snapshot pages across bounded IPC chunks and routes stage begin/commit/abort", async () => {
+    const appendedChunks: unknown[][] = [];
+    vi.mocked(invoke).mockImplementation(async (command: string, args?: unknown) => {
+      const payload = (args ?? {}) as Record<string, unknown>;
+      switch (command) {
+        case "db_user_state_snapshot_stage_begin":
+          return "stage-uuid-1";
+        case "db_user_state_snapshot_stage_append": {
+          const records = (payload.records as unknown[]) ?? [];
+          appendedChunks.push(records);
+          return appendedChunks.reduce((sum, chunk) => sum + chunk.length, 0);
+        }
+        case "db_user_state_snapshot_stage_commit":
+          return {
+            value: { resumes: [{ novelId: 5, chapterId: 50, anchor: null, openedAt: 100 }] },
+            effects: { userStateLedgerChanged: true },
+          };
+        case "db_user_state_snapshot_stage_abort":
+          return null;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    });
+
+    const stageId = await beginUserStateSnapshotStage(binding);
+    expect(stageId).toBe("stage-uuid-1");
+    expect(invoke).toHaveBeenCalledWith("db_user_state_snapshot_stage_begin", { binding });
+
+    const records = Array.from({ length: 5 }, (_, index) => ({
+      entity: {
+        kind: "bookmark" as const,
+        work: { pluginId: "source", sourceNovelId: "1", novelPath: "/book/1", name: "Book" },
+        chapter: { chapterPath: `/ch/${index + 1}` },
+      },
+      value: { bookmarked: true },
+      revision: index + 1,
+      operationId: `op-${index + 1}`,
+      updatedAt: 100 + index,
+      deviceId: "device-1",
+      deviceName: "Device",
+    }));
+
+    const stagedCount = await appendUserStateSnapshotStage(stageId, binding, records, {
+      maxRecords: 2,
+      maxBytes: 1024 * 1024,
+    });
+    expect(stagedCount).toBe(5);
+    expect(appendedChunks.map(chunk => chunk.length)).toEqual([2, 2, 1]);
+
+    appendedChunks.length = 0;
+    await appendUserStateSnapshotStage(stageId, binding, records.slice(0, 2), {
+      maxRecords: 100,
+      maxBytes: 10,
+    });
+    expect(appendedChunks.map(chunk => chunk.length)).toEqual([1, 1]);
+
+    appendedChunks.length = 0;
+    expect(await appendUserStateSnapshotStage(stageId, binding, [])).toBe(0);
+    expect(appendedChunks).toHaveLength(0);
+
+    const effects = await commitUserStateSnapshotStage(stageId, binding, {
+      snapshotRevision: 15,
+      seedAllowed: false,
+      seedCutoffMs: 1_700_000_000_000,
+    });
+    expect(effects.resumes).toHaveLength(1);
+    expect(invoke).toHaveBeenCalledWith("db_user_state_snapshot_stage_commit", {
+      stageId,
+      binding,
+      snapshotRevision: 15,
+      seedAllowed: false,
+      seedCutoffMs: 1_700_000_000_000,
+      skippedChapterIds: [],
+    });
+
+    await abortUserStateSnapshotStage(stageId);
+    expect(invoke).toHaveBeenCalledWith("db_user_state_snapshot_stage_abort", { stageId });
   });
 });

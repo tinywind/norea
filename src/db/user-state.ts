@@ -7,6 +7,7 @@ import {
 } from "./user-state-core";
 import {
   parseUserStateOperation,
+  userStateJsonBytes,
   type PortableReaderAnchor,
   type UserStateApplyEffects,
   type UserStateBinding,
@@ -51,6 +52,8 @@ const USER_STATE_BUSY_RETRIES = 3;
 const USER_STATE_LOCAL_ACK_CHUNK = 128;
 const USER_STATE_PROJECT_CHUNK = 256;
 const USER_STATE_LOCAL_ACK_YIELD_MS = 0;
+export const USER_STATE_SNAPSHOT_STAGE_CHUNK_RECORDS = 250;
+export const USER_STATE_SNAPSHOT_STAGE_CHUNK_BYTES = 1024 * 1024;
 export const USER_STATE_OPERATION_RETENTION_SECS = 7 * 24 * 60 * 60;
 
 function isUserStateDatabaseBusy(error: unknown): boolean {
@@ -167,6 +170,98 @@ export async function reconcileUserStateSnapshot(
       skippedChapterIds,
     }),
   );
+}
+
+export async function beginUserStateSnapshotStage(
+  binding: UserStateBinding,
+): Promise<string> {
+  return invokeDbQuery<string>("db_user_state_snapshot_stage_begin", {
+    binding,
+  });
+}
+
+/**
+ * Streams a snapshot page to the Rust staging file in bounded IPC chunks so
+ * large snapshots never serialize a monolithic payload across the Android
+ * WebView/JNI bridge. A single record larger than the byte budget is still sent
+ * alone in its own chunk.
+ */
+export async function appendUserStateSnapshotStage(
+  stageId: string,
+  binding: UserStateBinding,
+  records: readonly UserStateRecord[],
+  limits?: { maxRecords?: number; maxBytes?: number },
+): Promise<number> {
+  if (!records.length) return 0;
+  const maxRecords = Math.max(
+    1,
+    limits?.maxRecords ?? USER_STATE_SNAPSHOT_STAGE_CHUNK_RECORDS,
+  );
+  const maxBytes = Math.max(
+    1,
+    limits?.maxBytes ?? USER_STATE_SNAPSHOT_STAGE_CHUNK_BYTES,
+  );
+  let totalStaged = 0;
+  let chunk: UserStateRecord[] = [];
+  let chunkBytes = 2;
+  const flush = async () => {
+    if (!chunk.length) return;
+    totalStaged = await invokeDbQuery<number>(
+      "db_user_state_snapshot_stage_append",
+      {
+        stageId,
+        binding,
+        records: chunk,
+      },
+    );
+    chunk = [];
+    chunkBytes = 2;
+  };
+  for (const record of records) {
+    const recordBytes = userStateJsonBytes(record) + 1;
+    if (
+      chunk.length > 0 &&
+      (chunk.length >= maxRecords || chunkBytes + recordBytes > maxBytes)
+    ) {
+      await flush();
+    }
+    chunk.push(record);
+    chunkBytes += recordBytes;
+  }
+  await flush();
+  return totalStaged;
+}
+
+export async function commitUserStateSnapshotStage(
+  stageId: string,
+  binding: UserStateBinding,
+  input: {
+    snapshotRevision: number;
+    seedAllowed?: boolean;
+    seedCutoffMs?: number | null;
+  },
+): Promise<UserStateApplyEffects> {
+  return withGlobalChapterDownloadSnapshotReads(skippedChapterIds =>
+    invokeDbMutation<UserStateApplyEffects>(
+      "db_user_state_snapshot_stage_commit",
+      {
+        stageId,
+        binding,
+        snapshotRevision: input.snapshotRevision,
+        ...(input.seedAllowed !== undefined ? { seedAllowed: input.seedAllowed } : {}),
+        ...(input.seedCutoffMs !== undefined ? { seedCutoffMs: input.seedCutoffMs } : {}),
+        skippedChapterIds,
+      },
+    ),
+  );
+}
+
+export async function abortUserStateSnapshotStage(
+  stageId: string,
+): Promise<void> {
+  await invokeDbQuery<void>("db_user_state_snapshot_stage_abort", {
+    stageId,
+  });
 }
 
 export async function applyLocalUserStateRetention(options: {

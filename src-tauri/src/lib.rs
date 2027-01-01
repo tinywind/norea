@@ -116,6 +116,7 @@ pub fn run() {
         .manage(native_stream::NativeStreamState::default())
         .manage(db::chapter_digest::ChapterDigestScanState::default())
         .manage(db::work_metadata::WorkMetadataRecoveryState::default())
+        .manage(db::user_state::UserStateSnapshotStageState::default())
         .manage(backup::BackupRestoreScanState::default())
         .manage(task_notifications::TaskNotificationState::default())
         .manage(update::DevUpdateDownloadState::default())
@@ -180,6 +181,10 @@ pub fn run() {
             db::user_state::db_user_state_bind_workspace,
             db::user_state::db_user_state_rebind_workspace,
             db::user_state::db_user_state_reconcile_snapshot,
+            db::user_state::db_user_state_snapshot_stage_begin,
+            db::user_state::db_user_state_snapshot_stage_append,
+            db::user_state::db_user_state_snapshot_stage_commit,
+            db::user_state::db_user_state_snapshot_stage_abort,
             db::user_state::db_user_state_apply_local_retention,
             db::user_state::db_user_state_prepare_operations,
             db::user_state::db_user_state_get_cursor,
@@ -368,7 +373,9 @@ pub fn run() {
             db::content_sync::db_content_sync_list_pending_renumber_reconciliations,
             db::content_sync::db_content_sync_save_renumber_reconciliation,
             db::content_sync::db_content_sync_list_chapters,
+            db::content_sync::db_content_sync_list_chapters_page,
             db::content_sync::db_content_sync_list_untracked_chapters,
+            db::content_sync::db_content_sync_list_untracked_chapters_page,
             db::content_sync::db_content_sync_can_upload_chapter,
             db::content_sync::db_content_sync_import_metadata,
             db::content_sync::db_content_sync_mark_installed,
@@ -403,6 +410,9 @@ pub fn run() {
             android_content_io::local_file_read,
             android_file_open::android_open_file_url_take,
             backup::backup_gather_snapshot,
+            backup::backup_export_to_file,
+            backup::backup_export_auto,
+            backup::backup_import_from_file,
             backup::backup_scan_stored_works,
             backup::backup_cancel_stored_works_scan,
             backup::backup_list_cached_chapter_directories,
@@ -537,6 +547,10 @@ pub fn run() {
                 .map_err(|err| format!("database init: {err}"))?;
             native_stream::cleanup_startup(app.handle())
                 .map_err(|err| format!("native stream init: {err}"))?;
+            db::user_state::cleanup_snapshot_stages_startup(app.handle())
+                .map_err(|err| format!("user state snapshot stage init: {err}"))?;
+            backup::cleanup_backup_temp_files_startup(app.handle())
+                .map_err(|err| format!("backup temp init: {err}"))?;
             plugin_vpn_for_setup
                 .initialize(app.handle())
                 .map_err(|err| format!("plugin VPN init: {err}"))?;

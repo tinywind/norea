@@ -117,6 +117,34 @@ pub struct ContentSyncChapterDto {
     pub media_bytes: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentSyncChapterCursorDto {
+    pub novel_id: i64,
+    pub position: i64,
+    pub chapter_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentSyncChaptersPageDto {
+    pub rows: Vec<ContentSyncChapterDto>,
+    pub next_cursor: Option<ContentSyncChapterCursorDto>,
+    pub has_more: bool,
+    pub total_count: Option<i64>,
+}
+
+const DEFAULT_CONTENT_SYNC_CHAPTER_PAGE_LIMIT: u32 = 250;
+const MAX_CONTENT_SYNC_CHAPTER_PAGE_LIMIT: u32 = 1000;
+
+fn clamp_content_sync_chapter_page_limit(limit: Option<u32>) -> i64 {
+    i64::from(
+        limit
+            .unwrap_or(DEFAULT_CONTENT_SYNC_CHAPTER_PAGE_LIMIT)
+            .clamp(1, MAX_CONTENT_SYNC_CHAPTER_PAGE_LIMIT),
+    )
+}
+
 fn map_content_sync_chapter_row(row: &sqlx::sqlite::SqliteRow) -> ContentSyncChapterDto {
     ContentSyncChapterDto {
         chapter_id: row.get("chapterId"),
@@ -690,6 +718,292 @@ async fn select_content_sync_chapters_block_in_conn(
         .map_err(|err| format!("db content sync: select chapters: {err}"))?;
 
     Ok(rows.iter().map(map_content_sync_chapter_row).collect())
+}
+
+pub async fn select_content_sync_chapters_page_in_conn(
+    conn: &mut SqliteConnection,
+    downloaded_only: bool,
+    exclude_local: bool,
+    work_identities: Option<&[String]>,
+    after: Option<&ContentSyncChapterCursorDto>,
+    limit: Option<u32>,
+) -> Result<ContentSyncChaptersPageDto, String> {
+    if let Some(works) = work_identities {
+        if works.is_empty() {
+            return Ok(ContentSyncChaptersPageDto {
+                rows: Vec::new(),
+                next_cursor: None,
+                has_more: false,
+                total_count: after.is_none().then_some(0),
+            });
+        }
+        if works.len() > 100 {
+            return Err(
+                "db content sync: work_identities page filter exceeds 100 entries".to_string(),
+            );
+        }
+    }
+
+    let page_limit = clamp_content_sync_chapter_page_limit(limit);
+    let mut targets: Vec<String> = Vec::new();
+    let prefix = if let Some(works) = work_identities {
+        for raw in works {
+            let parsed: Vec<String> = serde_json::from_str(raw)
+                .map_err(|err| format!("db content sync: invalid content identity JSON: {err}"))?;
+            if parsed.len() < 2 {
+                return Err("db content sync: content identity has too few segments".to_string());
+            }
+            targets.extend(parsed.into_iter().take(2));
+        }
+        let tuples: Vec<String> = (0..works.len())
+            .map(|i| format!("(?{},?{})", i * 2 + 1, i * 2 + 2))
+            .collect();
+        format!(
+            "WITH targets(plugin_id,novel_path) AS (VALUES {}) ",
+            tuples.join(",")
+        )
+    } else {
+        String::new()
+    };
+
+    let from = if work_identities.is_some() {
+        "targets t JOIN novel n ON n.plugin_id = t.plugin_id AND n.path = t.novel_path \
+         JOIN chapter c ON c.novel_id = n.id"
+    } else {
+        "chapter c JOIN novel n ON n.id = c.novel_id"
+    };
+
+    let mut base_conditions: Vec<String> = Vec::new();
+    if downloaded_only {
+        base_conditions.push("(c.is_downloaded = 1 OR c.content_bytes > 0)".to_string());
+    }
+    if exclude_local {
+        base_conditions.push("n.is_local = 0 AND n.plugin_id <> 'local'".to_string());
+    }
+
+    let total_count = if after.is_none() {
+        let count_where = if base_conditions.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {} ", base_conditions.join(" AND "))
+        };
+        let count_sql = format!("{prefix}SELECT COUNT(*) FROM {from} {count_where}");
+        let mut count_query = sqlx::query_scalar::<_, i64>(AssertSqlSafe(count_sql));
+        for t in &targets {
+            count_query = count_query.bind(t);
+        }
+        Some(
+            count_query
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(|err| format!("db content sync: count chapters: {err}"))?,
+        )
+    } else {
+        None
+    };
+
+    let next_bind = targets.len() + 1;
+    let mut page_conditions = base_conditions;
+    let limit_bind = if after.is_some() {
+        page_conditions.push(format!(
+            "(c.novel_id, c.position, c.id) > (?{}, ?{}, ?{})",
+            next_bind,
+            next_bind + 1,
+            next_bind + 2
+        ));
+        next_bind + 3
+    } else {
+        next_bind
+    };
+    let page_where = if page_conditions.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {} ", page_conditions.join(" AND "))
+    };
+
+    let sql = format!(
+        "{prefix}SELECT \
+           c.id AS chapterId, n.id AS novelId, n.plugin_id AS pluginId, n.path AS novelPath, \
+           n.source_novel_id AS sourceNovelId, c.path AS chapterPath, n.name AS novelName, \
+           n.author, n.summary, n.is_local AS isLocal, c.name AS chapterName, \
+           c.chapter_number AS chapterNumber, c.position, c.page, \
+           COALESCE(c.stored_content_type, c.content_type) AS contentType, \
+           c.is_downloaded AS isDownloaded, c.media_repair_needed AS mediaRepairNeeded, \
+           c.content_bytes AS contentBytes, c.media_bytes AS mediaBytes, \
+           EXISTS(SELECT 1 FROM chapter_download_queue q WHERE q.chapter_id = c.id) AS isDownloadQueued \
+         FROM {from} {page_where}\
+         ORDER BY c.novel_id, c.position, c.id \
+         LIMIT ?{limit_bind}"
+    );
+
+    let mut query = sqlx::query(AssertSqlSafe(sql));
+    for t in &targets {
+        query = query.bind(t);
+    }
+    if let Some(cursor) = after {
+        query = query
+            .bind(cursor.novel_id)
+            .bind(cursor.position)
+            .bind(cursor.chapter_id);
+    }
+    query = query.bind(page_limit + 1);
+
+    let raw_rows = query
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|err| format!("db content sync: select chapters page: {err}"))?;
+
+    let mut rows: Vec<ContentSyncChapterDto> =
+        raw_rows.iter().map(map_content_sync_chapter_row).collect();
+    let has_more = rows.len() as i64 > page_limit;
+    if has_more {
+        rows.truncate(page_limit as usize);
+    }
+    let next_cursor = if has_more {
+        rows.last().map(|last| ContentSyncChapterCursorDto {
+            novel_id: last.novel_id,
+            position: last.position,
+            chapter_id: last.chapter_id,
+        })
+    } else {
+        None
+    };
+
+    Ok(ContentSyncChaptersPageDto {
+        rows,
+        next_cursor,
+        has_more,
+        total_count,
+    })
+}
+
+pub async fn select_untracked_content_sync_chapters_page_in_conn(
+    conn: &mut SqliteConnection,
+    server_url: &str,
+    after: Option<&ContentSyncChapterCursorDto>,
+    limit: Option<u32>,
+) -> Result<ContentSyncChaptersPageDto, String> {
+    let page_limit = clamp_content_sync_chapter_page_limit(limit);
+    let cache_key = format!("norea-content-catalog:{server_url}");
+
+    let total_count = if after.is_none() {
+        let count: i64 = sqlx::query_scalar(
+            "WITH known(key) AS MATERIALIZED ( \
+               SELECT entry.key \
+               FROM content_sync_cache cache, json_each(cache.payload, '$.downloads') entry \
+               WHERE cache.cache_key = ?1 \
+             ) \
+             SELECT COUNT(*) \
+             FROM chapter c \
+             JOIN novel n ON n.id = c.novel_id \
+             LEFT JOIN known ON known.key = json_array(n.plugin_id, n.path, c.path) \
+             WHERE n.source_novel_id IS NOT NULL \
+               AND n.is_local = 0 \
+               AND n.plugin_id <> 'local' \
+               AND (c.is_downloaded = 1 OR c.content_bytes > 0) \
+               AND known.key IS NULL",
+        )
+        .bind(&cache_key)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|err| format!("db content sync: count untracked chapters: {err}"))?;
+        Some(count)
+    } else {
+        None
+    };
+
+    let raw_rows = if let Some(cursor) = after {
+        sqlx::query(
+            "WITH known(key) AS MATERIALIZED ( \
+               SELECT entry.key \
+               FROM content_sync_cache cache, json_each(cache.payload, '$.downloads') entry \
+               WHERE cache.cache_key = ?1 \
+             ) \
+             SELECT \
+               c.id AS chapterId, n.id AS novelId, n.plugin_id AS pluginId, n.path AS novelPath, \
+               n.source_novel_id AS sourceNovelId, c.path AS chapterPath, n.name AS novelName, \
+               n.author, n.summary, n.is_local AS isLocal, c.name AS chapterName, \
+               c.chapter_number AS chapterNumber, c.position, c.page, \
+               COALESCE(c.stored_content_type, c.content_type) AS contentType, \
+               c.is_downloaded AS isDownloaded, c.media_repair_needed AS mediaRepairNeeded, \
+               c.content_bytes AS contentBytes, c.media_bytes AS mediaBytes, \
+               EXISTS(SELECT 1 FROM chapter_download_queue q WHERE q.chapter_id = c.id) AS isDownloadQueued \
+             FROM chapter c \
+             JOIN novel n ON n.id = c.novel_id \
+             LEFT JOIN known ON known.key = json_array(n.plugin_id, n.path, c.path) \
+             WHERE n.source_novel_id IS NOT NULL \
+               AND n.is_local = 0 \
+               AND n.plugin_id <> 'local' \
+               AND (c.is_downloaded = 1 OR c.content_bytes > 0) \
+               AND known.key IS NULL \
+               AND (c.novel_id, c.position, c.id) > (?2, ?3, ?4) \
+             ORDER BY c.novel_id, c.position, c.id \
+             LIMIT ?5",
+        )
+        .bind(&cache_key)
+        .bind(cursor.novel_id)
+        .bind(cursor.position)
+        .bind(cursor.chapter_id)
+        .bind(page_limit + 1)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|err| format!("db content sync: list untracked chapters page: {err}"))?
+    } else {
+        sqlx::query(
+            "WITH known(key) AS MATERIALIZED ( \
+               SELECT entry.key \
+               FROM content_sync_cache cache, json_each(cache.payload, '$.downloads') entry \
+               WHERE cache.cache_key = ?1 \
+             ) \
+             SELECT \
+               c.id AS chapterId, n.id AS novelId, n.plugin_id AS pluginId, n.path AS novelPath, \
+               n.source_novel_id AS sourceNovelId, c.path AS chapterPath, n.name AS novelName, \
+               n.author, n.summary, n.is_local AS isLocal, c.name AS chapterName, \
+               c.chapter_number AS chapterNumber, c.position, c.page, \
+               COALESCE(c.stored_content_type, c.content_type) AS contentType, \
+               c.is_downloaded AS isDownloaded, c.media_repair_needed AS mediaRepairNeeded, \
+               c.content_bytes AS contentBytes, c.media_bytes AS mediaBytes, \
+               EXISTS(SELECT 1 FROM chapter_download_queue q WHERE q.chapter_id = c.id) AS isDownloadQueued \
+             FROM chapter c \
+             JOIN novel n ON n.id = c.novel_id \
+             LEFT JOIN known ON known.key = json_array(n.plugin_id, n.path, c.path) \
+             WHERE n.source_novel_id IS NOT NULL \
+               AND n.is_local = 0 \
+               AND n.plugin_id <> 'local' \
+               AND (c.is_downloaded = 1 OR c.content_bytes > 0) \
+               AND known.key IS NULL \
+             ORDER BY c.novel_id, c.position, c.id \
+             LIMIT ?2",
+        )
+        .bind(&cache_key)
+        .bind(page_limit + 1)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|err| format!("db content sync: list untracked chapters page: {err}"))?
+    };
+
+    let mut rows: Vec<ContentSyncChapterDto> =
+        raw_rows.iter().map(map_content_sync_chapter_row).collect();
+    let has_more = rows.len() as i64 > page_limit;
+    if has_more {
+        rows.truncate(page_limit as usize);
+    }
+    let next_cursor = if has_more {
+        rows.last().map(|last| ContentSyncChapterCursorDto {
+            novel_id: last.novel_id,
+            position: last.position,
+            chapter_id: last.chapter_id,
+        })
+    } else {
+        None
+    };
+
+    Ok(ContentSyncChaptersPageDto {
+        rows,
+        next_cursor,
+        has_more,
+        total_count,
+    })
 }
 
 pub async fn import_content_metadata_in_tx(
@@ -3328,6 +3642,54 @@ pub async fn db_content_sync_list_untracked_chapters(
 }
 
 #[tauri::command]
+pub async fn db_content_sync_list_chapters_page(
+    db: State<'_, AppDatabase>,
+    downloaded_only: Option<bool>,
+    exclude_local: Option<bool>,
+    work_identities: Option<Vec<String>>,
+    after: Option<ContentSyncChapterCursorDto>,
+    limit: Option<u32>,
+    read_mode: Option<ReadMode>,
+) -> Result<ContentSyncChaptersPageDto, String> {
+    let mut conn = db
+        .pool_for(read_mode.unwrap_or(ReadMode::Committed))
+        .acquire()
+        .await
+        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
+    select_content_sync_chapters_page_in_conn(
+        &mut conn,
+        downloaded_only.unwrap_or(false),
+        exclude_local.unwrap_or(false),
+        work_identities.as_deref(),
+        after.as_ref(),
+        limit,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn db_content_sync_list_untracked_chapters_page(
+    db: State<'_, AppDatabase>,
+    server_url: String,
+    after: Option<ContentSyncChapterCursorDto>,
+    limit: Option<u32>,
+    read_mode: Option<ReadMode>,
+) -> Result<ContentSyncChaptersPageDto, String> {
+    let mut conn = db
+        .pool_for(read_mode.unwrap_or(ReadMode::Committed))
+        .acquire()
+        .await
+        .map_err(|err| format!("db content sync: acquire connection: {err}"))?;
+    select_untracked_content_sync_chapters_page_in_conn(
+        &mut conn,
+        &server_url,
+        after.as_ref(),
+        limit,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn db_content_sync_can_upload_chapter(
     db: State<'_, AppDatabase>,
     chapter_id: i64,
@@ -5030,5 +5392,143 @@ mod tests {
         assert_eq!(decoded, catalog);
 
         active_tx.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn paginated_content_sync_chapters_and_untracked_walk_keyset_without_gaps_or_duplicates() {
+        let test = open_test_db().await;
+        sqlx::raw_sql(
+            "INSERT INTO novel(id, plugin_id, source_novel_id, path, name, is_local) VALUES \
+               (1, 'src', 'w1', '/w1', 'Work 1', 0), \
+               (2, 'src', 'w2', '/w2', 'Work 2', 0), \
+               (3, 'local', 'local', 'local', 'Local Work', 1); \
+             INSERT INTO chapter(id, novel_id, path, name, position, is_downloaded, content_bytes, media_repair_needed) VALUES \
+               (10, 1, '/c1', 'One', 1, 1, 100, 0), \
+               (11, 1, '/c2', 'Two', 2, 0, 0, 0), \
+               (12, 1, '/c3', 'Three', 2, 1, 120, 0), \
+               (13, 1, '/c4', 'Four', 2, 0, 80, 1), \
+               (20, 2, '/c5', 'Five', 1, 1, 90, 0), \
+               (21, 2, '/c6', 'Six', 2, 1, 95, 0), \
+               (30, 3, '/local', 'Local', 1, 1, 50, 0);",
+        )
+        .execute(test.db.writer())
+        .await
+        .unwrap();
+
+        let server = "https://content.example";
+        let catalog = ContentCatalogCacheDto {
+            cursor: 1,
+            tombstones: BTreeMap::new(),
+            uploaded: BTreeMap::new(),
+            downloads: BTreeMap::from([
+                ("[\"src\",\"/w1\",\"/c1\"]".to_string(), true),
+                ("[\"src\",\"/w2\",\"/c5\"]".to_string(), true),
+            ]),
+            excluded: vec![],
+            pending_uploads: vec![],
+            local_cursor: Some(0),
+            upload_conflict_policy: Some(UploadConflictPolicyDto::PreferComplete),
+            includes_incomplete_chapters: Some(true),
+            local_discovery_version: None,
+        };
+        let (key, payload) = encode_catalog_cache(server, &catalog).unwrap();
+        write_cache_payload_in_pool(&test.db, key, payload)
+            .await
+            .unwrap();
+
+        let mut conn = test.db.reader().acquire().await.unwrap();
+
+        // Full downloaded non-local scan with page size 2 across tie positions and multiple novels.
+        let mut seen = Vec::new();
+        let mut after = None;
+        let mut pages = 0;
+        let mut total = None;
+        loop {
+            let page = select_content_sync_chapters_page_in_conn(
+                &mut conn,
+                true,
+                true,
+                None,
+                after.as_ref(),
+                Some(2),
+            )
+            .await
+            .unwrap();
+            if pages == 0 {
+                total = page.total_count;
+            } else {
+                assert_eq!(page.total_count, None);
+            }
+            pages += 1;
+            seen.extend(page.rows.iter().map(|r| r.chapter_id));
+            if !page.has_more {
+                assert!(page.next_cursor.is_none());
+                break;
+            }
+            assert!(page.next_cursor.is_some());
+            after = page.next_cursor;
+        }
+        assert_eq!(total, Some(5));
+        assert_eq!(pages, 3);
+        assert_eq!(seen, vec![10, 12, 13, 20, 21]);
+
+        // Scoped work pagination.
+        let work_filter = vec!["[\"src\",\"/w1\"]".to_string()];
+        let w_page_1 = select_content_sync_chapters_page_in_conn(
+            &mut conn,
+            true,
+            true,
+            Some(&work_filter),
+            None,
+            Some(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(w_page_1.total_count, Some(3));
+        assert!(w_page_1.has_more);
+        assert_eq!(
+            w_page_1.rows.iter().map(|r| r.chapter_id).collect::<Vec<_>>(),
+            vec![10, 12]
+        );
+        let w_page_2 = select_content_sync_chapters_page_in_conn(
+            &mut conn,
+            true,
+            true,
+            Some(&work_filter),
+            w_page_1.next_cursor.as_ref(),
+            Some(2),
+        )
+        .await
+        .unwrap();
+        assert!(!w_page_2.has_more);
+        assert_eq!(
+            w_page_2.rows.iter().map(|r| r.chapter_id).collect::<Vec<_>>(),
+            vec![13]
+        );
+
+        // Untracked chapter pagination excludes already-known downloads (10 and 20) and local work (30).
+        let mut untracked = Vec::new();
+        let mut u_after = None;
+        let mut u_total = None;
+        loop {
+            let page = select_untracked_content_sync_chapters_page_in_conn(
+                &mut conn,
+                server,
+                u_after.as_ref(),
+                Some(2),
+            )
+            .await
+            .unwrap();
+            if u_after.is_none() {
+                u_total = page.total_count;
+            }
+            untracked.extend(page.rows.iter().map(|r| r.chapter_id));
+            if !page.has_more {
+                break;
+            }
+            u_after = page.next_cursor;
+        }
+        assert_eq!(u_total, Some(3));
+        assert_eq!(untracked, vec![12, 13, 21]);
     }
 }
