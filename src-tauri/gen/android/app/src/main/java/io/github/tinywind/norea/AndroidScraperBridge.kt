@@ -1014,7 +1014,7 @@ class AndroidScraperBridge(
   ) {
     vpnFreshNavigations.remove(webView)
     AndroidSiteBrowserOwner.unregisterView(webView)
-    webView.webViewClient = WebViewClient()
+    webView.webViewClient = TEARDOWN_WEB_VIEW_CLIENT
     state.pendingSurfaceLayoutListener?.let(webView::removeOnLayoutChangeListener)
     state.pendingSurfaceLayoutListener = null
     state.pendingDocumentReady = null
@@ -1049,53 +1049,62 @@ class AndroidScraperBridge(
     state.sourceId
       ?: throw IllegalStateException("Source profile was not assigned before WebView creation")
     val webView = WebView(mainWebView.context)
-    webView.settings.apply {
-      allowContentAccess = false
-      allowFileAccess = false
-      javaScriptEnabled = true
-      javaScriptCanOpenWindowsAutomatically = true
-      domStorageEnabled = true
-      databaseEnabled = true
-      mediaPlaybackRequiresUserGesture = false
-      // Capture scripts must keep running while their WebView is outside the visible viewport.
-      offscreenPreRaster = true
-      mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-      setSupportZoom(false)
-      builtInZoomControls = false
-      displayZoomControls = false
-      textZoom = 100
-    }
-    AndroidBrowserEnvironment.apply(webView)
-    AndroidSiteBrowserOwner.registerView(webView, browserOwnerId)
-    profileCookieManager().apply {
-      setAcceptCookie(true)
-      setAcceptThirdPartyCookies(webView, true)
-    }
-
-    webView.addJavascriptInterface(ResultBridge(this, state), "AndroidScraper")
-    state.documentStartScriptEnabled =
-      WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
-    if (state.documentStartScriptEnabled) {
-      WebViewCompat.addDocumentStartJavaScript(webView, scripts.init(scriptAppUrl), setOf("*"))
-    }
-    webView.webViewClient = makeClient(state, null)
-    webView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-    }
-    webView.isClickable = false
-    webView.isFocusable = false
-    webView.isFocusableInTouchMode = false
-
-    scraperContainer().addView(webView, hiddenLayoutParams())
-    if (backgroundWorkActive) {
-      if (surfaceContainer != null) {
-        webView.resumeTimers()
-        webView.onResume()
+    webView.webViewClient = TEARDOWN_WEB_VIEW_CLIENT
+    try {
+      webView.settings.apply {
+        allowContentAccess = false
+        allowFileAccess = false
+        javaScriptEnabled = true
+        javaScriptCanOpenWindowsAutomatically = true
+        domStorageEnabled = true
+        databaseEnabled = true
+        mediaPlaybackRequiresUserGesture = false
+        // Capture scripts must keep running while their WebView is outside the visible viewport.
+        offscreenPreRaster = true
+        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        setSupportZoom(false)
+        builtInZoomControls = false
+        displayZoomControls = false
+        textZoom = 100
       }
-      syncBackgroundWorkWindowVisibility(webView, backgroundWorkActive = true)
+      AndroidBrowserEnvironment.apply(webView)
+      AndroidSiteBrowserOwner.registerView(webView, browserOwnerId)
+      profileCookieManager().apply {
+        setAcceptCookie(true)
+        setAcceptThirdPartyCookies(webView, true)
+      }
+
+      webView.addJavascriptInterface(ResultBridge(this, state), "AndroidScraper")
+      state.documentStartScriptEnabled =
+        WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+      if (state.documentStartScriptEnabled) {
+        WebViewCompat.addDocumentStartJavaScript(webView, scripts.init(scriptAppUrl), setOf("*"))
+      }
+      webView.webViewClient = makeClient(state, null)
+      webView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+      }
+      webView.isClickable = false
+      webView.isFocusable = false
+      webView.isFocusableInTouchMode = false
+
+      scraperContainer().addView(webView, hiddenLayoutParams())
+      if (backgroundWorkActive) {
+        if (surfaceContainer != null) {
+          webView.resumeTimers()
+          webView.onResume()
+        }
+        syncBackgroundWorkWindowVisibility(webView, backgroundWorkActive = true)
+      }
+      return webView
+    } catch (error: Throwable) {
+      AndroidSiteBrowserOwner.unregisterView(webView)
+      webView.webViewClient = TEARDOWN_WEB_VIEW_CLIENT
+      (webView.parent as? ViewGroup)?.removeView(webView)
+      webView.destroy()
+      throw error
     }
-    return webView
   }
 
   private fun scraperContainer(): ViewGroup {

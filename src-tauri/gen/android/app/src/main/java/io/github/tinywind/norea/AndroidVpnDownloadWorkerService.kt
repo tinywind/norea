@@ -323,6 +323,7 @@ abstract class AndroidVpnDownloadWorkerService(
             runCatching {
               val surface = FrameLayout(this)
               val host = WebView(this)
+              host.webViewClient = createRenderProcessSafeWebViewClient("NoreaVpnWorker", "worker-host")
               host.visibility = View.INVISIBLE
               host.settings.apply {
                 allowContentAccess = false
@@ -470,7 +471,11 @@ abstract class AndroidVpnDownloadWorkerService(
     manualVisible = false
     scraper?.destroy()
     scraper = null
-    dummy?.destroy()
+    dummy?.let { host ->
+      host.webViewClient = TEARDOWN_WEB_VIEW_CLIENT
+      host.stopLoading()
+      host.destroy()
+    }
     dummy = null
     container?.let { surface -> (surface.parent as? ViewGroup)?.removeView(surface); surface.removeAllViews() }
     container = null

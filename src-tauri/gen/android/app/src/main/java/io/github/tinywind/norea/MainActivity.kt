@@ -6,7 +6,11 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -45,6 +49,9 @@ class MainActivity : TauriActivity() {
   private val windowVisibilityProbe by lazy {
     WindowVisibilityProbe(this, ::resumeTaskWebViewsForBackgroundWork)
   }
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val renderProcessRecovery = MainWebViewRenderRecoveryPolicy()
+  private var pendingRecoveryRunnable: Runnable? = null
   private var androidScraperBridge: AndroidScraperBridge? = null
   private var androidVpnDownloadWorkers: AndroidVpnDownloadWorkers? = null
   private var scraperBackPressedCallback: OnBackPressedCallback? = null
@@ -108,6 +115,12 @@ class MainActivity : TauriActivity() {
     activityResumed = true
     TaskBackgroundExecution.policy.foreground()
     taskNotificationBridge.clearPreemptiveAnchorIfIdle()
+    if (mainWebView == null) {
+      renderProcessRecovery.onActivityResumed(
+        nowMs = SystemClock.elapsedRealtime(),
+        hasMainWebView = false,
+      )?.let(::scheduleMainWebViewRecovery)
+    }
     mainWebView?.let { webView ->
       webView.resumeTimers()
       webView.onResume()
@@ -123,8 +136,11 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    cancelPendingMainWebViewRecovery()
+    renderProcessRecovery.onWebViewCreated()
     resetMainBackEvaluation()
     mainWebView = webView
+    androidScraperBridge?.destroy()
     val bridge = AndroidScraperBridge(webView, bridgeSession)
     androidScraperBridge = bridge
     androidVpnDownloadWorkers?.destroy()
@@ -175,6 +191,114 @@ class MainActivity : TauriActivity() {
       windowInsets
     }
     ViewCompat.requestApplyInsets(webView)
+    if (taskNotificationBridge.isForegroundServiceActive) {
+      resumeTaskWebViewsForBackgroundWork()
+    }
+  }
+
+  internal fun onMainWebViewRenderProcessGone(
+    view: WebView,
+    detail: RenderProcessGoneDetail,
+  ): Boolean {
+    val isCurrent = view === mainWebView
+    AppLog.w(
+      MAIN_WEB_VIEW_LOG_TAG,
+      "Main WebView renderer gone didCrash=${detail.didCrash()} " +
+        "priority=${detail.rendererPriorityAtExit()} current=$isCurrent " +
+        "resumed=$activityResumed fgsActive=${taskNotificationBridge.isForegroundServiceActive} " +
+        "finishing=$isFinishing destroyed=$isDestroyed",
+    )
+    if (!isCurrent) {
+      disposeDeadWebView(view)
+      return true
+    }
+
+    cancelPendingMainWebViewRecovery()
+    resetMainBackEvaluation()
+    scraperBackPressedCallback?.remove()
+    scraperBackPressedCallback = null
+    mainWebView = null
+    AndroidActivityLifecycle.clearWebView(id)
+    androidScraperBridge?.destroy()
+    androidScraperBridge = null
+    androidVpnDownloadWorkers?.destroy()
+    androidVpnDownloadWorkers = null
+    disposeDeadWebView(view)
+
+    if (isFinishing || isDestroyed) {
+      return true
+    }
+
+    when (val decision = renderProcessRecovery.onRendererGone(
+      nowMs = SystemClock.elapsedRealtime(),
+      activityResumed = activityResumed,
+      foregroundServiceActive = taskNotificationBridge.isForegroundServiceActive,
+    )) {
+      is MainWebViewRecoveryDecision.Schedule -> scheduleMainWebViewRecovery(decision)
+      is MainWebViewRecoveryDecision.DeferUntilResume -> {
+        if (decision.budgetExhausted) {
+          AppLog.w(
+            MAIN_WEB_VIEW_LOG_TAG,
+            "Main WebView renderer exited ${decision.recentCrashes} times within recovery window; " +
+              "pausing automatic recovery until activity resume",
+          )
+        } else {
+          AppLog.d(
+            MAIN_WEB_VIEW_LOG_TAG,
+            "Deferring main WebView recovery until activity resume while idle in background",
+          )
+        }
+      }
+    }
+    return true
+  }
+
+  private fun disposeDeadWebView(webView: WebView) {
+    runCatching {
+      webView.webViewClient = TEARDOWN_WEB_VIEW_CLIENT
+      webView.removeJavascriptInterface("__NoreaAndroidVpnWorkers")
+      webView.removeJavascriptInterface("__NoreaAndroidTasks")
+      webView.removeJavascriptInterface("__NoreaAndroidScraper")
+      (webView.parent as? ViewGroup)?.removeView(webView)
+      webView.destroy()
+    }
+  }
+
+  private fun scheduleMainWebViewRecovery(decision: MainWebViewRecoveryDecision.Schedule) {
+    cancelPendingMainWebViewRecovery()
+    AppLog.w(
+      MAIN_WEB_VIEW_LOG_TAG,
+      "Scheduling main WebView recovery attempt=${decision.attempt} delayMs=${decision.delayMs}",
+    )
+    val runnable = Runnable {
+      pendingRecoveryRunnable = null
+      if (isFinishing || isDestroyed || mainWebView != null) return@Runnable
+      if (!activityResumed && !taskNotificationBridge.isForegroundServiceActive) {
+        renderProcessRecovery.deferRecoveryUntilResume()
+        AppLog.d(
+          MAIN_WEB_VIEW_LOG_TAG,
+          "Activity paused before scheduled main WebView recovery; deferring until resume",
+        )
+        return@Runnable
+      }
+      if (!AndroidActivityLifecycle.recreateWebView(id)) {
+        AppLog.w(
+          MAIN_WEB_VIEW_LOG_TAG,
+          "Could not queue main WebView recreation for activityId=$id",
+        )
+      }
+    }
+    pendingRecoveryRunnable = runnable
+    if (decision.delayMs <= 0L) {
+      mainHandler.post(runnable)
+    } else {
+      mainHandler.postDelayed(runnable, decision.delayMs)
+    }
+  }
+
+  private fun cancelPendingMainWebViewRecovery() {
+    pendingRecoveryRunnable?.let(mainHandler::removeCallbacks)
+    pendingRecoveryRunnable = null
   }
 
   override fun onWebViewHistoryChanged(webView: WebView) {
@@ -183,6 +307,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
+    cancelPendingMainWebViewRecovery()
     AndroidActivityLifecycle.publishDestruction(id, false)
     TaskBackgroundExecution.detach(onBackgroundExecutionSuspended)
     AndroidTaskNotificationActions.detach(onTaskNotificationAction)
@@ -196,6 +321,7 @@ class MainActivity : TauriActivity() {
     taskNotificationBridge.destroy()
     val webView = mainWebView
     mainWebView = null
+    webView?.webViewClient = TEARDOWN_WEB_VIEW_CLIENT
     webView?.removeJavascriptInterface("__NoreaAndroidVpnWorkers")
     webView?.removeJavascriptInterface("__NoreaAndroidTasks")
     AndroidNativeIo.detachActivity(this)

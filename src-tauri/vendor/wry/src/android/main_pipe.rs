@@ -117,6 +117,12 @@ pub fn get_webview(activity_id: ActivityId) -> Option<GlobalRef> {
     .cloned()
 }
 
+pub fn clear_webview(activity_id: ActivityId) {
+  if let Some(proxy) = ACTIVITY_PROXY.lock().unwrap().get_mut(&activity_id) {
+    proxy.webview = None;
+  }
+}
+
 pub struct MainPipe<'a> {
   pub env: JNIEnv<'a>,
 }

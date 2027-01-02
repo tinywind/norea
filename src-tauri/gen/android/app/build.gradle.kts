@@ -223,6 +223,26 @@ val patchRustWebViewClient = tasks.register("patchRustWebViewClient") {
             updated = updated.replace(target, replacement)
         }
 
+        val renderProcessGoneSignature = "override fun onRenderProcessGone("
+        if (!updated.contains(renderProcessGoneSignature)) {
+            val target =
+                "        } else {\n" +
+                    "            super.onReceivedError(view, request, error)\n" +
+                    "        }\n" +
+                    "    }\n"
+            val replacement =
+                target +
+                    "\n" +
+                    "    override fun onRenderProcessGone(\n" +
+                    "        view: WebView,\n" +
+                    "        detail: RenderProcessGoneDetail\n" +
+                    "    ): Boolean = handleMainWebViewRenderProcessGone(view, detail)\n"
+            check(updated.contains(target)) {
+                "RustWebViewClient onReceivedError target was not found."
+            }
+            updated = updated.replace(target, replacement)
+        }
+
         if (updated != file.readText()) {
             file.writeText(updated)
         }

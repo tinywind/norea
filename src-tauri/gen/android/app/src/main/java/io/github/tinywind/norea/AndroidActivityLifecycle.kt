@@ -9,4 +9,10 @@ object AndroidActivityLifecycle {
 
   @JvmStatic
   external fun publishDestruction(activityId: Int, completed: Boolean)
+
+  @JvmStatic
+  external fun clearWebView(activityId: Int)
+
+  @JvmStatic
+  external fun recreateWebView(activityId: Int): Boolean
 }

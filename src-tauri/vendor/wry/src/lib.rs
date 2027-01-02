@@ -359,7 +359,7 @@ mod web_context;
 #[cfg(target_os = "android")]
 pub(crate) mod android;
 #[cfg(target_os = "android")]
-pub use crate::android::android_setup;
+pub use crate::android::{android_setup, clear_webview, recreate_webview};
 #[cfg(target_os = "android")]
 pub mod prelude {
   pub use crate::android::{Context, binding::*, dispatch, find_class};
