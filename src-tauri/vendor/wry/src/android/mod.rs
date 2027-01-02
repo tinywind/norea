@@ -96,6 +96,30 @@ pub fn destroy_webview(activity_id: ActivityId, webview_id: &WebviewId) {
   CUSTOM_PROTOCOL_HOSTS.lock().unwrap().remove(webview_id);
 }
 
+/// Clears the cached Android WebView reference for `activity_id` while keeping
+/// the activity proxy and stored attributes intact for imminent recreation.
+pub fn clear_webview(activity_id: ActivityId) {
+  main_pipe::clear_webview(activity_id);
+}
+
+/// Recreates the Android WebView for an existing activity using its stored
+/// `CreateWebViewAttributes`, mirroring configuration-change WebView recreation.
+/// Returns `true` when recreation was queued on the main pipe.
+pub fn recreate_webview(activity_id: ActivityId) -> bool {
+  let Some(webview_attributes) = WEBVIEW_ATTRIBUTES.lock().unwrap().get(&activity_id).cloned()
+  else {
+    return false;
+  };
+  if main_pipe::activity_proxy(activity_id).is_none() {
+    return false;
+  }
+  MainPipe::send(
+    activity_id,
+    WebViewMessage::CreateWebView(webview_attributes),
+  );
+  true
+}
+
 /// Sets up the necessary logic for wry to be able to create the webviews later.
 ///
 /// This function must be run on the thread where the [`JNIEnv`] is registered and the looper is local,

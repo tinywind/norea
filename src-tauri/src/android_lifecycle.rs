@@ -113,6 +113,28 @@ pub extern "system" fn Java_io_github_tinywind_norea_AndroidActivityLifecycle_pu
     }
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_tinywind_norea_AndroidActivityLifecycle_clearWebView(
+    _env: jni::EnvUnowned<'_>,
+    _class: jni::objects::JClass<'_>,
+    activity_id: jni::sys::jint,
+) {
+    tauri::wry::clear_webview(activity_id);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_tinywind_norea_AndroidActivityLifecycle_recreateWebView(
+    _env: jni::EnvUnowned<'_>,
+    _class: jni::objects::JClass<'_>,
+    activity_id: jni::sys::jint,
+) -> jni::sys::jboolean {
+    if tauri::wry::recreate_webview(activity_id) {
+        jni::sys::JNI_TRUE
+    } else {
+        jni::sys::JNI_FALSE
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::ActivityState;

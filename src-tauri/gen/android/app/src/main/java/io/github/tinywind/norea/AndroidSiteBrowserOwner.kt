@@ -502,7 +502,11 @@ internal object AndroidSiteBrowserOwner {
     bridges.keys.toList().forEach { it.retireSiteDocuments(resetVpnSession) }
     // URL-test pages are not scraper bridges.
     views.keys.toList().forEach { view ->
-      runCatching { view.stopLoading(); view.destroy() }
+      runCatching {
+        view.webViewClient = TEARDOWN_WEB_VIEW_CLIENT
+        view.stopLoading()
+        view.destroy()
+      }
       views.remove(view)
     }
   }

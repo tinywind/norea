@@ -183,6 +183,7 @@ private class AndroidVpnUrlTestPage(
   @SuppressLint("SetJavaScriptEnabled")
   fun start() {
     val view = WebView(context)
+    view.webViewClient = client
     webView = view
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       view.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
@@ -197,7 +198,6 @@ private class AndroidVpnUrlTestPage(
     }
     AndroidBrowserEnvironment.apply(view)
     AndroidSiteBrowserOwner.registerView(view, browserOwner)
-    view.webViewClient = client
     val metrics = context.resources.displayMetrics
     view.measure(
       View.MeasureSpec.makeMeasureSpec(metrics.widthPixels.coerceAtLeast(1), View.MeasureSpec.EXACTLY),
@@ -221,7 +221,7 @@ private class AndroidVpnUrlTestPage(
     val view = webView ?: return
     webView = null
     AndroidSiteBrowserOwner.unregisterView(view)
-    view.webViewClient = WebViewClient()
+    view.webViewClient = TEARDOWN_WEB_VIEW_CLIENT
     view.stopLoading()
     view.destroy()
   }

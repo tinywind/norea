@@ -1014,7 +1014,7 @@ class AndroidScraperBridge(
   ) {
     vpnFreshNavigations.remove(webView)
     AndroidSiteBrowserOwner.unregisterView(webView)
-    webView.webViewClient = WebViewClient()
+    webView.webViewClient = TEARDOWN_WEB_VIEW_CLIENT
     state.pendingSurfaceLayoutListener?.let(webView::removeOnLayoutChangeListener)
     state.pendingSurfaceLayoutListener = null
     state.pendingDocumentReady = null
